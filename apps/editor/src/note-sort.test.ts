@@ -1,6 +1,7 @@
+import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
-import { browserListItems, collectionBrowserEntries } from "./collection-browser";
+import { browserListItems, collectionBrowserEntries, useCollectionBrowserEntries } from "./collection-browser";
 import type { CollectionFile, NoteSummary } from "./model";
 import {
   defaultNoteSort,
@@ -47,6 +48,22 @@ describe("note order", () => {
     expect(order({ key: "title", direction: "asc" })).toEqual(["Notes/alpha-2.md", "Notes/alpha-10.md", "Inbox/Undated.md", "Archive/Zebra.md"]);
     expect(order({ key: "title", direction: "desc" })).toEqual(["Archive/Zebra.md", "Inbox/Undated.md", "Notes/alpha-10.md", "Notes/alpha-2.md"]);
     expect(order({ key: "path", direction: "asc" })).toEqual(["Archive/Zebra.md", "Inbox/Undated.md", "Notes/alpha-2.md", "Notes/alpha-10.md"]);
+  });
+
+  it("sorts typed tag results in either direction and keeps collation-equivalent title initials together", () => {
+    const input = ["Angstrom 10", "Zebra", "Ångström 2", "Alpha 2"].map(title => note(title + ".md", { title }));
+    const { result, rerender } = renderHook(({ sort }: { sort: NoteSort }) => {
+      const { entries } = useCollectionBrowserEntries(input, [], undefined, "#ideas", sort, types);
+      return {
+        paths: entries.map(entry => entry.path),
+        headers: browserListItems(entries, sort, types).filter(item => item.kind === "header").map(item => item.label),
+      };
+    }, { initialProps: { sort: { key: "title", direction: "asc" } as NoteSort } });
+    expect(result.current.paths).toEqual(["Alpha 2.md", "Ångström 2.md", "Angstrom 10.md", "Zebra.md"]);
+    expect(result.current.headers).toEqual(["A", "Z"]);
+    rerender({ sort: { key: "title", direction: "desc" } });
+    expect(result.current.paths).toEqual(["Zebra.md", "Angstrom 10.md", "Ångström 2.md", "Alpha 2.md"]);
+    expect(result.current.headers).toEqual(["Z", "A"]);
   });
 
   it("orders field values by kind and keeps notes and files without one last in either direction", () => {

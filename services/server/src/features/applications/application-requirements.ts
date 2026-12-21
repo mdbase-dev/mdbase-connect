@@ -70,3 +70,10 @@ export function signedFileRequestForRequirements(
     ? { actions, scope: declared.scope }
     : declared;
 }
+
+/** The registered manifest's optional file actions, never caller metadata. */
+export function declaredOptionalFileActions(requirements: unknown): Set<string> {
+  const files = requirements && typeof requirements === "object" ? (requirements as {files?: unknown}).files : undefined;
+  const optional = files && typeof files === "object" ? (files as {optional?: unknown}).optional : undefined;
+  return new Set(Array.isArray(optional) ? optional.filter((value): value is string => typeof value === "string") : []);
+}

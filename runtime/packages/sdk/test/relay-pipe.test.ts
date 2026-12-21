@@ -151,6 +151,7 @@ describe("relay Noise pipe (Connect #596)", () => {
   it.each([
     ["authorization_unavailable", "unavailable", "authorization_unavailable"],
     ["grant_lease_expired", "unavailable", "grant_lease_expired"],
+    ["token_expired", "unavailable", "token_expired"],
     ["grant_inactive", "forbidden", "grant_inactive"],
     ["grant_pending_approval", "forbidden", "grant_pending_approval"],
     ["grant_revoked_on_device", "forbidden", "grant_revoked_on_device"],

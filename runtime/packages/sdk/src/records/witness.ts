@@ -1,20 +1,16 @@
-import { toHex } from "../cbor.js";
 import { MdbaseError, mdbaseError } from "../errors.js";
 import { revisionOf } from "../values.js";
 import type { Receipt, RecordView } from "../plain.js";
 import type { Problem } from "../wire.js";
 export const include = { body: true, document: true, effective: true };
-export const MAX_BYTES = 8 * 1024 * 1024;
+/** Source limit for a record or edit offered by a caller. Native readback
+ * still has to be a complete witness when it arrives during a session. */
+export function admitText(text: string): void {
+    if (typeof text !== "string") throw mdbaseError("invalid_request", "record body must be text");
+    if (text.length > 8 * 1024 * 1024)
+        throw mdbaseError("invalid_request", "record session text exceeds the source budget", "record_session_budget");
+}
 export function complete(record: RecordView, id?: string): void {
-    if (
-        (record.document?.length ?? 0) > MAX_BYTES ||
-        (record.body?.length ?? 0) > MAX_BYTES
-    )
-        throw mdbaseError(
-            "invalid_request",
-            "native record exceeds the record session source budget",
-            "record_session_budget",
-        );
     if (
         (id !== undefined && record.id !== id) ||
         typeof record.document !== "string" ||
@@ -72,26 +68,62 @@ export function refusal(
                   : "retry",
     });
 }
-/** Serialized retained-data accounting, not a measured heap/custody claim. */
-export function retainedBytes(data: RecordView | Receipt): number {
-    return (
-        JSON.stringify(data, (_key, v: unknown) =>
-            typeof v === "bigint"
-                ? v.toString()
-                : v instanceof Uint8Array
-                  ? toHex(v)
-                  : v,
-        ).length * 2
-    );
+/** The record's source before its body: its frontmatter as it is written.
+ * Null when the body is not the end of the source. */
+export function head(record: RecordView): string | null {
+    const { document: source, body } = record;
+    if (source === undefined || body === undefined || !source.endsWith(body)) return null;
+    return source.slice(0, source.length - body.length);
 }
-export function textBytes(text: string): number {
-    if (text.length > MAX_BYTES)
-        throw mdbaseError(
-            "invalid_request",
-            "record session draft exceeds retained budget",
-            "record_session_budget",
-        );
-    return new TextEncoder().encode(text).byteLength * 2;
+
+/** A measurement can share text with an already measured set of witnesses.
+ * Additional receipts never modify the session-owned measurement. */
+export class RetainedBytes {
+    private readonly texts = new Set<string>();
+    constructor(private readonly prior?: RetainedBytes) {}
+
+    text(text: string): number {
+        if (this.texts.has(text) || this.prior?.texts.has(text)) return 0;
+        this.texts.add(text);
+        return text.length * 2;
+    }
+
+    record(record: RecordView): number {
+        const { body, document, frontmatter, effective, ...metadata } = record;
+        return this.data(metadata) + this.data(frontmatter) + (effective ? this.data(effective) : 0)
+            + this.text(body ?? "") + this.text(head(record) ?? document ?? "");
+    }
+
+    receipt({ records = [], ...metadata }: Receipt, id: string): number {
+        // A receipt may include cascading changes to other records. Only the
+        // session's own record can be another copy of its source witness.
+        const index = records.findIndex(record => record.id === id);
+        const own = records[index];
+        const others = records.filter((_, i) => i !== index);
+        return this.data(metadata) + this.data(others) + (own ? this.record(own) : 0);
+    }
+
+    data(value: object): number {
+        let bytes = 0;
+        // Share text across projections, but charge repetitions within an
+        // array or field map: one small reservation cannot hold arbitrarily
+        // many copies of a large field value.
+        const inProjection = new Set<string>();
+        const structure = JSON.stringify(value, (_key, v: unknown) => {
+            if (typeof v === "string") {
+                bytes += inProjection.has(v) ? v.length * 2 : this.text(v);
+                inProjection.add(v);
+                return "";
+            }
+            if (v instanceof Map) return [...v];
+            if (v instanceof Uint8Array) {
+                bytes += v.byteLength;
+                return null;
+            }
+            return typeof v === "bigint" ? v.toString() : v;
+        });
+        return bytes + structure.length * 2;
+    }
 }
 export function timeout(value: number | undefined): number {
     const n = value ?? 30_000;

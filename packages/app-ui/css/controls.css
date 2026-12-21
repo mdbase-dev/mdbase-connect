@@ -1552,3 +1552,22 @@ textarea.mdbase-field {
 [role="radio"][aria-checked="true"]:focus-visible {
   outline: var(--focus-ring);
 }
+
+.mdbase-upload-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
+.mdbase-upload-progress [role="status"] {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mdbase-upload-progress progress { width: 100%; }

@@ -765,6 +765,749 @@ async fn cloud_copy(log: &str, dir: &Path) -> CloudCopy {
     }
 }
 
+/// The policy pins the SDK fixture scripts take, encoded as the app runtime
+/// reads them.
+fn sdk_pins(cp: &ControlPlane) -> Vec<u8> {
+    mdbn_wire::cbor::encode(&Cbor::Array(vec![
+        Cbor::Array(vec![Cbor::Array(vec![
+            mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
+            cp.root_pk().to_cbor(),
+        ])]),
+        Cbor::Array(vec![Cbor::Array(vec![
+            mdbn_replica::policy::key_id(&cp.transport_key().verifying_key().to_bytes()).to_cbor(),
+            B32(cp.transport_key().verifying_key().to_bytes()).to_cbor(),
+            mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
+        ])]),
+    ]))
+    .unwrap()
+}
+
+/// A host session that asked for presence, with its outbound frames.
+async fn presence_host(
+    rt: &Runtime,
+) -> (
+    mdbn_replica::api::SessionId,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest, HelloParams};
+    let hello = ClientFrame::Request(ClientRequest {
+        id: 0,
+        method: "hello".into(),
+        params: HelloParams {
+            versions: vec![mdbn_wire::common::Version { major: 1, minor: 0 }],
+            client_name: "sync-pair-presence".into(),
+            client_version: "0".into(),
+            features: Some(vec!["presence-v1".into()]),
+            timezone: None,
+        }
+        .to_cbor(),
+    })
+    .to_bytes()
+    .unwrap();
+    let (session, response, out) = rt
+        .hello(mdbn_replica::api::SessionAuth::Host, hello)
+        .await
+        .unwrap();
+    let session = session.unwrap_or_else(|| {
+        panic!(
+            "host hello refused: {:?}",
+            ClientFrame::from_bytes(&response)
+        )
+    });
+    (session, out)
+}
+
+/// One presence request on `session`: `{0: record}` or `{0: record, 1: state}`.
+fn presence_call(
+    rt: &Runtime,
+    session: mdbn_replica::api::SessionId,
+    id: u64,
+    method: &str,
+    record: Uuid,
+    state: Option<&str>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest};
+    use mdbn_wire::common::Value;
+    let mut params = vec![(Cbor::Uint(0), record.to_cbor())];
+    if let Some(state) = state {
+        params.push((Cbor::Uint(1), Value::Text(state.into()).to_cbor()));
+    }
+    let frame = ClientFrame::Request(ClientRequest {
+        id,
+        method: method.into(),
+        params: Cbor::Map(params),
+    });
+    assert!(rt.frame(session, frame.to_bytes().unwrap()), "runtime gone");
+}
+
+/// Read `out` until a presence push for `record` lists exactly `want` (the
+/// peers' states, in any order). A refused request fails at once.
+async fn presence_until(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    record: Uuid,
+    want: &[&str],
+    within: Duration,
+    what: &str,
+) -> Duration {
+    use mdbn_wire::client::{ClientFrame, Peer};
+    use mdbn_wire::common::Value;
+    let started = Instant::now();
+    let mut last = None;
+    loop {
+        let left = within
+            .checked_sub(started.elapsed())
+            .unwrap_or_else(|| panic!("{what}: wanted {want:?}, last saw {last:?}"));
+        let Ok(frame) = tokio::time::timeout(left, out.recv()).await else {
+            panic!("{what}: wanted {want:?}, last saw {last:?}");
+        };
+        match ClientFrame::from_bytes(&frame.expect("session closed")).unwrap() {
+            ClientFrame::Response(r) => {
+                assert!(r.problem.is_none(), "{what}: refused: {:?}", r.problem)
+            }
+            ClientFrame::Push(push) if push.kind == "presence" => {
+                let Cbor::Map(fields) = &push.payload else {
+                    panic!("presence push is not a map")
+                };
+                let field = |k| {
+                    fields
+                        .iter()
+                        .find(|(key, _)| *key == Cbor::Uint(k))
+                        .map(|(_, v)| v)
+                };
+                if field(0) != Some(&record.to_cbor()) {
+                    continue;
+                }
+                let Some(Cbor::Array(peers)) = field(1) else {
+                    panic!("presence push has no peers")
+                };
+                let mut states: Vec<String> = peers
+                    .iter()
+                    .map(|p| match Peer::from_cbor(p).unwrap().state {
+                        Value::Text(t) => t,
+                        other => panic!("unexpected presence state {other:?}"),
+                    })
+                    .collect();
+                states.sort();
+                let mut want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+                want.sort();
+                if states == want {
+                    return started.elapsed();
+                }
+                last = Some(states);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Presence between two desktops through the log service's ephemeral streams:
+/// each sees the other on a record, a change of state arrives after `idle` with
+/// nothing sent in between (long enough for a Durable Object host to
+/// hibernate), a leave empties the list, and so does the other desktop
+/// stopping without leaving.
+pub async fn run_presence(log: &str, dir: &Path, idle: Duration) {
+    let CloudCopy {
+        ra, rb, rh, pa, pb, ..
+    } = cloud_copy(log, dir).await;
+    // Both desktops hold the epoch key once a note has crossed.
+    std::fs::write(pa.join("open.md"), "open on both\n").unwrap();
+    converge(
+        &pb.join("open.md"),
+        "open on both\n",
+        Duration::from_secs(60),
+    )
+    .await;
+
+    let record = B16(random());
+    let wait = Duration::from_secs(20);
+    let (sa, mut out_a) = presence_host(&ra).await;
+    let (sb, mut out_b) = presence_host(&rb).await;
+    presence_call(&ra, sa, 1, "subscribe_presence", record, None);
+    presence_call(&ra, sa, 2, "presence_join", record, Some("a reading"));
+    presence_call(&rb, sb, 1, "subscribe_presence", record, None);
+    presence_call(&rb, sb, 2, "presence_join", record, Some("b reading"));
+    let t = presence_until(&mut out_a, record, &["b reading"], wait, "A sees B").await;
+    presence_until(&mut out_b, record, &["a reading"], wait, "B sees A").await;
+    println!("PASS: two desktops see each other on a record (A saw B after {t:?})");
+
+    tokio::time::sleep(idle).await;
+    presence_call(&rb, sb, 3, "presence_update", record, Some("b editing"));
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["b editing"],
+        wait,
+        "B's change after idling",
+    )
+    .await;
+    println!("PASS: a change of state after {idle:?} idle arrived in {t:?}");
+
+    presence_call(&ra, sa, 3, "presence_leave", record, None);
+    presence_until(&mut out_b, record, &[], wait, "A left").await;
+    presence_call(&ra, sa, 4, "presence_join", record, Some("a back"));
+    presence_until(&mut out_b, record, &["a back"], wait, "A rejoined").await;
+    presence_until(&mut out_a, record, &["b editing"], wait, "A sees B again").await;
+    println!("PASS: leaving empties the list and rejoining fills it");
+
+    tokio::time::sleep(idle).await;
+    // B goes without leaving: only its connection closing tells A.
+    rb.stop().await;
+    let t = presence_until(&mut out_a, record, &[], wait, "B's desktop stopped").await;
+    println!("PASS: a desktop that stopped after {idle:?} idle disappeared in {t:?}");
+    ra.stop().await;
+    rh.stop().await;
+}
+
+/// A host session that asked for rooms, with its outbound frames.
+async fn room_host(
+    rt: &Runtime,
+) -> (
+    mdbn_replica::api::SessionId,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest, HelloParams, HelloResult};
+    let hello = ClientFrame::Request(ClientRequest {
+        id: 0,
+        method: "hello".into(),
+        params: HelloParams {
+            versions: vec![mdbn_wire::common::Version { major: 1, minor: 0 }],
+            client_name: "sync-pair-room".into(),
+            client_version: "0".into(),
+            features: Some(vec!["room-v1".into()]),
+            timezone: None,
+        }
+        .to_cbor(),
+    })
+    .to_bytes()
+    .unwrap();
+    let (session, response, out) = rt
+        .hello(mdbn_replica::api::SessionAuth::Host, hello)
+        .await
+        .unwrap();
+    let answer = ClientFrame::from_bytes(&response).unwrap();
+    let ClientFrame::Response(r) = &answer else {
+        panic!("host hello answered {answer:?}")
+    };
+    let granted = HelloResult::from_cbor(r.result.as_ref().expect("hello refused")).unwrap();
+    assert!(
+        granted.features.iter().any(|f| f == "room-v1"),
+        "the desktop replica serves rooms: {:?}",
+        granted.features
+    );
+    (session.expect("session"), out)
+}
+
+fn room_call(
+    rt: &Runtime,
+    session: mdbn_replica::api::SessionId,
+    id: u64,
+    method: &str,
+    params: Cbor,
+) {
+    use mdbn_wire::client::{ClientFrame, ClientRequest};
+    let frame = ClientFrame::Request(ClientRequest {
+        id,
+        method: method.into(),
+        params,
+    });
+    assert!(rt.frame(session, frame.to_bytes().unwrap()), "runtime gone");
+}
+
+/// Read `out` until `pick` takes a frame. A refused request fails at once.
+async fn room_until<T>(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    within: Duration,
+    what: &str,
+    mut pick: impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<T>,
+) -> T {
+    use mdbn_wire::client::ClientFrame;
+    let started = Instant::now();
+    loop {
+        let left = within
+            .checked_sub(started.elapsed())
+            .unwrap_or_else(|| panic!("{what}: nothing in {within:?}"));
+        let Ok(frame) = tokio::time::timeout(left, out.recv()).await else {
+            panic!("{what}: nothing in {within:?}");
+        };
+        let frame = ClientFrame::from_bytes(&frame.expect("session closed")).unwrap();
+        if let ClientFrame::Response(r) = &frame {
+            assert!(r.problem.is_none(), "{what}: refused: {:?}", r.problem);
+        }
+        if let Some(found) = pick(&frame) {
+            return found;
+        }
+    }
+}
+
+/// The result of request `id`.
+fn room_result(id: u64) -> impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<Cbor> {
+    move |frame| match frame {
+        mdbn_wire::client::ClientFrame::Response(r) if r.id == id => {
+            Some(r.result.clone().unwrap_or(Cbor::Null))
+        }
+        _ => None,
+    }
+}
+
+/// The fields of the next `kind` push for `record`.
+fn room_push(
+    kind: &'static str,
+    record: Uuid,
+) -> impl FnMut(&mdbn_wire::client::ClientFrame) -> Option<Vec<(Cbor, Cbor)>> {
+    move |frame| match frame {
+        mdbn_wire::client::ClientFrame::Push(push) if push.kind == kind => {
+            let Cbor::Map(fields) = &push.payload else {
+                panic!("{kind} push is not a map")
+            };
+            (room_field(fields, 0) == Some(&record.to_cbor())).then(|| fields.clone())
+        }
+        _ => None,
+    }
+}
+
+fn room_field(fields: &[(Cbor, Cbor)], key: u64) -> Option<&Cbor> {
+    fields
+        .iter()
+        .find(|(k, _)| *k == Cbor::Uint(key))
+        .map(|(_, v)| v)
+}
+
+/// Depending on when the other device joined, its membership arrives in the
+/// join result or a later roster push.
+async fn other_room_writer(
+    out: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    record: Uuid,
+    joined: &mdbn_wire::client::RoomJoinResult,
+    wait: Duration,
+    what: &str,
+) -> Vec<u8> {
+    use mdbn_wire::client::RoomMember;
+    let other = |members: &[RoomMember], linked: bool| match members {
+        [peer] if linked && peer.writer => Some(peer.id.0.clone()),
+        _ => None,
+    };
+    if let Some(id) = other(&joined.members, joined.link) {
+        return id;
+    }
+    let mut members = room_push("room_members", record);
+    room_until(out, wait, what, |frame| {
+        let fields = members(frame)?;
+        let list = Vec::from_cbor(room_field(&fields, 1)?).unwrap();
+        other(&list, room_field(&fields, 2) == Some(&Cbor::Bool(true)))
+    })
+    .await
+}
+
+/// A live room between two desktops (`replica-client-api.md` §15) through the
+/// log service: both are given the same confirmed record, each is told the
+/// other is there, a frame crosses signed by one device and verified by the
+/// other, and a checkpoint reaches both sessions with its data and both
+/// folders with its text.
+pub async fn run_rooms(log: &str, dir: &Path) {
+    use mdbn_wire::client::{Receipt, ReceiptState, RoomJoinResult, SubmitParams, WaitFor};
+    use mdbn_wire::common::{Bytes, Text};
+    use mdbn_wire::hash::sha256;
+    use mdbn_wire::intent::{BodyEdit, Create, Op, Update};
+
+    let CloudCopy {
+        ra, rb, rh, pa, pb, ..
+    } = cloud_copy(log, dir).await;
+    let wait = Duration::from_secs(20);
+    let (sa, mut out_a) = room_host(&ra).await;
+    let (sb, mut out_b) = room_host(&rb).await;
+    let submit = |ops: Vec<Op>, room: Option<Vec<u8>>| {
+        SubmitParams {
+            ops,
+            mutation_id: None,
+            conflict_mode: None,
+            timezone: None,
+            allow_partial: None,
+            mutation_ids: None,
+            dry_run: None,
+            include: None,
+            wait: Some(WaitFor::Confirmed),
+            validation: None,
+            source: None,
+            room: room.map(Bytes),
+        }
+        .to_cbor()
+    };
+    let confirmed = |result: Cbor| {
+        let receipt = Vec::<Receipt>::from_cbor(&result).unwrap().remove(0);
+        assert_eq!(
+            receipt.state,
+            ReceiptState::Confirmed,
+            "{:?}",
+            receipt.problem
+        );
+        receipt.seq.expect("a confirmed receipt has a position")
+    };
+
+    let record = B16(random());
+    room_call(
+        &ra,
+        sa,
+        1,
+        "submit",
+        submit(
+            vec![Op::Create(Create {
+                id: record,
+                path: Some("room.md".into()),
+                type_name: None,
+                frontmatter: None,
+                body: None,
+                document: Some(Text::Inline("Hello\n".into())),
+            })],
+            None,
+        ),
+    );
+    let created = confirmed(room_until(&mut out_a, wait, "A's note", room_result(1)).await);
+    converge(&pb.join("room.md"), "Hello\n", Duration::from_secs(60)).await;
+
+    let join = Cbor::Map(vec![(Cbor::Uint(0), record.to_cbor())]);
+    room_call(&ra, sa, 2, "room_join", join.clone());
+    room_call(&rb, sb, 2, "room_join", join);
+    let joined_a = room_until(&mut out_a, wait, "A joins", room_result(2)).await;
+    let joined_b = room_until(&mut out_b, wait, "B joins", room_result(2)).await;
+    let joined_a = RoomJoinResult::from_cbor(&joined_a).unwrap();
+    let joined_b = RoomJoinResult::from_cbor(&joined_b).unwrap();
+    assert_eq!(joined_a.head, joined_b.head, "one confirmed record");
+    assert_eq!(joined_a.head.seq, created);
+    assert_eq!(joined_a.head.body, "Hello\n");
+    assert!(joined_a.writer && joined_b.writer);
+
+    // Each is told the other device is there, as a writer, on a joined stream.
+    let b_device = other_room_writer(&mut out_a, record, &joined_a, wait, "A sees B").await;
+    let a_device = other_room_writer(&mut out_b, record, &joined_b, wait, "B sees A").await;
+    assert_ne!(a_device, b_device, "each roster names the other device");
+    assert_eq!(a_device[..], joined_a.member.0[..16]);
+    assert_eq!(b_device[..], joined_b.member.0[..16]);
+    println!("PASS: two desktops join one room from the same confirmed record");
+
+    // A frame: sealed and signed by A's device, verified by B's replica.
+    room_call(
+        &ra,
+        sa,
+        3,
+        "room_send",
+        Cbor::Map(vec![
+            (Cbor::Uint(0), record.to_cbor()),
+            (Cbor::Uint(1), Cbor::Bytes(b"typing".to_vec())),
+        ]),
+    );
+    let frame = room_until(
+        &mut out_b,
+        wait,
+        "A's frame",
+        room_push("room_frame", record),
+    )
+    .await;
+    assert_eq!(room_field(&frame, 1), Some(&Cbor::Bytes(a_device.clone())));
+    assert_eq!(room_field(&frame, 2), Some(&Cbor::Bool(true)));
+    assert_eq!(
+        room_field(&frame, 3),
+        Some(&Cbor::Bytes(b"typing".to_vec()))
+    );
+    println!("PASS: a room frame crossed, signed by its device");
+
+    // B checkpoints the room: both sessions get the entry with its data.
+    let data = vec![0xa3, 0x00, 0x01, 0x01, 0x18, 0x29, 0x02, 0x42, 0x00, 0x00];
+    room_call(
+        &rb,
+        sb,
+        4,
+        "submit",
+        submit(
+            vec![Op::Update(Update {
+                id: record,
+                patch: None,
+                unset: None,
+                add: None,
+                remove: None,
+                body: None,
+                body_edits: Some(vec![BodyEdit {
+                    start: 0,
+                    end: 0,
+                    insert: "Oh. ".into(),
+                }]),
+                body_base: Some(sha256(b"Hello\n")),
+                body_base_text: None,
+                base: None,
+                if_revision: Some(joined_b.head.revision),
+                update_refs: None,
+            })],
+            Some(data.clone()),
+        ),
+    );
+    let mut saved = None;
+    for (out, what) in [
+        (&mut out_b, "B's own entry"),
+        (&mut out_a, "B's entry at A"),
+    ] {
+        let entry = room_until(out, wait, what, room_push("room_entry", record)).await;
+        let Some(Cbor::Uint(seq)) = room_field(&entry, 1) else {
+            panic!("{what}: no position")
+        };
+        assert!(*seq > created, "{what}");
+        assert_eq!(
+            room_field(&entry, 3),
+            Some(&Cbor::Text("Oh. Hello\n".into())),
+            "{what}"
+        );
+        assert_eq!(
+            room_field(&entry, 4),
+            Some(&Cbor::Bytes(data.clone())),
+            "{what}"
+        );
+        assert_eq!(room_field(&entry, 5), None, "{what}: not a reset");
+        assert_eq!(*saved.get_or_insert(*seq), *seq, "one entry, one position");
+    }
+    assert_eq!(
+        Some(confirmed(
+            room_until(&mut out_b, wait, "the checkpoint's receipt", room_result(4)).await
+        )),
+        saved
+    );
+    converge(&pa.join("room.md"), "Oh. Hello\n", Duration::from_secs(60)).await;
+    converge(&pb.join("room.md"), "Oh. Hello\n", Duration::from_secs(60)).await;
+    println!("PASS: a room checkpoint reached both sessions and both folders");
+
+    ra.stop().await;
+    rb.stop().await;
+    rh.stop().await;
+}
+
+/// The same app-runtime WASM, push socket and enrolled desktop for both tests.
+pub enum SdkScenario {
+    Presence(Duration),
+    Room,
+}
+
+/// Start the Node participant and drive the native side through the real log service.
+pub async fn run_sdk_pair(log: &str, dir: &Path, scenario: SdkScenario, node: &str, wasm: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let cp = Arc::new(ControlPlane::new(CP_LABEL));
+    let c = B16(random());
+    let owner = B16(random());
+    let hosted = Dev::new("presence-hosted", DeviceKind::Hosted, SERVICE_ACCOUNT);
+    let escrow = Dev::new("presence-escrow", DeviceKind::Escrow, SERVICE_ACCOUNT);
+    let app = Dev::new("presence-sdk", DeviceKind::AppRuntime, owner);
+    let a = Dev::new("presence-a", DeviceKind::Desktop, owner);
+    let genesis = cp.policy_item(
+        c,
+        1,
+        B32([0; 32]),
+        vec![
+            PolicyOp::Genesis(Genesis {
+                owner,
+                root: mdbn_log_service::policy::key_id(&cp.root_pk()),
+                state: CState::CloudCopy,
+            }),
+            PolicyOp::MemberSet(MemberSet {
+                account: owner,
+                role: Role::Owner,
+            }),
+            hosted.enrol(),
+            escrow.enrol(),
+            a.enrol(),
+            app.enrol(),
+        ],
+        1,
+    );
+    let pin = mdbn_wire::hash::chain_hash(&genesis).0;
+    create_log(log, cp.clone(), c, genesis).await;
+    let rh = open(dir, log, &cp, c, &hosted, random(), pin);
+    let ra = open(dir, log, &cp, c, &a, random(), pin);
+
+    let record = B16(random());
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
+    let fixture = serde_json::json!({
+        "publicConformanceFixture": true,
+        "scenario": match scenario { SdkScenario::Presence(_) => "presence", SdkScenario::Room => "room" },
+        "collection": c.to_uuid_string(),
+        "device": app.tk.id.to_uuid_string(),
+        "desktop": a.tk.id.to_uuid_string(),
+        "account": owner.to_uuid_string(),
+        "sign": mdbn_daemon::secrets::hex(&app.secrets().sign_sk),
+        "kem": mdbn_daemon::secrets::hex(&app.kem_sk),
+        "signPublic": mdbn_daemon::secrets::hex(&app.tk.pk().0),
+        "token": cp.device_token_for(&app.tk, now_ms() + 15 * 60_000, Some(c)),
+        "log": log,
+        "genesis": pin,
+        "root": mdbn_daemon::secrets::hex(&cp.root_pk().0),
+        "pins": mdbn_daemon::secrets::hex(&sdk_pins(&cp)),
+        "record": record.to_uuid_string(),
+        "stage": stage,
+        "command": command,
+    });
+    let path = dir.join("sdk-fixture.json");
+    std::fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let script = std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .nth(4)
+        .unwrap()
+        .join("packages/sdk/scripts/app-presence-native-pair.mjs");
+    let mut child = tokio::process::Command::new(node)
+        .arg(script)
+        .arg(path)
+        .arg(wasm)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let desktop = async {
+        match scenario {
+            SdkScenario::Presence(idle) => sdk_presence_peer(&ra, record, dir, idle).await,
+            SdkScenario::Room => {
+                sdk_room_peer(
+                    &ra,
+                    record,
+                    app.tk.id,
+                    dir,
+                    &dir.join(a.label).join("room.md"),
+                )
+                .await
+            }
+        }
+    };
+    let sdk = async {
+        let status = child.wait().await.unwrap();
+        assert!(status.success(), "the SDK participant failed: {status}");
+    };
+    // Report an SDK assertion even when the desktop is still waiting for a
+    // frame the SDK would have sent.
+    tokio::pin!(desktop, sdk);
+    tokio::select! {
+        () = &mut sdk => desktop.await,
+        () = &mut desktop => tokio::time::timeout(Duration::from_secs(60), sdk)
+            .await.expect("the SDK participant did not exit"),
+    }
+    ra.stop().await;
+    rh.stop().await;
+}
+
+async fn sdk_presence_peer(ra: &Runtime, record: Uuid, dir: &Path, idle: Duration) {
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
+    let wait = Duration::from_secs(60);
+    let (sa, mut out_a) = presence_host(ra).await;
+    presence_call(ra, sa, 1, "subscribe_presence", record, None);
+    presence_call(ra, sa, 2, "presence_join", record, Some("a reading"));
+    let t = presence_until(&mut out_a, record, &["sdk reading"], wait, "A sees the app").await;
+    converge(&stage, "joined", wait).await;
+    println!("PASS: a desktop and the SDK app see each other (A saw the app after {t:?})");
+
+    tokio::time::sleep(idle).await;
+    presence_call(ra, sa, 3, "presence_update", record, Some("a editing"));
+    std::fs::write(&command, "edit").unwrap();
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["sdk editing"],
+        wait,
+        "the app's change",
+    )
+    .await;
+    converge(&stage, "edited", wait).await;
+    println!("PASS: changes crossed both ways after {idle:?} idle (the app's in {t:?})");
+
+    std::fs::write(&command, "hide").unwrap();
+    let t = presence_until(&mut out_a, record, &[], wait, "the app's socket suspended").await;
+    converge(&stage, "hidden", wait).await;
+    println!("PASS: the app dropped out {t:?} after its push socket was suspended");
+    tokio::time::sleep(idle).await;
+    std::fs::write(&command, "show").unwrap();
+    let t = presence_until(
+        &mut out_a,
+        record,
+        &["sdk editing"],
+        wait,
+        "the app resumed",
+    )
+    .await;
+    converge(&stage, "shown", wait).await;
+    println!(
+        "PASS: the app returned {t:?} after its push socket resumed, and saw the desktop again"
+    );
+
+    tokio::time::sleep(idle).await;
+    std::fs::write(&command, "close").unwrap();
+    let t = presence_until(&mut out_a, record, &[], wait, "the app closed").await;
+    println!("PASS: the app disappeared {t:?} after closing without leaving");
+}
+
+async fn sdk_room_peer(ra: &Runtime, record: Uuid, sdk_id: Uuid, dir: &Path, note: &Path) {
+    let wait = Duration::from_secs(60);
+    let stage = dir.join("sdk-stage");
+    let command = dir.join("sdk-command");
+    converge(&stage, "room open", wait).await;
+    converge(note, "Hello\n", wait).await;
+    let (session, mut out) = room_host(ra).await;
+    room_call(
+        ra,
+        session,
+        1,
+        "room_join",
+        Cbor::Map(vec![(Cbor::Uint(0), record.to_cbor())]),
+    );
+    let result = room_until(&mut out, wait, "desktop joins SDK room", room_result(1)).await;
+    let joined = mdbn_wire::client::RoomJoinResult::from_cbor(&result).unwrap();
+    assert!(joined.writer);
+    assert_eq!(joined.head.body, "Hello\n");
+    let peer = other_room_writer(
+        &mut out,
+        record,
+        &joined,
+        wait,
+        "SDK writer in desktop roster",
+    )
+    .await;
+    assert_eq!(peer, sdk_id.0);
+    room_call(
+        ra,
+        session,
+        2,
+        "room_send",
+        Cbor::Map(vec![
+            (Cbor::Uint(0), record.to_cbor()),
+            (Cbor::Uint(1), Cbor::Bytes(b"desktop frame".to_vec())),
+        ]),
+    );
+    let mut frames = room_push("room_frame", record);
+    room_until(&mut out, wait, "SDK frame on desktop", |frame| {
+        let fields = frames(frame)?;
+        (room_field(&fields, 3) == Some(&Cbor::Bytes(b"SDK frame".to_vec()))).then(|| {
+            assert_eq!(
+                room_field(&fields, 1),
+                Some(&Cbor::Bytes(sdk_id.0.to_vec()))
+            );
+            assert_eq!(room_field(&fields, 2), Some(&Cbor::Bool(true)));
+        })
+    })
+    .await;
+    std::fs::write(&command, "checkpoint").unwrap();
+    let entry = room_until(
+        &mut out,
+        wait,
+        "SDK checkpoint on desktop",
+        room_push("room_entry", record),
+    )
+    .await;
+    assert!(matches!(room_field(&entry, 1), Some(Cbor::Uint(seq)) if *seq > joined.head.seq));
+    assert_eq!(
+        room_field(&entry, 3),
+        Some(&Cbor::Text("SDK Hello\n".into()))
+    );
+    assert!(matches!(room_field(&entry, 4), Some(Cbor::Bytes(data)) if !data.is_empty()));
+    assert_eq!(room_field(&entry, 5), None, "checkpoint, not a reset");
+    converge(note, "SDK Hello\n", wait).await;
+    println!(
+        "PASS: SDK app and desktop share membership, exchange frames and confirm the SDK checkpoint"
+    );
+}
+
 /// Incompressible pseudo-random bytes for an attachment of `size`.
 fn noise(size: usize) -> Vec<u8> {
     let mut bin = vec![0u8; size];
@@ -1216,19 +1959,7 @@ pub async fn run_modes_sdk(log: &str, dir: &Path, sdk: Option<(&str, &str)>) {
     )
     .await;
     let mut sdk_child = if let Some((node, wasm)) = sdk {
-        let pins = mdbn_wire::cbor::encode(&Cbor::Array(vec![
-            Cbor::Array(vec![Cbor::Array(vec![
-                mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
-                cp.root_pk().to_cbor(),
-            ])]),
-            Cbor::Array(vec![Cbor::Array(vec![
-                mdbn_replica::policy::key_id(&cp.transport_key().verifying_key().to_bytes())
-                    .to_cbor(),
-                B32(cp.transport_key().verifying_key().to_bytes()).to_cbor(),
-                mdbn_replica::policy::key_id(&cp.root_pk().0).to_cbor(),
-            ])]),
-        ]))
-        .unwrap();
+        let pins = sdk_pins(&cp);
         let fixture = serde_json::json!({"publicConformanceFixture":true,"collection":c.to_uuid_string(),"device":sdk_device.tk.id.to_uuid_string(),"sign":mdbn_daemon::secrets::hex(&sdk_device.secrets().sign_sk),"kem":mdbn_daemon::secrets::hex(&sdk_device.kem_sk),"signPublic":mdbn_daemon::secrets::hex(&sdk_device.tk.pk().0),"token":cp.device_token_for(&sdk_device.tk,now_ms()+15*60_000,Some(c)),"log":log,"genesis":pin,"root":mdbn_daemon::secrets::hex(&cp.root_pk().0),"pins":mdbn_daemon::secrets::hex(&pins),"stage":dir.join("sdk-stage"),"command":dir.join("sdk-command"),"original":mdbn_daemon::secrets::hex(&original)});
         let path = dir.join("sdk-fixture.json");
         std::fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();

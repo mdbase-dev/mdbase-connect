@@ -304,3 +304,50 @@ fn a_stall_of_any_kind_is_re_read_on_the_backoff_not_from_the_read_reply() {
         assert!(!replica.caught_up);
     }
 }
+
+#[test]
+fn catchup_reads_wait_for_the_service_retry_deadline() {
+    use crate::log::LogErrorCode::{RateLimited, Unavailable};
+
+    for (code, hint, delay) in [
+        (RateLimited, Some(5_000), 5_000),
+        (Unavailable, None, 1_000),
+        (RateLimited, Some(10 * 60_000), 5 * 60_000),
+        (Unavailable, Some(10 * 60_000), 5 * 60_000),
+    ] {
+        let (mut replica, clock) = waiting();
+        replica.stalled = None;
+        replica.pump();
+        let [read] = replica
+            .take_log_calls()
+            .try_into()
+            .unwrap_or_else(|_| panic!("one prefix read"));
+        replica.on_log_reply(
+            read.id,
+            Err(LogError::Service {
+                code,
+                reason: None,
+                retry_after_ms: hint,
+                missing: vec![],
+            }),
+        );
+        assert!(
+            replica.take_log_calls().is_empty(),
+            "the reply must not immediately retry"
+        );
+        assert_eq!(replica.next_wakeup(), Some(delay));
+        clock.set((delay - 1) as u64);
+        replica.on_log_push(LogPush::Head {
+            collection: B16([1; 16]),
+            head: 8,
+            head_chain: B32([9; 32]),
+        });
+        replica.tick();
+        assert!(replica.take_log_calls().is_empty());
+        clock.set(delay as u64);
+        replica.tick();
+        let calls = replica.take_log_calls();
+        assert!(matches!(&calls[..], [call] if matches!(call.request, LogRequest::Read(_))));
+        assert_eq!(replica.next_wakeup(), None);
+    }
+}

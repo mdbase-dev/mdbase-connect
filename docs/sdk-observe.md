@@ -1,5 +1,7 @@
 # Observe a live record query
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [live record sets](sdk-record-sets.md).
+
 `connection.observe(query, options)` owns progressive loading, watch catch-up,
 coalesced authority-side membership checks and `readMany`, reset/gap reloads,
 request generations and cancellation. It returns frozen snapshots/deltas, not

@@ -264,6 +264,8 @@ describe("internal link previews", () => {
     const external = "Visit [mdbase](https://mdbase.dev).";
     expect(internalLinkAt(wiki, wiki.indexOf("Ada"))).toEqual({ raw: "[[Ada]]" });
     expect(internalLinkAt(markdown, markdown.indexOf("engine"))).toEqual({ raw: "[the engine](Projects/Engine.md)" });
+    expect(internalLinkAt("[[Ada#Work|Read]]", 3)).toEqual({ raw: "[[Ada#Work|Read]]", fragment: "Work" });
+    expect(internalLinkAt("[Read](Ada.md#Life)", 3)).toEqual({ raw: "[Read](Ada.md#Life)", fragment: "Life" });
     expect(internalLinkAt(external, external.indexOf("mdbase"))).toBeUndefined();
     expect(internalLinkAt(wiki, 0)).toBeUndefined();
   });

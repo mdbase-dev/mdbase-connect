@@ -47,7 +47,7 @@ pub(super) fn http(tls: &Arc<rustls::ClientConfig>) -> Result<reqwest::Client, C
     reqwest::Client::builder()
         .use_preconfigured_tls((**tls).clone())
         .timeout(std::time::Duration::from_secs(30))
-        .user_agent(concat!("mdbase-daemon/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("mdbase-daemon/{}", crate::BINARY_VERSION))
         .build()
         .map_err(CloudError::network)
 }

@@ -1,7 +1,8 @@
 import { t } from "@lingui/core/macro";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import { declaredFields } from "./field-reference";
-import type { NoteDocument, NoteSummary } from "./model";
+import { isMdbaseError } from "@mdbase-dev/sdk";
+import type { DocumentReplacement, NoteDocument, NoteSummary } from "./model";
 import { pendingNoteRequestId } from "./pending-note-mutation";
 
 export type BulkPropertyChange =
@@ -71,6 +72,51 @@ export async function runNoteBatch<Value>(paths: readonly string[], operation: (
         break;
       }
     }
+  }
+  return result;
+}
+
+/** Each session keeps its queue until the shared receipt and readbacks settle.
+ * Limit both concurrent preparation and the number of documents in a submit. */
+export async function runPropertyBatch<Value>(paths: string[],
+  edit: (path: string, replace: (change: DocumentReplacement) => Promise<NoteDocument>) => Promise<Value | undefined>,
+  submit: (changes: DocumentReplacement[]) => Promise<NoteDocument[]>, pending: () => boolean): Promise<BatchResult<Value>> {
+  const result: BatchResult<Value> = { succeeded: [], failed: [] };
+  const unique = [...new Set(paths)];
+  const window = 16;
+  for (let start = 0; start < unique.length; start += window) {
+    if (pending()) {
+      for (const path of unique.slice(start)) result.failed.push({ path, error: new Error(t`Not changed because an earlier note's change isn't confirmed yet.`) });
+      break;
+    }
+    const writes: Array<{ change: DocumentReplacement; resolve(note: NoteDocument): void; reject(error: unknown): void }> = [];
+    const done: Promise<void>[] = [];
+    await Promise.all(unique.slice(start, start + window).map(path => new Promise<void>(ready => {
+      done.push(edit(path, change => new Promise<NoteDocument>((resolve, reject) => {
+        writes.push({ change, resolve, reject });
+        ready();
+      })).then(value => {
+        if (value !== undefined) result.succeeded.push({ path, value });
+      }, error => { result.failed.push({ path, error }); }).finally(ready));
+    })));
+    if (writes.length) {
+      try {
+        const documents = await submit(writes.map(write => write.change));
+        writes.forEach((write, i) => write.resolve(documents[i]));
+      } catch (error) {
+        // A refused atomic group changed nothing. Isolate invalid records so
+        // one stale revision or oversized group doesn't discard its neighbours.
+        const isolate = writes.length > 1 && isMdbaseError(error)
+          && (["invalid_record", "not_found", "too_large", "invalid_request"].includes(error.code)
+            || (error.code === "conflict" && error.reason !== undefined));
+        for (const write of writes) {
+          if (!isolate || pending()) { write.reject(error); continue; }
+          try { write.resolve((await submit([write.change]))[0]); }
+          catch (singleError) { write.reject(singleError); }
+        }
+      }
+    }
+    await Promise.all(done);
   }
   return result;
 }

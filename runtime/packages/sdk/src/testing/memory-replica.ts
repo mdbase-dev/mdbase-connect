@@ -7,7 +7,9 @@
  * - patches apply blindly, and bodies are replaced or edited;
  * - `where` is evaluated by an optional callback;
  * - mutations stay `pending` until confirmed, either after `confirmDelayMs` or by
- *   calling {@link MemoryReplica.confirmAll}.
+ *   calling {@link MemoryReplica.confirmAll};
+ * - rooms are those of a replica with no log service: the members are the
+ *   sessions connected here, and there is no stream.
  *
  * The real runtime replaces it behind the same `Connector`.
  */
@@ -73,8 +75,14 @@ export interface MemoryReplicaOptions {
    * are unknown, as on an older replica. `describe` lists them, after what
    * each type file says it implements. */
   contracts?: MemoryContract[];
-  /** Further `hello` features to grant when asked (default: `presence` and `fence`). */
+  /** Further `hello` features to grant when asked (default: `presence-v1` and `fence`). */
   features?: string[];
+  /** `false`: serve no presence, as the hosted replica and older runtimes do.
+   * The marker is not granted and the presence methods answer `unavailable`. */
+  presence?: false;
+  /** `false`: serve no rooms, as the hosted replica and older runtimes do.
+   * The marker is not granted and the room methods answer `unavailable`. */
+  rooms?: false;
   /** Read a document's frontmatter and body. Default: one `key: JSON` line per
    * field, which is what `seedType` and the replica itself write. Pass the
    * app's YAML parser when the app writes type files or `document`s. */
@@ -127,6 +135,52 @@ interface Conn {
   pseudonym: Uint8Array;
   mutations: Set<w.Uuid>;
   streams: Map<number, { data: Uint8Array; offset: number; acked: number }>;
+}
+
+/** A record's room: the sessions in it and the confirmed record they were last told. */
+interface MemRoom {
+  head: w.RoomHead;
+  conns: Set<Conn>;
+}
+
+/** The room limits of `replica-client-api.md` §15. */
+const ROOM_BODY = 1 << 20;
+const ROOM_FRAME = 12 * 1024;
+const ROOM_ENTRY = 1 << 20;
+const ROOM_MOST = 16;
+
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+
+const lines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+/g) ?? [];
+
+/** The one run of `base`'s lines that `side` changed, and what it put there. */
+function changedLines(base: string[], side: string[]): { start: number; end: number; put: string[] } {
+  let start = 0;
+  while (start < base.length && start < side.length && base[start] === side[start]) start++;
+  let tail = 0;
+  while (tail < base.length - start && tail < side.length - start && base[base.length - 1 - tail] === side[side.length - 1 - tail]) tail++;
+  return { start, end: base.length - tail, put: side.slice(start, side.length - tail) };
+}
+
+/** A stand-in for Core's body merge (`merge_body`): two appends are both
+ * kept, and otherwise each side may have changed one run of lines, with a
+ * line neither changed between the two. Core merges any number of runs. */
+function mergeBody(base: string, theirs: string, mine: string): string {
+  if (theirs === mine || mine === base) return theirs;
+  if (theirs === base) return mine;
+  if (theirs.startsWith(base) && mine.startsWith(base)) {
+    const first = theirs.slice(base.length);
+    let second = mine.slice(base.length);
+    const startsLine = (t: string): boolean => t.startsWith("\n") || t.startsWith("\r\n");
+    // Both ended the base's last line: once is enough.
+    if (base && !base.endsWith("\n") && startsLine(first)) second = second.replace(/^\r?\n/, "");
+    const style = [base, first, second].map((t) => /\r?\n/.exec(t)?.[0]).find((end) => end) ?? "\n";
+    return theirs + (!first.endsWith("\n") && !startsLine(second) ? style : "") + second;
+  }
+  const b = lines(base), t = changedLines(b, lines(theirs)), m = changedLines(b, lines(mine));
+  const [first, second] = t.start <= m.start ? [t, m] : [m, t];
+  if (first.end >= second.start) throw mdbaseError("conflict", "both sides changed the same part of the body", "body");
+  return [...b.slice(0, first.start), ...first.put, ...b.slice(first.end, second.start), ...second.put, ...b.slice(second.end)].join("");
 }
 
 interface MemFile {
@@ -226,6 +280,10 @@ export class MemoryReplica {
   private holdList = new Map<w.Uuid, { hold: w.Hold; record: w.Uuid }>();
   private conflictList: w.ConflictEntry[] = [];
   private baseViews = new Map<w.Uuid, MemoryBaseView[]>();
+  private rooms = new Map<w.Uuid, MemRoom>();
+  /** The checkpoint data of pending room checkpoints, by mutation. */
+  private roomData = new Map<w.Uuid, Uint8Array>();
+  private readonly device = globalThis.crypto.getRandomValues(new Uint8Array(16));
   /** Test hook: answer `describe_typing` with this instead (for mismatch tests). */
   typingAnswer?: (types: string[], paths: string[]) => w.DescribeTypingResult;
 
@@ -315,8 +373,10 @@ export class MemoryReplica {
   // ------------------------------------------------------------ faults (R6)
 
   /** Another device edits a record; the change arrives confirmed. A `null`
-   * frontmatter value removes the field. */
-  editElsewhere(ref: string, change: { body?: string; frontmatter?: Record<string, PlainValue> }): void {
+   * frontmatter value removes the field. With `snapshot` the replica takes
+   * the change without its entry, as when it installs a snapshot, and the
+   * record's room is reset. */
+  editElsewhere(ref: string, change: { body?: string; frontmatter?: Record<string, PlainValue> }, o: { snapshot?: boolean } = {}): void {
     const r = this.rec(ref);
     if (change.body !== undefined) r.body = change.body;
     for (const [k, v] of Object.entries(change.frontmatter ?? {})) {
@@ -325,6 +385,7 @@ export class MemoryReplica {
     }
     r.confirmedSeq = ++this.seq;
     this.touch(r.id, r.path, "put");
+    this.roomAdvance(r.id, this.seq, o.snapshot ? { reset: true } : {});
     this.pushStatus();
   }
 
@@ -335,6 +396,7 @@ export class MemoryReplica {
     r.confirmedSeq = ++this.seq;
     this.touch(r.id, from, "remove");
     this.touch(r.id, to, "put");
+    this.roomAdvance(r.id, this.seq);
     this.pushStatus();
   }
 
@@ -344,6 +406,7 @@ export class MemoryReplica {
     this.records.delete(r.id);
     ++this.seq;
     this.touch(r.id, r.path, "remove", "record", r.types);
+    this.roomAdvance(r.id, this.seq);
     this.pushStatus();
   }
 
@@ -406,6 +469,7 @@ export class MemoryReplica {
     const r = this.rec(ref);
     r.frontmatter.set(o.field, toValue(o.kept));
     r.confirmedSeq = ++this.seq;
+    this.roomAdvance(r.id, this.seq);
     r.unresolved = (r.unresolved ?? 0) + 1;
     const entry: w.ConflictEntry = {
       mutation: uuidv7(),
@@ -607,10 +671,14 @@ export class MemoryReplica {
       grant,
       status: this.status(),
       features: (p.features ?? []).filter((x) =>
-        x === "presence" || x === "fence"
+        (x === "presence-v1" && this.opts.presence !== false) || x === "fence"
+        || (x === "room-v1" && this.opts.rooms !== false)
         || (this.opts.features !== undefined
           ? this.opts.features.includes(x)
-          : x === "contract-query-order-v1" || x === "contract-query-order-mtime-v1" || x === "bases-row-properties-v1"),
+          : x === "contract-query-order-v1"
+            || x === "contract-query-order-mtime-v1"
+            || x === "bases-row-properties-v1"
+            || (x === "submit-external-source-v1" && !this.opts.grant)),
       ),
     };
     return w.clientFrame.enc({ kind: "response", id: f.id, result: w.helloResult.enc(result) });
@@ -645,6 +713,7 @@ export class MemoryReplica {
   private drop(c: Conn): void {
     this.conns.delete(c);
     for (const id of c.joined.keys()) this.pushPresence(id);
+    for (const [id, room] of [...this.rooms]) if (room.conns.has(c)) this.roomLeave(c, id);
   }
 
   private async onFrame(c: Conn, raw: CborValue): Promise<void> {
@@ -1072,23 +1141,20 @@ export class MemoryReplica {
         c.conflicts = true;
         return null;
       case "presence_join":
-      case "presence_update": {
+      case "presence_update":
+      case "presence_leave":
+      case "subscribe_presence":
+      case "unsubscribe_presence":
+        if (this.opts.presence === false) throw mdbaseError("unavailable", "presence is not implemented yet", "not_implemented");
+        return this.presence(c, method, uuidCodec.dec(m.get(0)!), m.get(1) ?? null);
+      case "room_join":
+      case "room_send":
+      case "room_leave": {
+        if (this.opts.rooms === false) throw mdbaseError("unavailable", "rooms are not implemented yet", "not_implemented");
         const id = uuidCodec.dec(m.get(0)!);
-        c.joined.set(id, m.get(1) ?? null);
-        this.pushPresence(id);
-        return null;
-      }
-      case "presence_leave": {
-        const id = uuidCodec.dec(m.get(0)!);
-        c.joined.delete(id);
-        this.pushPresence(id);
-        return null;
-      }
-      case "subscribe_presence": {
-        const id = uuidCodec.dec(m.get(0)!);
-        c.presence.add(id);
-        queueMicrotask(() => this.pushPresence(id, c));
-        return null;
+        if (method === "room_join") return this.roomJoin(c, id);
+        if (method === "room_leave") return this.roomLeave(c, id);
+        return this.roomSend(c, id, m.get(1));
       }
       case "list_files": {
         const folder = m.get(0) as string | undefined;
@@ -1419,6 +1485,10 @@ export class MemoryReplica {
       this.failWrite = null;
       throw new MdbaseError(failure);
     }
+    if (p.room) this.roomCheckpoint(c, p);
+    if (p.source === "external" && this.opts.grant) {
+      throw mdbaseError("forbidden", "only a local host session may submit external mutations", "external_source_forbidden");
+    }
     const groups = p.allowPartial ? p.ops.map((op) => [op]) : [p.ops];
     const ids = p.allowPartial ? (p.mutationIds ?? []) : [p.mutationId ?? uuidv7()];
     const out: w.Receipt[] = [];
@@ -1431,6 +1501,13 @@ export class MemoryReplica {
       }
       let r: w.Receipt;
       try {
+        if (p.source === "external") {
+          for (const op of groups[i]!) {
+            if (op.kind !== "document" && op.kind !== "file_put" && op.kind !== "file_delete" && op.kind !== "file_move") {
+              throw mdbaseError("invalid_request", `\`${op.kind}\` cannot have source external`, "external_op");
+            }
+          }
+        }
         if (p.dryRun) {
           // Validate without changing anything: apply to a scratch copy.
           const saved = {
@@ -1458,7 +1535,9 @@ export class MemoryReplica {
           out.push(r);
           continue;
         }
+        if (p.room) this.roomFits(groups[i]![0]!, p.room);
         const touched = this.applyOps(groups[i]!, mutation);
+        if (p.room) this.roomData.set(mutation, p.room);
         r = { mutation, state: "pending", records: touched.map((id) => this.view(this.records.get(id)!, p.include)) };
         this.pendingOps.set(mutation, groups[i]!);
         c.mutations.add(mutation);
@@ -1544,7 +1623,12 @@ export class MemoryReplica {
             const base = hashFromBytes(sha256(new TextEncoder().encode(r.body)));
             if (op.bodyBase && op.bodyBase !== base) throw mdbaseError("conflict", "body changed", "body");
             r.body = applyScalarEdits(r.body, op.bodyEdits);
-          } else if (op.body !== undefined) r.body = op.body;
+          } else if (op.body !== undefined) {
+            // A replacement made against another body is merged with this one.
+            if (op.bodyBase === undefined || op.bodyBase === revisionOf(r.body)) r.body = op.body;
+            else if (op.bodyBaseText === undefined) throw mdbaseError("conflict", "the body the edit was made against is not kept", "body_base_unavailable");
+            else r.body = mergeBody(op.bodyBaseText, r.body, op.body);
+          }
           staged.set(op.id, r);
           touched.push(op.id);
           break;
@@ -1576,6 +1660,17 @@ export class MemoryReplica {
         case "rename": {
           const r0 = cur(op.id);
           if (!r0) throw mdbaseError("not_found", "no such record");
+          // The planner checks the revision before the path.
+          if (op.ifRevision && op.ifRevision !== revision(r0)) {
+            throw mdbaseError("conflict", "the record changed since it was read", {
+              reason: "revision", details: { revision: revision(r0) },
+            });
+          }
+          if (r0.path !== op.from) {
+            throw mdbaseError("conflict", `the record is at \`${r0.path}\`, not \`${op.from}\``, {
+              reason: "renamed", details: { path: r0.path },
+            });
+          }
           if ([...this.records.values()].some((r) => r.path === op.to && r.id !== op.id)) {
             throw mdbaseError("conflict", `path ${op.to} is taken`, "path_taken");
           }
@@ -1690,12 +1785,17 @@ export class MemoryReplica {
     this.pendingRecords.delete(mutation);
     this.fileMutations.delete(mutation);
     this.priors.delete(mutation);
+    const written = new Set(ids);
     for (const op of this.pendingOps.get(mutation) ?? []) {
       if (op.kind === "resource_put") {
         const r = this.resources.get(op.path);
         if (r) r.pending = false;
       }
+      if (op.kind === "delete" || op.kind === "document") written.add(op.id);
     }
+    const data = this.roomData.get(mutation);
+    this.roomData.delete(mutation);
+    for (const id of written) this.roomAdvance(id, seq, data ? { data } : {});
     this.pendingOps.delete(mutation);
     const records = ids.filter((id) => this.records.has(id)).map((id) => this.view(this.records.get(id)!));
     this.settle({ mutation, state: "confirmed", seq, status: "applied", records });
@@ -1714,14 +1814,142 @@ export class MemoryReplica {
     for (const c of this.conns) if (c.status) this.push(c, "status", s);
   }
 
-  private pushPresence(record: w.Uuid, only?: Conn): void {
-    const peers: w.Peer[] = [];
-    for (const c of this.conns) {
-      const st = c.joined.get(record);
-      if (st !== undefined) peers.push({ session: c.pseudonym, state: st, lastSeen: Date.now() });
+  // ------------------------------------------------------------ rooms (§15)
+
+  /** The record as confirmed: without the writes still pending here. */
+  private confirmedRecord(id: w.Uuid): MemoryRecord | null {
+    for (const mutation of this.pendingQueue) {
+      const prior = this.priors.get(mutation);
+      if (prior?.has(id)) return prior.get(id) ?? null;
     }
-    const payload = w.presencePush.enc({ record, peers });
-    for (const c of only ? [only] : this.conns) if (c.presence.has(record)) this.push(c, "presence", payload);
+    return this.records.get(id) ?? null;
+  }
+
+  private roomWriter(): boolean {
+    return this.opts.role !== "viewer" && (this.opts.capabilities ?? ["records.edit"]).includes("records.edit");
+  }
+
+  private roomMember(c: Conn): w.RoomMember {
+    const id = new Uint8Array(32);
+    id.set(this.device);
+    id.set(c.pseudonym, 16);
+    return { id, writer: this.roomWriter() };
+  }
+
+  private roomJoin(c: Conn, id: w.Uuid): CborValue {
+    const r = this.confirmedRecord(id);
+    if (!r) throw mdbaseError("not_found", "the record has no confirmed version");
+    if (utf8Length(r.body) > ROOM_BODY) throw mdbaseError("too_large", "a room holds a body of at most 1 MiB");
+    let room = this.rooms.get(id);
+    if (!room) {
+      if (this.rooms.size >= ROOM_MOST) throw mdbaseError("rate_limited", "too many records have rooms", "room_records");
+      this.rooms.set(id, (room = { head: { seq: r.confirmedSeq, revision: revision(r), body: r.body }, conns: new Set() }));
+    }
+    if (!room.conns.has(c)) {
+      if (room.conns.size >= ROOM_MOST) throw mdbaseError("rate_limited", "too many sessions are in the room", "room_sessions");
+      room.conns.add(c);
+      this.pushRoomMembers(id, c);
+    }
+    const self = this.roomMember(c);
+    return w.roomJoinResult.enc({
+      member: self.id,
+      writer: self.writer,
+      head: room.head,
+      members: [...room.conns].filter((other) => other !== c).map((other) => this.roomMember(other)),
+      link: false,
+    });
+  }
+
+  private roomSend(c: Conn, id: w.Uuid, frame: CborValue | undefined): null {
+    const room = this.rooms.get(id);
+    if (!(frame instanceof Uint8Array)) throw mdbaseError("invalid_request", "a room frame is bytes");
+    if (frame.length > ROOM_FRAME) throw mdbaseError("too_large", "a room frame is at most 12 KiB");
+    if (!room?.conns.has(c)) throw mdbaseError("invalid_request", "join the record's room first");
+    const from = this.roomMember(c);
+    for (const other of room.conns) {
+      if (other !== c) this.push(other, "room_frame", w.roomFramePush.enc({ record: id, from: from.id, writer: from.writer, frame }));
+    }
+    return null;
+  }
+
+  private roomLeave(c: Conn, id: w.Uuid): null {
+    const room = this.rooms.get(id);
+    if (!room?.conns.delete(c)) return null;
+    if (room.conns.size) this.pushRoomMembers(id);
+    else this.rooms.delete(id);
+    return null;
+  }
+
+  private pushRoomMembers(id: w.Uuid, except?: Conn): void {
+    const room = this.rooms.get(id)!;
+    for (const c of room.conns) {
+      if (c === except) continue;
+      const members = [...room.conns].filter((other) => other !== c).map((other) => this.roomMember(other));
+      this.push(c, "room_members", w.roomMembersPush.enc({ record: id, members, link: false, writer: this.roomWriter() }));
+    }
+  }
+
+  /** A confirmed entry at `seq` wrote the record: tell its room. */
+  private roomAdvance(id: w.Uuid, seq: number, o: { data?: Uint8Array; reset?: boolean } = {}): void {
+    const room = this.rooms.get(id);
+    if (!room) return;
+    const r = this.confirmedRecord(id);
+    if (!r || utf8Length(r.body) > ROOM_BODY) {
+      this.rooms.delete(id);
+      for (const c of room.conns) this.push(c, "room_end", w.roomEndPush.enc({ record: id, reason: "removed" }));
+      return;
+    }
+    const push: w.RoomEntryPush = { record: id, seq, revision: revision(r) };
+    if (o.reset || r.body !== room.head.body) push.body = r.body;
+    if (o.data) push.data = o.data;
+    if (o.reset) push.reset = true;
+    room.head = { seq, revision: push.revision, body: r.body };
+    for (const c of room.conns) this.push(c, "room_entry", w.roomEntryPush.enc(push));
+  }
+
+  /** What makes a submit a room checkpoint, checked before anything is captured. */
+  private roomCheckpoint(c: Conn, p: w.SubmitParams): void {
+    const op = p.ops.length === 1 ? p.ops[0]! : undefined;
+    if (
+      !op || op.kind !== "update" || op.requireLive || !op.bodyEdits?.length || !op.ifRevision
+      || p.allowPartial || p.source === "external" || !this.rooms.get(op.id)?.conns.has(c)
+    ) {
+      throw mdbaseError("invalid_request", "a room checkpoint is one update of a joined record with body_edits and if_revision", "room_checkpoint");
+    }
+    if (p.room!.length > ROOM_BODY) throw mdbaseError("too_large", "checkpoint data is at most 1 MiB");
+  }
+
+  /** A checkpoint's entry holds its edits, its data and the document after it. */
+  private roomFits(op: w.Op, data: Uint8Array): void {
+    if (op.kind !== "update") return;
+    const r = this.records.get(op.id);
+    const edits = (op.bodyEdits ?? []).reduce((n, [, , insert]) => n + utf8Length(insert), 0);
+    if (r && data.length + 2 * edits + utf8Length(renderDocument(r)) > ROOM_ENTRY) throw mdbaseError("too_large", "the entry exceeds 1 MiB");
+  }
+
+  private presence(c: Conn, method: string, id: w.Uuid, state: CborValue): null {
+    if (method === "presence_update" && !c.joined.has(id)) throw mdbaseError("invalid_request", "join the record's presence first");
+    switch (method) {
+      case "presence_join":
+      case "presence_update": c.joined.set(id, state); this.pushPresence(id); break;
+      case "presence_leave": if (c.joined.delete(id)) this.pushPresence(id); break;
+      case "subscribe_presence": c.presence.add(id); queueMicrotask(() => this.pushPresence(id, c)); break;
+      default: c.presence.delete(id);
+    }
+    return null;
+  }
+
+  /** Each watcher is shown everyone on the record but itself (§11). */
+  private pushPresence(record: w.Uuid, only?: Conn): void {
+    for (const watcher of only ? [only] : this.conns) {
+      if (!watcher.presence.has(record)) continue;
+      const peers: w.Peer[] = [];
+      for (const c of this.conns) {
+        const st = c.joined.get(record);
+        if (c !== watcher && st !== undefined) peers.push({ session: c.pseudonym, state: st, lastSeen: Date.now() });
+      }
+      this.push(watcher, "presence", w.presencePush.enc({ record, peers }));
+    }
   }
 
   /** Record a change and refresh live queries. */

@@ -347,6 +347,7 @@ impl<S: Store> Replica<S> {
         self.submit_one(
             session,
             Some(owner),
+            mdbn_wire::intent::Source::Api,
             vec![op],
             upload.params.mutation_id,
             None,
@@ -360,6 +361,7 @@ impl<S: Store> Replica<S> {
             },
             level,
             Some((digest, std::mem::take(&mut *upload.bytes))),
+            None,
         )
     }
 

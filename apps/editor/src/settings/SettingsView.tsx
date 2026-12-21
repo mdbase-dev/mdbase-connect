@@ -53,7 +53,6 @@ export function SettingsView({ description, connection, noteCount, preferences, 
   const explicitTypeKeys = stringListValue(settings.explicit_type_keys, ["type", "types"]);
   const hasRealCollection = Boolean(
     connection
-    && connection.collectionId !== "demo"
     && description.collectionId
     && gateway?.syncState?.() !== "unsynced"
   );

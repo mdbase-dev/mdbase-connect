@@ -76,6 +76,10 @@ pub use collection_setup::{
     CollectionSetupSession, PreparedCollectionSetupPlan, PreparedCollectionSetupReview,
     SetupCaptureFence, SetupCapturedInventory, SetupSourceRead,
 };
+pub use disk::{
+    RESOURCE_INGEST_BYTES_LIMIT, RESOURCE_INGEST_DEFERRED, RESOURCE_INGEST_DOCUMENT_LIMIT,
+    RESOURCE_INGEST_INVENTORY_LIMIT, RESOURCE_INGEST_OPS_LIMIT,
+};
 pub use hosted_attachment_upload::FileReplacement;
 pub use unindexed_capture::{PreparedUnindexedCapture, UnindexedCaptureTarget};
 pub use unindexed_source::{
@@ -98,6 +102,8 @@ pub(crate) use client_unindexed_read::{ClientFileReadNeed, ClientFileReadPin};
 mod client_upload_resume;
 mod client_uploads;
 mod disk;
+mod editor_fence;
+pub use editor_fence::ROOM_FILE_RECLAIM_MS;
 pub mod gen0;
 mod handover;
 mod history;
@@ -125,6 +131,9 @@ mod log_session;
 mod lost_tail;
 mod original_history;
 mod orphans;
+mod presence;
+mod room;
+mod stream;
 pub use lost_tail::{RepairPhase, RepairStats, RepairStatus};
 pub use original_history::ObservedOriginalRecord;
 /// `REPAIR_REFS_WAIT` (§4.1), for tests and sim.
@@ -159,7 +168,7 @@ use crate::layer::Layer;
 use crate::log::{CallId, EndpointId, LogCall, LogRequest};
 use crate::plan::{Planner, StoreView, TouchIndex};
 use crate::seal::Sealer;
-use crate::store::{Head, Page, PendingRow, Store, StoreError, meta_keys};
+use crate::store::{Head, Page, PendingRow, Store, StoreError, Tx, meta_keys};
 
 pub use admission::{
     HostedAdmission, HostedAdmissionDenial, HostedBootstrapAdmission, HostedKeyOperationDenial,
@@ -418,12 +427,18 @@ pub struct Stats {
 pub(crate) struct Session {
     pub(crate) auth: SessionAuth,
     pub(crate) tz: Option<String>,
+    /// Reported editor paths by collection path key, only on a negotiated host session.
+    pub(crate) editors: Option<BTreeMap<String, editor_fence::EditorClaim>>,
+    /// Former names reported by this editor while a bound move is being recognized.
+    pub(crate) former_room_paths: BTreeMap<String, Uuid>,
     pub(crate) status_sub: bool,
     pub(crate) holds_sub: bool,
     pub(crate) conflicts_sub: bool,
     pub(crate) pending_cursors: std::collections::VecDeque<client::pending::Position>,
     pub(crate) pending_time_floor: i64,
     pub(crate) file_stream_failure: bool,
+    /// The hello client name: a display label for presence, never an authority.
+    pub(crate) app: String,
 }
 
 impl Session {
@@ -486,9 +501,9 @@ pub struct Replica<S: Store> {
     pub(crate) query_context: Option<Arc<crate::plan::QueryProjectionContext>>,
     /// After a snapshot install, a device leaves the query index unready and
     /// unprojected while it applies the tail it knows of, then builds it once
-    /// (`flush_query_index`), or sooner when a query needs it. In memory only:
-    /// a crash leaves the index unready, and the open path builds it.
-    pub(crate) query_index_deferred: bool,
+    /// (`flush_query_index`), or sooner when a query needs it. On a hosted
+    /// replica this schedules the next bounded backfill alarm or store retry.
+    pub(crate) query_index_wakeup_at: Option<i64>,
     /// Declared fields left out of the maintained index because a record's value
     /// is longer than an index key. Queries naming one use the per-record path.
     pub(crate) query_index_excluded: Vec<mdbn_core::query::FieldRef>,
@@ -531,6 +546,8 @@ pub struct Replica<S: Store> {
     pub(crate) connection: Connection,
     pub(crate) subscribed: bool,
     pub(crate) reading: bool,
+    /// Earliest retry of an ordinary log read after a transient service refusal.
+    read_retry_at: Option<i64>,
     pub(crate) caught_up: bool,
     pub(crate) moved_streak: u32,
     /// Send only the head row next: a batch was refused for one of its items.
@@ -555,7 +572,11 @@ pub struct Replica<S: Store> {
     pub(crate) pushes: Vec<(SessionId, Push)>,
     pub(crate) view_version: u64,
     pub(crate) live: live::Live,
+    presence: presence::Presence,
+    rooms: room::Rooms,
+    streams: stream::Streams,
     bases_discovery: bases::discovery::DiscoverySlots,
+    editor_publications: editor_fence::EditorPublications,
     pub(crate) before: disk::Before,
     pub(crate) retry_publish: disk::Before,
     pub(crate) publish_waits: disk::PublishWaits,
@@ -599,6 +620,12 @@ pub struct Replica<S: Store> {
     /// The newest pointer's manifest when the last install was refused. While
     /// it is still the newest, nothing has changed and it is not fetched again.
     pub(crate) install_refused: Option<mdbn_wire::common::B32>,
+    /// The newest snapshot the first read offered this new replica, until it
+    /// installs it, holds a key to try, or has replayed past it (`snapshot.md` §8).
+    pub(crate) bootstrap_snapshot: Option<mdbn_wire::log_service::SnapshotPointer>,
+    /// The bootstrap install in flight: its control read-ahead commits with the
+    /// swap, and a refusal puts back the authority state it started from.
+    pub(crate) install_bootstrap: Option<snapshot::BootstrapInstall>,
     /// Entries between snapshots this replica builds (`snapshot.md` §5.3).
     pub snapshot_every: u64,
     /// Record text one in-memory snapshot build may hold.
@@ -908,7 +935,7 @@ impl<S: Store> Replica<S> {
             query_execution_profile: QueryExecutionProfile::default(),
             conflict_label: None,
             query_context: None,
-            query_index_deferred: false,
+            query_index_wakeup_at: None,
             query_index_excluded: Vec::new(),
             query_stats: std::cell::Cell::default(),
             query_cursors: query_cursor::Cursors::default(),
@@ -941,6 +968,7 @@ impl<S: Store> Replica<S> {
             connection: Connection::Connecting,
             subscribed: false,
             reading: false,
+            read_retry_at: None,
             caught_up: false,
             moved_streak: 0,
             append_probe: false,
@@ -955,7 +983,11 @@ impl<S: Store> Replica<S> {
             pushes: Vec::new(),
             view_version: 0,
             live: live::Live::default(),
+            presence: presence::Presence::default(),
+            rooms: room::Rooms::default(),
+            streams: stream::Streams::default(),
             bases_discovery: bases::discovery::DiscoverySlots::default(),
+            editor_publications: Default::default(),
             before: Default::default(),
             retry_publish: Default::default(),
             publish_waits: Default::default(),
@@ -981,6 +1013,8 @@ impl<S: Store> Replica<S> {
             install_points: Vec::new(),
             install_offer: None,
             install_refused: None,
+            bootstrap_snapshot: None,
+            install_bootstrap: None,
             snapshot_every: snapshot::SNAPSHOT_EVERY,
             snapshot_record_bytes: u64::MAX,
             status_dirty: false,
@@ -1056,10 +1090,10 @@ impl<S: Store> Replica<S> {
             .map_err(|e| OpenError::Corrupt(format!("{e:?}")))?;
         // Index entries derived under another catalog (a crash between a
         // catalog change and its reindex) are rederived.
-        if r.install.is_none()
+        let repair = r.install.is_none()
             && (r.store.meta(meta_keys::RECORD_META)?.as_ref() != Some(&stamp)
-                || (r.is_hosted() && derived_version < crate::store::DERIVED_DATA_VERSION))
-        {
+                || (r.is_hosted() && derived_version < crate::store::DERIVED_DATA_VERSION));
+        if repair {
             if let Some(hosted) = r.hosted.as_mut() {
                 hosted.reindex_stamp = Some(stamp);
                 r.hosted_reindex_step()?;
@@ -1068,16 +1102,19 @@ impl<S: Store> Replica<S> {
                     .map_err(OpenError::Store)?;
             }
         }
-        // A store opened without a complete query index (older store, crash after
-        // an invalidating write) is backfilled before serving. A budget refusal
-        // leaves it unready, as after an install: the backend alone certifies
-        // readiness, queries use the per-record path or decline visibly, and the
-        // incident reports it. Other store errors stop the open.
-        r.backfill_query_index_within_budget()
-            .map_err(|error| OpenError::StoreAt("query_index_backfill", error))?;
+        // Restore query coverage after an upgrade or an invalidating write.
+        // Hosted opens take one slice and leave the remainder to alarms.
+        // A device tries a complete backfill before serving.
+        if r.is_hosted() {
+            r.open_hosted_query_index(repair)?;
+        } else {
+            r.backfill_query_index_within_budget()
+                .map_err(|error| OpenError::StoreAt("query_index_backfill", error))?;
+        }
         // Whatever the view captured while rebuilding is replaced by what the disk holds.
         r.before.clear();
         r.load_regressed().map_err(OpenError::Store)?;
+        r.restore_editor_writes().map_err(OpenError::Store)?;
         r.reconcile_disk()
             .map_err(|e| OpenError::StoreAt("reconcile_disk", e))?;
         if r.local_only() {
@@ -1091,9 +1128,9 @@ impl<S: Store> Replica<S> {
         Ok(r)
     }
 
-    /// **Test only** (`testing` feature): the epoch keys this replica's sealer
+    /// **Test only** (`test-fixtures` feature): the epoch keys this replica's sealer
     /// holds, for key-exposure oracles (sim gate 1).
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn testing_epoch_keys(&self) -> Vec<(u64, zeroize::Zeroizing<[u8; 32]>)> {
         self.sealer.testing_epoch_keys()
     }
@@ -1258,6 +1295,7 @@ impl<S: Store> Replica<S> {
         self.append = append::AppendState::Idle;
         self.subscribed = false;
         self.reading = false;
+        self.read_retry_at = None;
         self.caught_up = false;
         self.queue_head_fetch();
         if self.head.seq > 0 {
@@ -1288,6 +1326,12 @@ impl<S: Store> Replica<S> {
 
     pub(crate) fn now(&self) -> i64 {
         i64::try_from(self.host.clock.now_ms()).unwrap_or(i64::MAX)
+    }
+
+    /// Give paired fixture runs identical future UUIDs after their setup actions diverged.
+    #[cfg(feature = "test-fixtures")]
+    pub fn testing_set_entropy(&mut self, entropy: Box<dyn crate::crypto::CsprngEntropy>) {
+        self.host.entropy = entropy;
     }
 
     /// A fresh UUIDv7 from the injected clock and entropy.
@@ -1331,6 +1375,16 @@ impl<S: Store> Replica<S> {
         &mut self,
         changed: &BTreeSet<String>,
     ) -> Result<BTreeSet<B16>, StoreError> {
+        self.rebuild_local_view_with_tx(changed, Tx::default())
+    }
+
+    /// Removing a rejected pending layer can require a new file obligation.
+    /// Commit it with the rejection so reopening sees the same physical base.
+    fn rebuild_local_view_with_tx(
+        &mut self,
+        changed: &BTreeSet<String>,
+        mut tx: Tx,
+    ) -> Result<BTreeSet<B16>, StoreError> {
         let mut changed = changed.clone();
         let mut layer = Layer::default();
         let mut touch = TouchIndex::default();
@@ -1340,7 +1394,7 @@ impl<S: Store> Replica<S> {
         let mut conflicted = Vec::new();
         let mut last = None;
         let mut max_order = 0;
-        let mut rows_seen = 0u64;
+        let removed: BTreeSet<_> = tx.pending_del.iter().copied().collect();
         let catalog = self.catalog.clone();
         loop {
             let rows = self.store.pending(last, 256)?;
@@ -1349,7 +1403,9 @@ impl<S: Store> Replica<S> {
             };
             last = Some(l.order);
             for row in rows {
-                rows_seen += 1;
+                if removed.contains(&row.mutation.id) {
+                    continue;
+                }
                 max_order = max_order.max(row.order);
                 if self.local_only() && local_web::pending_owner(&row).is_some() {
                     continue;
@@ -1378,9 +1434,10 @@ impl<S: Store> Replica<S> {
                     if let Some(e) = view.error() {
                         return Err(e);
                     }
-                    // An external edit that now conflicts: its file must keep the
+                    // An external disk edit that now conflicts: its file must keep the
                     // user's bytes, so hold it before anything is published.
-                    if row.mutation.source == mdbn_wire::intent::Source::External
+                    if !row.submitted
+                        && row.mutation.source == mdbn_wire::intent::Source::External
                         && planned
                             .as_ref()
                             .is_some_and(|p| p.status == mdbn_core::plan::Status::Conflicted)
@@ -1438,11 +1495,11 @@ impl<S: Store> Replica<S> {
                     affected_ids.insert(id);
                 }
                 let view = StoreView::new(&self.store, catalog.clone());
-                for e in &effects {
-                    if let Ok(ce) = convert::effect(e, &convert::inline_only) {
-                        layer.apply_effect(&view, &ce);
-                    }
-                }
+                let converted: Vec<_> = effects
+                    .iter()
+                    .filter_map(|e| convert::effect(e, &convert::inline_only).ok())
+                    .collect();
+                layer.apply_effects(&view, &converted);
                 if let Some(e) = view.error() {
                     return Err(e);
                 }
@@ -1458,21 +1515,9 @@ impl<S: Store> Replica<S> {
                 keys_by_order.insert(row.order, keys);
             }
         }
-        let _ = rows_seen;
-        let mut tx = crate::store::Tx {
-            pending_put: updates,
-            ..crate::store::Tx::default()
-        };
+        tx.pending_put = updates;
         for (m, conflicts) in conflicted {
             self.prepare_conflict_holds(&m, &conflicts, &mut tx, &convert::inline_only)?;
-        }
-        let holds_changed = !tx.holds_put.is_empty();
-        if !tx.pending_put.is_empty() || holds_changed {
-            self.store.commit(tx)?;
-        }
-        if holds_changed {
-            self.status_dirty = true;
-            self.push_holds();
         }
         // Records no longer layered also changed in the local view.
         for id in self.layer.touched_ids() {
@@ -1480,10 +1525,20 @@ impl<S: Store> Replica<S> {
                 affected_ids.insert(convert::wuuid(&id));
             }
         }
-        // What the old local view showed, for publishing.
-        for id in &affected_ids {
-            self.capture_before(disk::DiskKey::Record(*id));
+        let before =
+            self.capture_before(affected_ids.iter().copied().map(disk::DiskKey::Record))?;
+        let holds_changed = !tx.holds_put.is_empty();
+        if !removed.is_empty() || !tx.pending_put.is_empty() || holds_changed {
+            self.stage_rebuilt_editor_writes(&mut tx, &layer)?;
+            let changes = self.editor_changes(&mut tx)?;
+            self.store.commit(tx)?;
+            self.remember_editor_writes(changes);
         }
+        if holds_changed {
+            self.status_dirty = true;
+            self.push_holds();
+        }
+        self.before.extend(before);
         self.layer = layer;
         self.touch = touch;
         self.pending_keys = keys_by_order;

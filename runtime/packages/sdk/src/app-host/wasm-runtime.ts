@@ -160,6 +160,8 @@ interface AppExports extends Exports {
   /** Optional: older pinned runtimes lack it; the host then simply does not wake. */
   rt_app_log_head?(): number;
   rt_app_log_hello_sign?(generation: bigint, ptr: number, len: number): bigint;
+  /** Optional: runtimes older than presence lack it and make no stream calls. */
+  rt_app_log_stream_link?(up: number): number;
   rt_app_log_http_sign(endpoint: bigint, generation: bigint, original: bigint, p: number, n: number): bigint;
   rt_app_log_calls(): bigint;
   rt_app_log_reply(id: bigint, p: number, n: number): number;
@@ -618,6 +620,14 @@ export class AppWasmRuntime extends WasmRuntime implements AppLogRuntime {
       return signature;
     } catch { return null; }
     finally { owned?.fill(0); }
+  }
+  /** HOST ONLY: the push socket became subscribed (true) or was lost (false).
+   * Ephemeral stream calls travel on that socket and the log drops a socket's
+   * stream memberships with it, so the replica joins again on true and forgets
+   * the people it had seen on false. False when unsupported or not bound. */
+  setLogStreamLink(up: boolean): boolean {
+    if (!this.active || this.retired || !this.pump || typeof this.app.rt_app_log_stream_link !== "function") return false;
+    return this.guard(() => this.app.rt_app_log_stream_link!(up ? 1 : 0)) === 1;
   }
   /** HOST ONLY wake AFTER fresh authenticated authority admission: drain/abort
    * original pump before SAME-owner native session/generation replacement. May

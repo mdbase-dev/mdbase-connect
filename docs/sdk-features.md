@@ -4,7 +4,7 @@ Use the existing `connect({ features: [...] })` / `client.hello.features` surfac
 Keep the exact factory-owned request list, not a later-mutated options array:
 
 ```ts
-const requestedFeatures = Object.freeze(["presence"]);
+const requestedFeatures = Object.freeze(["fence"]);
 const client = await connect({ connector, app, features: [...requestedFeatures], signal });
 function negotiatedMarker(name: string) {
   // Access the current hello; session errors propagate, never become false.
@@ -21,7 +21,10 @@ negative evidence. Failed negotiation, no current session, connection/refusal
 errors or cancellation stay errors; do not substitute `false` or a stale hello
 from another session. No new probe or feature-discovery RPC is needed.
 
-The current native Replica source admits `presence`, bare `attachment-v1` codec
+The client asks for `presence-v1` on every connection without being told to;
+`client.presence.supported()` reads the answer. The current native Replica
+source admits it everywhere except on the hosted replica, which has no stream
+connection yet. It also admits bare `attachment-v1` codec
 support, and qualified `attachment-v1.read` / `attachment-v1.materialize`
 directions where that replica supports them. Bare codec support does not grant a
 direction; this producer does not grant `attachment-v1.write`. This is a source

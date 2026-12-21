@@ -353,6 +353,8 @@ async fn original_native_capture(lose_capture_ack: bool) {
         dry_run: None,
         include: None,
         validation: None,
+        source: None,
+        room: None,
     };
     assert!(
         f.runtime

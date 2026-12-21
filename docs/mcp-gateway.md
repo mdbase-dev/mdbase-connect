@@ -58,6 +58,19 @@ place; the user revokes it in mdbase connect when it is no longer wanted.
 Native connections approved before this used one installation for the whole
 gateway (`mcp-application-identity:v3:…`) and stay bound to it.
 
+An MCP host can disconnect by posting its `client_id` and refresh `token` as
+form data to `/oauth/revoke`, the RFC 7009 endpoint in the authorization-server
+metadata. An access token submitted there ends only that token. The endpoint
+returns HTTP 200 for a revoked or unknown token.
+
+Revoking a refresh token or revoking its family retires the whole local
+connection set. The gateway also retires a set once its latest refresh token
+has been expired for more than 30 days, one full refresh-token lifetime.
+After retirement the gateway no longer holds the set's upstream credentials.
+The Connect grant stays listed under **Apps** until the person revokes it
+there. Other sign-ins keep their own connections, including sign-ins using
+the earlier shared installation.
+
 Revoking or narrowing the application grant in mdbase connect remains the final
 authorization control. The local connector independently enforces its cached
 exact grant before opening a local collection.

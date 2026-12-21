@@ -123,7 +123,7 @@ jobs:
         run: cargo xtask determinism
       - name: dedicated app runtime (feature tests, wasm32 clippy, size report, real SQLite ABI)
         if: needs.classify.outputs.reused_run_id == ''
-        # Same path remapping as publish-sdk-npm.yml, so this build is byte-identical
+        # Same path remapping as publish-npm.yml, so this build is byte-identical
         # to the WASM the SDK publisher packs and can be checked against the SDK pin.
         env:
           RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=/home/runner/.cargo=/cargo
@@ -165,6 +165,14 @@ jobs:
           timeout 120s node packages/sdk/scripts/app-handover-smoke.mjs target/wasm/app-runtime.wasm target/app-handover-ci/fixture.cbor target/app-handover-ci/policy-pins.cbor
           timeout 120s node packages/sdk/scripts/app-noise-idb-smoke.mjs target/wasm/app-runtime.wasm
           timeout 120s node packages/sdk/scripts/app-device-key-custody-smoke.mjs target/wasm/app-runtime.wasm
+      - name: SDK presence and rooms over the daemon link and application push socket
+        if: needs.classify.outputs.reused_run_id == ''
+        env:
+          TMPDIR: ${{ runner.temp }}
+          MDBN_APP_RUNTIME_WASM: ${{ github.workspace }}/runtime/target/wasm/app-runtime.wasm
+        run: |
+          npm run build --prefix packages/sdk
+          cargo test --locked --no-fail-fast -p mdbn-daemon --test link --test sync_pair obsidian_ -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: needs.classify.outputs.reused_run_id == ''
         with:

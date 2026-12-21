@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { fixtureImage } from "./image.mjs";
+
+const builder = fixtureImage("builder");
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const output = await mkdtemp(join(tmpdir(), "mdbase-package-lifecycle-"));
 function run(command, args) {
@@ -13,8 +16,7 @@ function run(command, args) {
 }
 try {
   run("docker", ["run", "--rm", "--volume", `${root}:/work:ro`, "--volume", `${output}:/output`,
-    "--workdir", "/work", "node:24-bookworm", "sh", "-ec",
-    "apt-get update && apt-get install -y fakeroot rpm && node apps/desktop/test/linux-packages/fixtures.cjs"]);
+    "--network", "none", "--workdir", "/work", builder, "node", "apps/desktop/test/linux-packages/fixtures.cjs"]);
   const artifacts = [];
   for (const version of ["0.0.2", "0.0.1"]) {
     for (const format of ["deb", "rpm"]) {
@@ -26,7 +28,7 @@ try {
   run(process.execPath, ["apps/desktop/test/linux-packages/verify.mjs", ...artifacts]);
 } finally {
   // Container output is root-owned; remove it inside the same isolated mount.
-  run("docker", ["run", "--rm", "--volume", `${output}:/output`, "node:24-bookworm",
+  run("docker", ["run", "--rm", "--volume", `${output}:/output`, builder,
     "sh", "-ec", "find /output -mindepth 1 -delete"]);
   await rm(output, { recursive: true });
 }

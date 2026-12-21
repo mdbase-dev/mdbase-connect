@@ -27,6 +27,17 @@ pub enum Fence {
 
 pub(crate) struct Checkpoint {
     head: Head,
+    authority: Authority,
+    stalled: Option<(IncidentKind, u64)>,
+    incidents: BTreeMap<u64, Incident>,
+    status_dirty: bool,
+    stats: Stats,
+    before: Before,
+    pushes_len: usize,
+}
+
+/// Who may do what, and with which keys: the state control items change.
+struct Authority {
     policy: PolicyState,
     keyring: Option<Zeroizing<Vec<u8>>>,
     /// AK1 device-local wraps/commit/trusted (public data; the pending self-grant
@@ -43,18 +54,11 @@ pub(crate) struct Checkpoint {
     key_untrusted: bool,
     requester_trust: super::approval_requester::RequesterTrust,
     hosted_key_delivery: Option<super::admission::HostedKeyDelivery>,
-    stalled: Option<(IncidentKind, u64)>,
-    incidents: BTreeMap<u64, Incident>,
-    status_dirty: bool,
-    stats: Stats,
-    before: Before,
-    pushes_len: usize,
 }
 
-impl Checkpoint {
-    pub(crate) fn capture<S: Store>(r: &Replica<S>) -> Self {
+impl Authority {
+    fn capture<S: Store>(r: &Replica<S>) -> Self {
         Self {
-            head: r.head,
             policy: r.policy.clone(),
             keyring: r.sealer.export(),
             account_key: r.account_key.to_bytes(),
@@ -69,6 +73,39 @@ impl Checkpoint {
             key_untrusted: r.key_untrusted,
             requester_trust: r.requester_trust(),
             hosted_key_delivery: r.hosted_key_delivery,
+        }
+    }
+
+    /// Whether the keyring and the account key were put back.
+    fn put_back<S: Store>(self, r: &mut Replica<S>) -> (bool, bool) {
+        r.policy = self.policy;
+        let account_key_restored = r.account_key.restore_persisted(&self.account_key);
+        r.private_switch = self.private_switch;
+        (
+            r.cfg.chosen_state,
+            r.cfg.e2e,
+            r.cfg.user_enabled_cloud_copy,
+            r.cfg.trusted_signers,
+        ) = self.mode_choice;
+        r.genesis = self.genesis;
+        r.key_untrusted = self.key_untrusted;
+        r.set_requester_trust(self.requester_trust);
+        r.hosted_key_delivery = self.hosted_key_delivery;
+        let keyring_restored = match self.keyring {
+            Some(bytes) => r.sealer.import(&bytes).is_ok(),
+            // An opaque sealer without an export cannot be assumed stateless.
+            None => false,
+        };
+        r.sealer.set_epoch(r.policy.epoch);
+        (keyring_restored, account_key_restored)
+    }
+}
+
+impl Checkpoint {
+    pub(crate) fn capture<S: Store>(r: &Replica<S>) -> Self {
+        Self {
+            head: r.head,
+            authority: Authority::capture(r),
             stalled: r.stalled,
             incidents: r.incidents.clone(),
             status_dirty: r.status_dirty,
@@ -91,37 +128,19 @@ impl Checkpoint {
             && r.store
                 .meta(meta_keys::POLICY)
                 .is_ok_and(|bytes| match bytes {
-                    Some(bytes) => PolicyState::from_bytes(&bytes).is_ok_and(|p| p == self.policy),
-                    None => self.policy == PolicyState::new(),
+                    Some(bytes) => PolicyState::from_bytes(&bytes).is_ok_and(|p| p == self.authority.policy),
+                    None => self.authority.policy == PolicyState::new(),
                 })
             && r.store
                 .meta(meta_keys::GENESIS)
-                .is_ok_and(|bytes| bytes.as_deref() == self.genesis.as_ref().map(|g| &g.0[..]));
-        r.policy = self.policy;
-        let account_key_restored = r.account_key.restore_persisted(&self.account_key);
-        r.private_switch = self.private_switch;
-        (
-            r.cfg.chosen_state,
-            r.cfg.e2e,
-            r.cfg.user_enabled_cloud_copy,
-            r.cfg.trusted_signers,
-        ) = self.mode_choice;
-        r.genesis = self.genesis;
-        r.key_untrusted = self.key_untrusted;
-        r.set_requester_trust(self.requester_trust);
-        r.hosted_key_delivery = self.hosted_key_delivery;
+                .is_ok_and(|bytes| bytes.as_deref() == self.authority.genesis.as_ref().map(|g| &g.0[..]));
         r.stalled = self.stalled;
         r.incidents = self.incidents;
         r.status_dirty = self.status_dirty;
         r.stats = self.stats;
         r.before = self.before;
         r.pushes.truncate(self.pushes_len);
-        let keyring_restored = match self.keyring {
-            Some(bytes) => r.sealer.import(&bytes).is_ok(),
-            // An opaque sealer without an export cannot be assumed stateless.
-            None => false,
-        };
-        r.sealer.set_epoch(r.policy.epoch);
+        let (keyring_restored, account_key_restored) = self.authority.put_back(r);
         if !durable_unchanged {
             Err("apply_durability_unknown")
         } else if !keyring_restored {
@@ -130,6 +149,19 @@ impl Checkpoint {
             Err("apply_account_key_restore_failed")
         } else {
             Ok(())
+        }
+    }
+}
+
+impl Checkpoint {
+    /// Put back the authority state only (policy, keys, account key, mode and
+    /// trust), leaving head, status and pushes as they are: for a bootstrap
+    /// install whose control read-ahead never reached the store.
+    pub(crate) fn restore_authority<S: Store>(self, r: &mut Replica<S>) -> Result<(), &'static str> {
+        match self.authority.put_back(r) {
+            (false, _) => Err("bootstrap_keyring_restore_failed"),
+            (_, false) => Err("bootstrap_account_key_restore_failed"),
+            _ => Ok(()),
         }
     }
 }

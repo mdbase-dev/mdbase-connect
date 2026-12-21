@@ -7,6 +7,8 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 "Language: fr\n"
 
+#: src/App.tsx
+#: src/note-session.ts
 #: src/use-note-actions.ts
 msgid "Recover the unsaved edits in this note before changing it."
 msgstr "Récupérez les modifications non enregistrées de cette note avant de la modifier."
@@ -36,7 +38,7 @@ msgstr " Le déplacement est peut-être encore en cours d’application ; récup
 msgid ", {0} of {1} required"
 msgstr ", {0} sur {1} requis"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "“{0}” changed elsewhere. Your edits are still here."
 msgstr "« {0} » a été modifiée ailleurs. Vos modifications sont toujours là."
@@ -46,6 +48,12 @@ msgstr "« {0} » a été modifiée ailleurs. Vos modifications sont toujours l�
 #: src/code-editor-reference-diagnostics.ts
 msgid "“{0}” has no “{1}” section or block."
 msgstr "« {0} » ne contient ni section ni bloc « {1} »."
+
+#. placeholder {0}: created.path
+#. placeholder {1}: gatewayError(error)
+#: src/App.tsx
+msgid "“{0}” was created, but could not be opened. {1}"
+msgstr "« {0} » a été créée, mais son ouverture a échoué. {1}"
 
 #: src/LinkPropertyEditor.tsx
 msgid "“{raw}” does not lead to a note."
@@ -232,6 +240,11 @@ msgstr "{0} fichiers correspondent à « {1} ». Utilisez un chemin complet pour
 #: src/CollectionRail.tsx
 msgid "{0} folder actions"
 msgstr "Actions du dossier {0}"
+
+#. placeholder {0}: resultCount.toLocaleString(displayLocale())
+#: src/NoteList.tsx
+msgid "{0} found"
+msgstr "{0} trouvé(s)"
 
 #. placeholder {0}: resultCount.toLocaleString(displayLocale())
 #: src/NoteList.tsx
@@ -1197,10 +1210,17 @@ msgstr "Ajout du fichier joint…"
 msgid "Attaching files is not available for this collection in mdbase editor yet."
 msgstr "La jonction de fichiers n’est pas encore disponible pour cette collection dans l’éditeur mdbase."
 
-#. placeholder {0}: upload.name
 #: src/AttachmentUpload.tsx
-msgid "Attachment progress for {0}"
-msgstr "Progression de la pièce jointe pour {0}"
+msgid "Attachment access granted. Choose files again to open the file picker."
+msgstr "Accès aux pièces jointes accordé. Choisissez à nouveau des fichiers pour ouvrir le sélecteur."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access request cancelled."
+msgstr "La demande d’accès aux pièces jointes a été annulée."
+
+#: src/AttachmentUpload.tsx
+msgid "Attachment access was declined."
+msgstr "L’accès aux pièces jointes a été refusé."
 
 #: src/PropertiesPanel.tsx
 #: src/StructuredPropertiesEditor.tsx
@@ -1242,10 +1262,6 @@ msgstr "Retour à {historyBackPath} · Alt+Left"
 msgctxt "settings view"
 msgid "Back to collection"
 msgstr "Retour à la collection"
-
-#: src/WorkspaceChrome.tsx
-msgid "Back to collections"
-msgstr "Retour aux collections"
 
 #: src/TypeBrowser.tsx
 msgid "Back to editing"
@@ -1341,6 +1357,10 @@ msgstr "Annuler"
 msgid "Cancel conversion"
 msgstr "Annuler la conversion"
 
+#: src/LargeFileDownload.tsx
+msgid "Cancel download"
+msgstr "Annuler le téléchargement"
+
 #: src/TypeBrowser.tsx
 msgid "Catalog"
 msgstr "Catalogue"
@@ -1398,6 +1418,16 @@ msgstr "vérifier les notes"
 msgid "Check the server address with the person who gave you the code. Pairing lets this editor read and edit notes while connected."
 msgstr "Vérifiez l’adresse du serveur avec la personne qui vous a donné le code. Une fois associé, cet éditeur peut lire et modifier les notes tant qu’il est connecté."
 
+#: src/gateway.ts
+#: src/note-session.ts
+#: src/pending-note-mutation.ts
+msgid "Check whether this change went through before trying again."
+msgstr "Vérifiez si la modification a été appliquée avant de réessayer."
+
+#: src/SdkEditorRoot.tsx
+msgid "Check your connection and collection access. The record may have been deleted."
+msgstr "Vérifiez votre connexion et votre accès à la collection. La fiche a peut-être été supprimée."
+
 #: src/next-editor-records.ts
 msgid "Check your unconfirmed change before making another one. Nothing new was saved."
 msgstr "Vérifiez votre modification non confirmée avant d’en effectuer une autre. Rien de nouveau n’a été enregistré."
@@ -1415,7 +1445,6 @@ msgctxt "property type"
 msgid "Checkbox"
 msgstr "Case à cocher"
 
-#: src/AttachmentUpload.tsx
 #: src/note-mutation-presentation.ts
 #: src/WorkspaceChrome.tsx
 msgid "Checking"
@@ -1730,6 +1759,7 @@ msgctxt "editor text size"
 msgid "Compact"
 msgstr "Compact"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Compare your edits with the latest version before choosing which one to save."
 msgstr "Comparez vos modifications avec la dernière version avant de choisir celle à enregistrer."
@@ -1904,10 +1934,6 @@ msgctxt "settings view"
 msgid "Copy"
 msgstr "Copier"
 
-#: src/editor-commands.ts
-msgid "Copy link"
-msgstr "Copier le lien"
-
 #: src/CollectionRail.tsx
 #: src/editor-commands.ts
 #: src/embed-actions.ts
@@ -1918,9 +1944,17 @@ msgstr "Copier le chemin"
 msgid "Copy path for {name}"
 msgstr "Copier le chemin de {name}"
 
+#: src/editor-commands.ts
+msgid "Copy record link"
+msgstr "Copier le lien vers la fiche"
+
 #: src/App.tsx
 msgid "Copy text"
 msgstr "Copier le texte"
+
+#: src/editor-commands.ts
+msgid "Copy wikilink"
+msgstr "Copier le lien wiki"
 
 #: direct/DirectEditor.tsx
 msgid "Copy your text before closing this tab. It will not be sent when you reconnect."
@@ -1986,16 +2020,11 @@ msgstr "Impossible de copier le chemin. L’accès au presse-papiers n’est pas
 
 #. placeholder {0}: input.path
 #. placeholder {0}: linked.path
+#. placeholder {0}: write.input.path
 #. placeholder {1}: gatewayError(error)
 #: src/App.tsx
 msgid "Couldn’t create “{0}”. {1}"
 msgstr "Impossible de créer « {0} ». {1}"
-
-#. placeholder {0}: session.draft.title || path
-#. placeholder {1}: session.error
-#: src/use-note-actions.ts
-msgid "Couldn’t delete “{0}”. {1}"
-msgstr "Impossible de supprimer « {0} ». {1}"
 
 #. placeholder {0}: gatewayError(error)
 #: src/use-note-actions.ts
@@ -2035,21 +2064,23 @@ msgstr "Impossible d’ouvrir « {path} ». {0}"
 msgid "Couldn’t open the file picker."
 msgstr "Impossible d’ouvrir le sélecteur de fichiers."
 
+#: src/SdkEditorRoot.tsx
+msgid "Couldn’t open this record"
+msgstr "Impossible d’ouvrir cette fiche"
+
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 msgid "Couldn’t preview {filename}"
 msgstr "Impossible d’afficher l’aperçu de {filename}"
 
-#. placeholder {0}: session.document.path
-#. placeholder {1}: gatewayError(error)
-#: src/App.tsx
-msgid "Couldn’t reload rewritten links in “{0}”. {1}"
-msgstr "Impossible de recharger les liens réécrits dans « {0} ». {1}"
-
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
 msgid "Couldn’t rename “{0}”. {message}"
 msgstr "Impossible de renommer « {0} ». {message}"
+
+#: src/AttachmentUpload.tsx
+msgid "Couldn’t request attachment access. Try again."
+msgstr "Impossible de demander l’accès aux pièces jointes. Réessayez."
 
 #. placeholder {0}: session.draft.title || session.document.path
 #. placeholder {1}: gatewayError(error)
@@ -2057,7 +2088,7 @@ msgstr "Impossible de renommer « {0} ». {message}"
 msgid "Couldn’t restore “{0}”. {1}"
 msgstr "Impossible de restaurer « {0} ». {1}"
 
-#. placeholder {0}: session.draft.title || session.document.path
+#. placeholder {0}: session.draft.title || path
 #: src/App.tsx
 msgid "Couldn’t save “{0}”. {message}"
 msgstr "Impossible d’enregistrer « {0} ». {message}"
@@ -2066,11 +2097,6 @@ msgstr "Impossible d’enregistrer « {0} ». {message}"
 #: src/use-note-actions.ts
 msgid "Couldn’t undo that change. {0}"
 msgstr "Impossible d’annuler cette modification. {0}"
-
-#. placeholder {0}: session.draft.title || session.document.path
-#: src/use-note-actions.ts
-msgid "Couldn’t update properties for “{0}”. {message}"
-msgstr "Impossible de mettre à jour les propriétés de « {0} ». {message}"
 
 #. placeholder {0}: session.draft.title || session.document.path
 #: src/use-note-actions.ts
@@ -2331,6 +2357,7 @@ msgid "Discard unsaved changes?"
 msgstr "Abandonner les modifications non enregistrées ?"
 
 #: direct/DirectEditor.tsx
+#: src/App.tsx
 msgid "Discard unsaved text"
 msgstr "Abandonner le texte non enregistré"
 
@@ -2382,6 +2409,14 @@ msgstr "Documentation"
 #: src/writing-toolbar.tsx
 msgid "Done"
 msgstr "Terminé"
+
+#: src/LargeFileDownload.tsx
+msgid "Download"
+msgstr "Télécharger"
+
+#: src/LargeFileDownload.tsx
+msgid "Downloading…"
+msgstr "Téléchargement…"
 
 #: src/WorkspaceChrome.tsx
 msgid "Drag to resize · Double-click to reset"
@@ -2452,9 +2487,9 @@ msgctxt "settings view"
 msgid "Editing"
 msgstr "Édition"
 
-#: src/App.tsx
-msgid "Editing is paused until you restore or discard these edits. They stay in this browser for up to seven days, or until saved or discarded. Restoring does not overwrite a newer version without review."
-msgstr "L’édition est suspendue jusqu’à ce que vous restauriez ou abandonniez ces modifications. Elles restent dans ce navigateur pendant sept jours au maximum, ou jusqu’à leur enregistrement ou leur abandon. La restauration n’écrase pas une version plus récente sans examen préalable."
+#: src/native-gateway.ts
+msgid "Editor adds the files you choose to this collection."
+msgstr "L’éditeur ajoute à cette collection les fichiers que vous choisissez."
 
 #: src/App.tsx
 msgid "Editor panes"
@@ -2555,6 +2590,10 @@ msgstr "Collection entière"
 #: src/SchemaValueEditor.tsx
 msgid "Entry {0} value"
 msgstr "Valeur de l’entrée {0}"
+
+#: src/NoteHistoryPanel.tsx
+msgid "Estimated maximum changes"
+msgstr "Nombre maximal estimé de modifications"
 
 #: src/PropertiesPanel.tsx
 msgid "Exact Markdown source, including YAML frontmatter and body."
@@ -3142,6 +3181,7 @@ msgstr "Dates les plus lointaines d’abord"
 msgid "Latest title"
 msgstr "Dernier titre"
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Latest version"
 msgstr "Dernière version"
@@ -3544,7 +3584,7 @@ msgstr "Déplacer « {basename} »"
 msgid "Move {0, plural, one {# note} other {# notes}} and update {1, plural, one {# link} other {# links}}?"
 msgstr "Déplacer {0, plural, one {# note} other {# notes}} et mettre à jour {1, plural, one {# lien} other {# liens}} ?"
 
-#. placeholder {0}: paths.length
+#. placeholder {0}: notes.length
 #: src/MoveNoteDialog.tsx
 msgid "Move {0} notes"
 msgstr "Déplacer {0} notes"
@@ -3884,6 +3924,7 @@ msgid "No validation issues."
 msgstr "Aucun problème de validation."
 
 #: src/collection-browser.ts
+#: src/ConflictResolver.tsx
 msgid "No value"
 msgstr "Aucune valeur"
 
@@ -3988,10 +4029,6 @@ msgstr "Notes"
 msgid "Notes and files"
 msgstr "Notes et fichiers"
 
-#: src/WorkspaceChrome.tsx
-msgid "Notes are ready. Allow type-definition access only if you want to inspect or manage collection types."
-msgstr "Les notes sont prêtes. N’autorisez l’accès aux définitions de type que si vous souhaitez consulter ou gérer les types de la collection."
-
 #: src/TypeBrowser.tsx
 msgid "Notes belong to this type when every configured condition group below matches."
 msgstr "Les notes appartiennent à ce type lorsque chaque groupe de conditions configuré ci-dessous correspond."
@@ -4065,10 +4102,6 @@ msgstr "Objet"
 msgctxt "property type"
 msgid "Object"
 msgstr "Objet"
-
-#: src/CollectionRail.tsx
-msgid "Offline"
-msgstr "Hors ligne"
 
 #: src/collection-browser.ts
 msgid "Older"
@@ -4217,6 +4250,10 @@ msgstr "Ouvrir sur le côté"
 #: src/editor-commands.ts
 msgid "Open Types"
 msgstr "Ouvrir les types"
+
+#: src/editor-commands.ts
+msgid "Open with…"
+msgstr "Ouvrir avec…"
 
 #: src/TypeBrowser.tsx
 msgid "Open YAML"
@@ -4458,11 +4495,6 @@ msgctxt "settings view"
 msgid "Preferences stay in this browser."
 msgstr "Les préférences restent dans ce navigateur."
 
-#. placeholder {0}: upload.name
-#: src/AttachmentUpload.tsx
-msgid "Preparing “{0}”…"
-msgstr "Préparation de « {0} »…"
-
 #: src/DeferredCodeEditor.tsx
 #: src/MarkdownNoteEditor.tsx
 msgid "Preparing editor…"
@@ -4556,10 +4588,6 @@ msgid "Properties"
 msgstr "Propriétés"
 
 #: src/PropertiesPanel.tsx
-msgid "Properties could not be saved."
-msgstr "Les propriétés n’ont pas pu être enregistrées."
-
-#: src/PropertiesPanel.tsx
 msgid "Properties format"
 msgstr "Format des propriétés"
 
@@ -4620,10 +4648,6 @@ msgstr "Lecture seule"
 msgid "Read-only Markdown preview"
 msgstr "Aperçu Markdown en lecture seule"
 
-#: src/AttachmentUpload.tsx
-msgid "Reading"
-msgstr "Lecture"
-
 #: src/WorkspaceChrome.tsx
 msgid "Reading collection links…"
 msgstr "Lecture des liens de la collection…"
@@ -4665,10 +4689,6 @@ msgstr "Collections récentes"
 msgid "Reconnect"
 msgstr "Se reconnecter"
 
-#: src/CollectionRail.tsx
-msgid "Reconnecting"
-msgstr "Reconnexion"
-
 #: src/native-note-observation.ts
 msgid "Reconnecting to the collection…"
 msgstr "Reconnexion à la collection…"
@@ -4677,14 +4697,13 @@ msgstr "Reconnexion à la collection…"
 msgid "Record frontmatter must be a YAML mapping."
 msgstr "Les métadonnées YAML d’un document doivent être un mappage YAML."
 
+#: src/App.tsx
+msgid "record link"
+msgstr "lien vers la fiche"
+
 #: src/PropertiesPanel.tsx
 msgid "Record source"
 msgstr "Source du document"
-
-#. placeholder {0}: move.from
-#: src/App.tsx
-msgid "Recover the unsaved edits in “{0}” before moving this folder."
-msgstr "Récupérez les modifications non enregistrées dans « {0} » avant de déplacer ce dossier."
 
 #: src/App.tsx
 msgid "Recover unsaved edits before moving this note."
@@ -4921,6 +4940,7 @@ msgstr "Redimensionner les volets"
 msgid "Resize types sidebar"
 msgstr "Redimensionner la barre latérale des types"
 
+#: src/gateway.ts
 #: src/next-editor-records.ts
 msgid "Resolve this note's protected edit before changing it."
 msgstr "Résolvez la modification protégée de cette note avant de la modifier."
@@ -5017,7 +5037,10 @@ msgstr "Réessayer les notes"
 msgid "Retry opening editor"
 msgstr "Réessayer l’ouverture de l’éditeur"
 
-#: src/PropertiesPanel.tsx
+#: src/App.tsx
+msgid "Retry opening note"
+msgstr "Réessayer d’ouvrir la note"
+
 #: src/WorkspaceChrome.tsx
 msgid "Retry save"
 msgstr "Réessayer l’enregistrement"
@@ -5140,11 +5163,6 @@ msgctxt "settings view"
 msgid "Saved access"
 msgstr "Accès enregistré"
 
-#: src/CollectionRail.tsx
-#: src/WorkspaceChrome.tsx
-msgid "Saved on this device · syncs automatically when online"
-msgstr "Enregistré sur cet appareil · synchronisation automatique en ligne"
-
 #. placeholder {0}: saved.name
 #: src/use-type-definition-lifecycle.ts
 msgid "Saved type “{0}”."
@@ -5192,6 +5210,7 @@ msgstr "Rechercher"
 msgid "Search filters"
 msgstr "Filtres de recherche"
 
+#: src/native-gateway.ts
 #: src/NoteList.tsx
 msgid "Search is incomplete."
 msgstr "La recherche est incomplète."
@@ -5371,6 +5390,11 @@ msgstr "Afficher la barre latérale des types"
 msgid "Sidebar layout controls"
 msgstr "Commandes de disposition de la barre latérale"
 
+#: src/SdkEditorRoot.tsx
+msgctxt "Browser-only work action"
+msgid "Sign in to sync"
+msgstr "Se connecter pour synchroniser"
+
 #: src/App.tsx
 msgid "Sign out"
 msgstr "Se déconnecter"
@@ -5391,6 +5415,10 @@ msgstr "Titre de petite section"
 msgctxt "settings view"
 msgid "Soften punctuation away from the active line and make tasks checkable."
 msgstr "Atténuez la ponctuation en dehors de la ligne active et rendez les tâches cochables."
+
+#: src/gateway.ts
+msgid "Some information is invalid. Check it and try again."
+msgstr "Certaines informations sont incorrectes. Vérifiez-les et réessayez."
 
 #: src/NoteListViewOptions.tsx
 msgid "Sort"
@@ -5579,6 +5607,7 @@ msgid "That field could not be changed."
 msgstr "Ce champ n’a pas pu être modifié."
 
 #: src/code-editor-note-embeds.ts
+#: src/NotePreview.tsx
 msgid "That heading or block does not exist in this note."
 msgstr "Cet intertitre ou ce bloc n’existe pas dans cette note."
 
@@ -5635,6 +5664,11 @@ msgstr "Le catalogue contient des doublons de {label} {identity}."
 #: src/TypeBrowser.tsx
 msgid "The catalog has no published types."
 msgstr "Le catalogue ne contient aucun type publié."
+
+#. placeholder {0}: gatewayError(error)
+#: src/App.tsx
+msgid "The change was applied, but syncing the note failed. {0}"
+msgstr "La modification a été appliquée, mais la synchronisation de la note a échoué. {0}"
 
 #: src/collection-mutation-scope.ts
 msgid "The collection changed before this operation completed."
@@ -5697,9 +5731,17 @@ msgstr "Les fichiers de la collection n’ont pas pu être lus."
 msgid "The collection has older unmanaged files at the pack’s managed paths."
 msgstr "La collection contient d’anciens fichiers non gérés aux chemins gérés par le pack."
 
+#: src/gateway.ts
+msgid "The collection is out of storage space."
+msgstr "La collection n’a plus d’espace de stockage."
+
 #: src/native-gateway.ts
 msgid "The collection listed a file twice."
 msgstr "La collection a listé un fichier deux fois."
+
+#: src/gateway.ts
+msgid "The collection needs repair."
+msgstr "La collection doit être réparée."
 
 #: src/native-gateway.ts
 msgid "The collection repeated a file page."
@@ -5774,10 +5816,6 @@ msgstr "Le champ du contrat"
 msgid "The current file does not confirm this upload. Resolve its original operation before trying again."
 msgstr "Le fichier actuel ne confirme pas cet envoi. Résolvez l’opération d’origine avant de réessayer."
 
-#: src/next-editor-records.ts
-msgid "The current note is protected. Keep the original operation for recovery before reporting it as saved."
-msgstr "La note actuelle est protégée. Conservez l’opération d’origine pour la récupération avant de la signaler comme enregistrée."
-
 #: src/TypeBrowser.tsx
 msgid "the current rules"
 msgstr "les règles actuelles"
@@ -5789,6 +5827,10 @@ msgstr "Les définitions ont changé pendant leur examen."
 #: src/folder-change.ts
 msgid "The destination folder “{to}” already exists. Choose another name or move its notes individually; folders are not merged automatically."
 msgstr "Le dossier de destination « {to} » existe déjà. Choisissez un autre nom ou déplacez ses notes individuellement ; les dossiers ne sont pas fusionnés automatiquement."
+
+#: src/native-gateway.ts
+msgid "The download stopped receiving data. Try again."
+msgstr "Le téléchargement ne reçoit plus de données. Réessayez."
 
 #: src/YourPersonPanel.tsx
 msgid "The Editor can link a person record only to an identity you let it read. Approve the Editor again for this collection and allow “See your account identity and display name”."
@@ -5842,6 +5884,7 @@ msgstr "Le flux du fichier s’est terminé avant la taille sélectionnée."
 msgid "The file stream exceeded its selected size."
 msgstr "Le flux du fichier a dépassé la taille sélectionnée."
 
+#: src/gateway.ts
 #: src/native-gateway.ts
 msgid "The file upload outcome is unknown."
 msgstr "Le résultat de l’envoi du fichier est inconnu."
@@ -5856,6 +5899,7 @@ msgid "The folder “{0}” is no longer listed. Folder filter cleared."
 msgstr "Le dossier « {0} » ne figure plus dans la liste. Le filtre de dossier a été effacé."
 
 #: src/App.tsx
+#: src/folder-change.ts
 msgid "The folder’s notes changed. Review the folder change again."
 msgstr "Les notes du dossier ont changé. Examinez de nouveau le changement de dossier."
 
@@ -5888,12 +5932,12 @@ msgstr "L’écriture native a modifié l’identité de sa mutation."
 msgid "The new type definition hasn’t been saved."
 msgstr "La nouvelle définition de type n’a pas été enregistrée."
 
-#: src/CollectionRail.tsx
 #: src/next-editor-records.ts
 msgid "The note change was rejected."
 msgstr "La modification de la note a été rejetée."
 
 #: direct/RecordWorkspace.tsx
+#: src/App.tsx
 msgid "The note changed elsewhere. Copy your text before reopening it."
 msgstr "La note a été modifiée ailleurs. Copiez votre texte avant de la rouvrir."
 
@@ -5922,6 +5966,15 @@ msgstr "Le texte de la note n’a pas pu être copié. Sélectionnez-le plutôt 
 msgid "The note’s text is replaced with this version from {when}. The text it has now stays in history, so you can restore it later."
 msgstr "Le texte de la note est remplacé par cette version du {when}. Le texte actuel reste dans l’historique : vous pourrez le restaurer plus tard."
 
+#: src/gateway.ts
+msgid "The operation could not be completed."
+msgstr "L’opération n’a pas pu aboutir."
+
+#: src/AttachmentUpload.tsx
+#: src/gateway.ts
+msgid "The operation was cancelled."
+msgstr "L’opération a été annulée."
+
 #: src/next-editor-records.ts
 msgid "The original complete note source is unavailable."
 msgstr "La source complète d’origine de la note n’est pas disponible."
@@ -5945,18 +5998,6 @@ msgstr "La fiche de personne qui revendique votre compte n’est pas valide."
 #: src/YourPersonPanel.tsx
 msgid "The record's display name belongs to this collection and is not synchronised with your account."
 msgstr "Le nom d’affichage du document appartient à cette collection et n’est pas synchronisé avec votre compte."
-
-#: src/App.tsx
-msgid "The recovery copy could not be removed from this browser."
-msgstr "La copie de récupération n’a pas pu être supprimée de ce navigateur."
-
-#: src/use-note-actions.ts
-msgid "The renamed note is no longer available to restore."
-msgstr "La note renommée n’est plus disponible pour être restaurée."
-
-#: src/next-editor-records.ts
-msgid "The saved note changed its record identity."
-msgstr "La note enregistrée a changé d’identité de document."
 
 #: src/type-schema.ts
 msgid "The schema path does not identify an object field."
@@ -6114,6 +6155,7 @@ msgid "These properties must be persisted before this record is valid."
 msgstr "Ces propriétés doivent être enregistrées avant que ce document ne soit valide."
 
 #: src/App.tsx
+#: src/gateway.ts
 #: src/use-note-actions.ts
 msgid "This application does not have permission to make that change."
 msgstr "Cette application n’a pas l’autorisation d’effectuer cette modification."
@@ -6209,6 +6251,10 @@ msgstr "Cette version de l’Éditeur ne peut pas ouvrir de collections ici"
 msgid "This editor session has been closed."
 msgstr "Cette session de l’éditeur a été fermée."
 
+#: src/App.tsx
+msgid "This editor session has been closed. Reload the editor to start a new session."
+msgstr "Cette session de l’éditeur a été fermée. Rechargez l’éditeur pour ouvrir une nouvelle session."
+
 #: src/TypeBrowser.tsx
 msgid "This exact contract is not available in the collection. Restore it or remove the implementation before saving."
 msgstr "Ce contrat exact n’est pas disponible dans la collection. Restaurez-le ou supprimez l’implémentation avant d’enregistrer."
@@ -6224,6 +6270,10 @@ msgstr "Ce fichier dépasse la limite de téléchargement."
 #: src/native-gateway.ts
 msgid "This file has no native confirmation metadata. Reload its preview."
 msgstr "Ce fichier n’a aucune métadonnée de confirmation native. Rechargez son aperçu."
+
+#: src/LargeFileDownload.tsx
+msgid "This file is too large to download in this browser. Use Chrome, Edge or another Chromium browser, or mdbase Desktop."
+msgstr "Ce fichier est trop volumineux pour être téléchargé dans ce navigateur. Utilisez Chrome, Edge ou un autre navigateur Chromium, ou mdbase Desktop."
 
 #: src/native-file-download.ts
 #: src/native-gateway.ts
@@ -6242,9 +6292,21 @@ msgstr "Ce dossier contient des pièces jointes. Leur déplacement ne peut pas e
 msgid "This is the earliest version mdbase has for this note."
 msgstr "Il s’agit de la plus ancienne version de cette note dans mdbase."
 
-#: src/App.tsx
-msgid "This note already moved elsewhere."
-msgstr "Cette note a déjà été déplacée ailleurs."
+#: src/gateway.ts
+#: src/next-editor-records.ts
+#: src/note-session.ts
+#: src/use-note-actions.ts
+#: src/use-note-comments.ts
+msgid "This item changed elsewhere. Review the latest version before trying again."
+msgstr "Cet élément a été modifié ailleurs. Consultez la dernière version avant de réessayer."
+
+#: src/gateway.ts
+msgid "This item exceeds the size limit."
+msgstr "Cet élément dépasse la taille maximale."
+
+#: src/gateway.ts
+msgid "This item no longer exists."
+msgstr "Cet élément n’existe plus."
 
 #: src/next-editor-records.ts
 msgid "This note change has a conflict. Resolve it before continuing."
@@ -6258,27 +6320,18 @@ msgstr "La modification de cette note n’est pas confirmée. Vérifiez l’opé
 msgid "This note changed after it was opened. Reload before saving."
 msgstr "Cette note a changé après son ouverture. Rechargez-la avant d’enregistrer."
 
-#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "This note changed elsewhere"
 msgstr "Cette note a changé ailleurs"
-
-#: src/use-note-actions.ts
-msgid "This note finished saving after Source was opened. Your source draft is preserved; close and reopen the panel to start from the latest record."
-msgstr "Cette note a fini de s’enregistrer après l’ouverture de Source. Votre brouillon de source est conservé ; fermez puis rouvrez le panneau pour repartir du dernier document."
 
 #. placeholder {0}: reference.anchor
 #: src/code-editor-reference-diagnostics.ts
 msgid "This note has no “{0}” section or block."
 msgstr "Cette note n’a aucune section ni aucun bloc « {0} »."
 
-#: src/use-note-actions.ts
-msgid "This note moved before the rename check could begin."
-msgstr "Cette note a été déplacée avant le début de la vérification du renommage."
-
-#: src/use-note-actions.ts
-msgid "This note moved before the rename could begin."
-msgstr "Cette note a été déplacée avant le début du renommage."
+#: src/gateway.ts
+msgid "This note is too large or too many notes are open."
+msgstr "Cette note est trop volumineuse ou trop de notes sont ouvertes."
 
 #: src/App.tsx
 msgid "This note was deleted in another app or on another device."
@@ -6415,6 +6468,7 @@ msgstr "Vrai"
 #: src/EmbedPdfViewer.tsx
 #: src/FileViewer.tsx
 #: src/NoteHistoryPanel.tsx
+#: src/SdkEditorRoot.tsx
 #: src/TypeBrowser.tsx
 #: src/WorkspaceChrome.tsx
 msgid "Try again"
@@ -6424,14 +6478,6 @@ msgstr "Réessayer"
 #: src/note-list-view.ts
 msgid "Type · {0}"
 msgstr "Type · {0}"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access"
-msgstr "Accès aux types"
-
-#: src/WorkspaceChrome.tsx
-msgid "Type access needed"
-msgstr "Accès aux types requis"
 
 #: src/type-schema.ts
 msgid "Type definitions must declare kind: mdbase.type."
@@ -6611,7 +6657,7 @@ msgstr "Sans version"
 
 #: src/ConnectionScreens.tsx
 #: src/NoteHistoryPanel.tsx
-#: src/WorkspaceChrome.tsx
+#: src/TypeBrowser.tsx
 msgid "Update access"
 msgstr "Mettre à jour l’accès"
 
@@ -6623,6 +6669,10 @@ msgstr "Mettez à jour l’accès à {0} dans cette collection."
 #: src/YourPersonPanel.tsx
 msgid "Update definitions and continue"
 msgstr "Mettre à jour les définitions et continuer"
+
+#: src/gateway.ts
+msgid "Update mdbase before trying again."
+msgstr "Mettez mdbase à jour avant de réessayer."
 
 #: src/YourPersonPanel.tsx
 msgid "Update the Person type?"
@@ -6653,12 +6703,16 @@ msgstr "Importer"
 msgid "Upload files"
 msgstr "Importer des fichiers"
 
+#: src/App.tsx
+msgid "Upload files (asks for access)…"
+msgstr "Importer des fichiers (demande un accès)…"
+
 #: src/editor-commands.ts
 #: src/NoteList.tsx
 msgid "Upload files…"
 msgstr "Importer des fichiers…"
 
-#. placeholder {0}: files[0]!.name
+#. placeholder {0}: uploadedFiles[0]!.path
 #: src/AttachmentUpload.tsx
 msgid "Uploaded “{0}”."
 msgstr "« {0} » importé."
@@ -6671,10 +6725,6 @@ msgstr "« {0} » a été envoyé. Le fichier de la collection est validé ; le 
 #: src/AttachmentUpload.tsx
 msgid "Uploaded {uploaded} of {total} files."
 msgstr "{uploaded} fichiers importés sur {total}."
-
-#: src/AttachmentUpload.tsx
-msgid "Uploading"
-msgstr "Envoi en cours"
 
 #. placeholder {0}: job.file.name
 #: src/code-editor-file-embeds.ts
@@ -6774,6 +6824,10 @@ msgctxt "settings view"
 msgid "Vim key bindings"
 msgstr "Raccourcis Vim"
 
+#: src/gateway.ts
+msgid "Wait a moment before trying again."
+msgstr "Patientez un instant avant de réessayer."
+
 #: src/App.tsx
 msgid "Wait for the complete note and attachment index before changing a folder."
 msgstr "Attendez l’index complet des notes et des pièces jointes avant de modifier un dossier."
@@ -6855,6 +6909,7 @@ msgstr "Vous n’avez pas l’autorisation d’envoyer {name}."
 
 #: src/App.tsx
 #: src/native-gateway.ts
+#: src/use-note-actions.ts
 msgid "You have view access, so changes can't be saved."
 msgstr "Vous avez un accès en lecture seule. Les modifications ne peuvent pas être enregistrées."
 
@@ -6919,6 +6974,7 @@ msgstr "Vos commentaires ne seront pas signés."
 msgid "Your deletion from {date} isn’t confirmed yet. Check again to finish saving it."
 msgstr "La suppression du {date} n’est pas encore confirmée. Vérifiez de nouveau pour terminer son enregistrement."
 
+#: src/App.tsx
 #: src/ConflictResolver.tsx
 msgid "Your edits"
 msgstr "Vos modifications"

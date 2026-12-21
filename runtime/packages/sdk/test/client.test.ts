@@ -3,7 +3,8 @@ import type { GrantInfo, SyncStatus } from "../src/wire.js";
 import { isMdbaseError, LiveQuery, MdbaseClient, MdbaseError } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
 import { MemoryReplica } from "../src/testing/index.js";
-import { clientFrame, problem } from "../src/wire.js";
+import { clientFrame, fenceReport, problem } from "../src/wire.js";
+import type { CborValue } from "../src/cbor.js";
 import { mdbaseError } from "../src/errors.js";
 import type { FramePort } from "../src/transport/port.js";
 
@@ -329,6 +330,42 @@ describe("presence", () => {
     a.close();
     b.close();
   });
+
+  it("a session is not its own peer, and the last unsubscribe tells the replica", async () => {
+    const { replica, client } = setup();
+    const rec = replica.seed({ path: "a.md" });
+    const a = await client();
+    const b = await client();
+    expect(await a.presence.supported()).toBe(true);
+    const seen: unknown[][] = [];
+    const stop = a.presence.subscribe(rec.id, (p) => seen.push(p.map((x) => x.state)));
+    const also = a.presence.subscribe(rec.id, () => {});
+    await a.presence.join(rec.id, { cursor: 1 });
+    await b.presence.join(rec.id, { cursor: 2 });
+    await until(() => seen.some((p) => p.length === 1));
+    expect(seen.every((p) => p.every((state) => JSON.stringify(state) === JSON.stringify({ cursor: 2 })))).toBe(true);
+    // One watcher left: still subscribed. Both gone: the replica stops pushing.
+    stop(); stop();
+    await b.presence.leave(rec.id);
+    await new Promise((r) => setTimeout(r, 20));
+    also();
+    await new Promise((r) => setTimeout(r, 20));
+    const before = seen.length;
+    await b.presence.join(rec.id, { cursor: 3 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen.length).toBe(before);
+    a.close();
+    b.close();
+  });
+
+  it("says so when the replica does not serve presence", async () => {
+    const { replica, client } = setup({ presence: false });
+    const rec = replica.seed({ path: "a.md" });
+    const a = await client();
+    expect(await a.presence.supported()).toBe(false);
+    await expect(a.presence.join(rec.id, { cursor: 1 })).rejects.toMatchObject({ code: "unavailable", reason: "not_implemented" });
+    a.close();
+  });
 });
 
 import { encode, toHex } from "../src/cbor.js";
@@ -380,6 +417,29 @@ describe("local-only collection behavior", () => {
     const w = new Write({ ...r, state: "pending" });
     w.update(r);
     await expect(w.confirmed).resolves.toMatchObject({ state: "confirmed" });
+  });
+});
+
+describe("editor fence", () => {
+  it("sends a report once: one whose reply was lost is not sent again on the next connection", async () => {
+    const { replica, client } = setup();
+    const reports: string[][] = [];
+    const served = replica as unknown as { dispatch(c: unknown, method: string, p: unknown): Promise<unknown> };
+    const dispatch = served.dispatch.bind(replica);
+    vi.spyOn(served, "dispatch").mockImplementation((c, method, p) => {
+      if (method === "fence_report") reports.push(fenceReport.dec(p as CborValue).open.map(entry => entry.path));
+      return dispatch(c, method, p);
+    });
+    const c = await client();
+    try {
+      replica.loseNextResponse();
+      await expect(c.reportFence([{ path: "before.md", dirty: true, buffer: `sha256:${"00".repeat(32)}` }]))
+        .rejects.toMatchObject({ code: "unavailable" });
+      await until(() => c.link === "open");
+      await c.reportFence([]);
+      await c.getStatus();
+      expect(reports).toEqual([["before.md"], []]);
+    } finally { c.close(); }
   });
 });
 
@@ -440,6 +500,34 @@ describe("grant lease recovery", () => {
     }
   });
 
+  it("reconnects on relay token_expired instead of closing as forbidden", async () => {
+    const base = new MemoryReplica().connector();
+    let opens = 0;
+    let port: Awaited<ReturnType<typeof base.open>>["port"] | undefined;
+    const client = await connect({ app, reconnect: { minDelayMs: 1, maxDelayMs: 1 }, connector: {
+      ...base,
+      async open(hello, signal) {
+        opens++;
+        const opened = await base.open(hello, signal);
+        port = opened.port;
+        return opened;
+      },
+    } });
+    try {
+      const reopened = new Promise<void>((resolve) => {
+        const stop = client.onLink((link) => {
+          if (link === "open" && opens >= 2) { stop(); resolve(); }
+        });
+      });
+      port!.onclose?.(mdbaseError("unavailable", "relay access token expired", "token_expired"));
+      expect(client.link).toBe("reconnecting");
+      expect(client.linkProblem).toMatchObject({ code: "unavailable", recovery: "retry", reason: "token_expired" });
+      await reopened;
+      expect(client.link).toBe("open");
+      expect(opens).toBe(2);
+    } finally { client.close(); }
+  });
+
   it("does not retry actual grant revocation", async () => {
     const base = new MemoryReplica().connector();
     const open = vi.fn(base.open.bind(base));
@@ -463,4 +551,92 @@ it("ordinary reconnects keep the reconnecting reason for immediate operations", 
   expect(c.link).toBe("reconnecting");
   expect(() => c.currentSession()).toThrowError(expect.objectContaining({ code: "unavailable", reason: "reconnecting" }));
   c.close();
+});
+
+describe("external-source submits", () => {
+  it("submits document ops with source: 'external' on a host replica and encodes wire key 10", async () => {
+    const r = new MemoryReplica();
+    const seen: Map<number, unknown>[] = [];
+    const base = r.connector();
+    const c = await connect({
+      app,
+      reconnect: false,
+      connector: {
+        ...base,
+        async open(hello, signal) {
+          const opened = await base.open(hello, signal);
+          const origSend = opened.port.send.bind(opened.port);
+          opened.port.send = (frame) => {
+            const decoded = clientFrame.dec(frame);
+            if (decoded.kind === "request" && decoded.method === "submit" && decoded.params instanceof Map) {
+              seen.push(decoded.params as Map<number, unknown>);
+            }
+            origSend(frame);
+          };
+          return opened;
+        },
+      },
+    });
+    try {
+      expect(c.hello.features).toContain("submit-external-source-v1");
+      const id = "0192f3a4-6000-7abc-8def-0123456789ab";
+      const doc = "---\nid: \"orig-id\"\ndateCreated: \"2023-05-01T08:30:00.000Z\"\ntitle: \"Existing\"\n---\nBody\n";
+      const w = await c.submit(
+        [{ kind: "document", id, new: { path: "tasks/existing.md", doc } }],
+        { source: "external", validation: "warn" },
+      );
+      const receipt = await w.confirmed;
+      expect(receipt.state).toBe("confirmed");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.get(10)).toBe(1);
+      const got = await c.get(id, { include: { document: true } });
+      expect(got.frontmatter.id).toBe("orig-id");
+      expect(got.frontmatter.dateCreated).toBe("2023-05-01T08:30:00.000Z");
+    } finally {
+      c.close();
+    }
+  });
+
+  it("fails closed with upgrade_required against an older host replica without submit-external-source-v1", async () => {
+    const r = new MemoryReplica({ features: [] });
+    const c = await connect({ connector: r.connector(), app, reconnect: false });
+    try {
+      expect(c.hello.features).not.toContain("submit-external-source-v1");
+      await expect(
+        c.submit(
+          [{ kind: "document", id: "0192f3a4-6000-7abc-8def-0123456789ab", new: { path: "tasks/a.md", doc: "hi" } }],
+          { source: "external" },
+        ),
+      ).rejects.toMatchObject({ code: "upgrade_required", reason: "external_source_unsupported" });
+    } finally {
+      c.close();
+    }
+  });
+
+  it("fails closed with forbidden on a granted session", async () => {
+    const r = new MemoryReplica({ grant: "0192f3a4-6000-7abc-8def-0123456789ff" });
+    const c = await connect({ connector: r.connector(), app, reconnect: false });
+    try {
+      expect(c.hello.features).not.toContain("submit-external-source-v1");
+      await expect(
+        c.submit(
+          [{ kind: "document", id: "0192f3a4-6000-7abc-8def-0123456789ab", new: { path: "tasks/a.md", doc: "hi" } }],
+          { source: "external" },
+        ),
+      ).rejects.toMatchObject({ code: "forbidden", reason: "external_source_forbidden" });
+    } finally {
+      c.close();
+    }
+  });
+
+  it("rejects API-only ops when source is 'external'", async () => {
+    const r = new MemoryReplica();
+    const c = await connect({ connector: r.connector(), app, reconnect: false });
+    try {
+      const w = await c.create({ path: "tasks/a.md", document: "---\ntitle: A\n---\n" }, { source: "external" });
+      await expect(w.confirmed).rejects.toMatchObject({ code: "invalid_request", reason: "external_op" });
+    } finally {
+      c.close();
+    }
+  });
 });

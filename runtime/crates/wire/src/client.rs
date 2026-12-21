@@ -3,7 +3,7 @@
 use crate::cbor::Cbor;
 use crate::common::{B16, Bytes, DataMap, Hash, Sem, Uuid, Value, Version};
 use crate::entry::{Conflict, Status};
-use crate::intent::{ConflictMode, Level, MediaClass, Op};
+use crate::intent::{ConflictMode, Level, MediaClass, Op, Source};
 use crate::policy::Role;
 use crate::schema::{Ann, SchemaError, Wire, type_err};
 use crate::snapshot::TextOrBlob;
@@ -863,6 +863,13 @@ wire_struct! {
         /// Validation level for this write's single-record checks; absent means
         /// the collection's `settings.validation` (spec 04).
         9 opt validation: Level,
+        /// Mutation source (`api` default, or `external` for host-mirrored on-disk
+        /// files). Only a non-hosted `Host` session may send `external`, and only
+        /// for external-allowed ops (`intent.md` §1). Clients must check the
+        /// `submit-external-source-v1` hello feature before sending `external`.
+        10 opt source: Source,
+        /// Room checkpoint `data` (§15): makes the mutation a room checkpoint.
+        11 opt room: Bytes,
     }
 }
 
@@ -1125,6 +1132,78 @@ wire_struct! {
         3 req state: Value,
         /// Last seen.
         4 req last_seen: i64,
+    }
+}
+
+wire_struct! {
+    /// One session's state inside a presence message (replica-client-api.md §11).
+    pub struct PresenceEntry {
+        /// Session pseudonym, one of the roster.
+        0 req session: B16,
+        /// Grant, when the session is a granted client.
+        1 opt grant: Uuid,
+        /// App ID.
+        2 opt app: String,
+        /// State.
+        3 req state: Value,
+    }
+}
+
+wire_struct! {
+    /// The sealed body of a presence stream message (replica-client-api.md §11).
+    pub struct PresenceMsg [fmt = 1] {
+        /// Every session of the sending replica joined on this record.
+        1 req roster: Vec<B16>,
+        /// The state of some of them.
+        2 req entries: Vec<PresenceEntry>,
+    }
+}
+
+wire_struct! {
+    /// The confirmed record a room starts from (replica-client-api.md §15).
+    pub struct RoomHead {
+        /// The last log position that changed the record.
+        0 req seq: u64,
+        /// Its confirmed revision.
+        1 req revision: Hash,
+        /// Its confirmed body.
+        2 req body: String,
+    }
+}
+
+wire_struct! {
+    /// Another member of a room (replica-client-api.md §15).
+    pub struct RoomMember {
+        /// A device ID, or this device's ID followed by a session pseudonym.
+        0 req id: Bytes,
+        /// Whether the member may write the record.
+        1 req writer: bool,
+    }
+}
+
+wire_struct! {
+    /// `room_join` result (replica-client-api.md §15).
+    pub struct RoomJoinResult {
+        /// This session's member ID.
+        0 req member: Bytes,
+        /// Whether this session may write the record.
+        1 req writer: bool,
+        /// The confirmed record.
+        2 req head: RoomHead,
+        /// The other members reachable now.
+        3 req members: Vec<RoomMember>,
+        /// Whether the room's stream is joined.
+        4 req link: bool,
+    }
+}
+
+wire_struct! {
+    /// The sealed body of a room stream message (replica-client-api.md §15).
+    pub struct RoomMsg [fmt = 1] {
+        /// Whether the sending session may write the record.
+        1 req writer: bool,
+        /// The frame, which replicas carry and never read.
+        2 req frame: Bytes,
     }
 }
 

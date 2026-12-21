@@ -2,7 +2,7 @@ import { autocompletion, completionStatus } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { closeBracketsAtCaret, cycleHeading, exitEmptyQuote, insertNoteLink, toggleBulletList, toggleTask, wrapSelectionOnType } from "./writing-commands";
 
 /** `¦` marks the caret; two of them mark a selection. */
@@ -10,11 +10,18 @@ function editor(source: string, extensions: Extension = []) {
   const [anchor, head] = [source.indexOf("¦"), source.indexOf("¦", source.indexOf("¦") + 1)];
   const doc = source.replaceAll("¦", "");
   const selection = head < 0 ? EditorSelection.cursor(anchor) : EditorSelection.range(anchor, head - 1);
-  return new EditorView({
+  const view = new EditorView({
     state: EditorState.create({ doc, selection, extensions: [markdown({ base: markdownLanguage }), autocompletion({ override: [() => null] }), extensions] }),
     parent: document.body
   });
+  editors.push(view);
+  return view;
 }
+
+// Typing schedules a completion query. Left alone, it can run after the
+// test environment is gone.
+const editors: EditorView[] = [];
+afterEach(() => { for (const view of editors.splice(0)) view.destroy(); });
 
 const text = (view: EditorView) => view.state.doc.toString();
 

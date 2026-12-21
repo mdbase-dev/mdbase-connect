@@ -587,3 +587,123 @@ it("app-grant connector fails over to a second serving device when the sticky de
   await expect(connector.open(new Map(), AbortSignal.timeout(2_000))).rejects.toMatchObject({ code: "forbidden", reason: "grant_inactive" });
   expect(attempted).toEqual([deviceA, deviceB, deviceB, deviceA, deviceA]);
 });
+
+it("refreshes the access token on relay token_expired both during open and after an open pipe closes", async () => {
+  vi.spyOn(trust, "appReleaseTrust").mockReturnValue({
+    schema: "mdbn-app-trust/release/1", environment: "lab", cpOrigin: CP, logOrigin: "https://log.example.test",
+    assetSha256: "aa".repeat(32), source: { repository: "mdbase-dev/mdbase-connect", commit: "bb".repeat(20), version: "test" },
+    trustedRoots: [new Uint8Array(32).fill(1)], policyPins: Uint8Array.of(1),
+  });
+  const manifest = {
+    manifest_version: 1 as const, id: "dev.example.tokenrefresh", name: "Example", homepage: ORIGIN, redirect_uris: [`${ORIGIN}/callback`],
+    requirements: { access: "full_collection" as const, contracts: [], capabilities: { contract_version: 2 as const, required: ["collection.read"], optional: [] } },
+  };
+  const declaration: MdbaseApplicationDeclaration = { id: APP, name: "Example", origin: ORIGIN, environment: "lab", manifest };
+  const canonical = parseVersionedAppManifest(manifest, { allowLocal: true }).manifest;
+  const deviceA = "b0000000-0000-4000-8000-000000000001";
+  const deviceB = "b0000000-0000-4000-8000-000000000002";
+  const keys = new Map([[deviceA, generateKeyPair()], [deviceB, generateKeyPair()]]);
+  let tokenSeq = 0;
+  let refreshCount = 0;
+  const expiredTokens = new Set<string>(["access-0"]);
+  const pipeAttempts: Array<{ device: string; token: string }> = [];
+  const activeSockets: Array<{ token: string; closeWith: (reason: string) => void }> = [];
+  let callback = "";
+  let listener: ((url: string) => void) | null = null;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const path = String(input).slice(CP.length);
+    const body = init?.body as URLSearchParams;
+    if (path === "/v1/apps/register") return Response.json({ application: { id: APP, name: "Example", manifest_digest: "cc".repeat(32), canonical_identity: `bundle:${manifest.id}:sha256:${"cc".repeat(32)}`, family_identity: `bundle:${manifest.id}`, distribution: "web", application_declaration: canonical } });
+    if (path === "/oauth/authorization_request") {
+      const proof = JSON.parse(body.get("application_authorization")!) as { binding: { authorization_id: string; state: string } };
+      callback = `${ORIGIN}/callback?state=${proof.binding.state}&code=code-0`;
+      return Response.json({ authorization_id: proof.binding.authorization_id, authorization_uri: `${CP}/oauth/authorize?id=fixture` });
+    }
+    if (path === "/oauth/token") {
+      if (body.get("grant_type") === "refresh_token") refreshCount++;
+      const seq = tokenSeq++;
+      return Response.json({ access_token: `access-${seq}`, refresh_token: `refresh-${seq}`, collection_id: COLLECTION, expires_in: 3600, refresh_expires_in: 3600 });
+    }
+    if (path === `/v1/next/collections/${COLLECTION}/route`) {
+      // Simulate clock skew: route still accepts the token, but relay pipe rejects it as expired.
+      return Response.json({
+        collection: COLLECTION, grant: GRANTS[0], availability: { state: "available" },
+        targets: [deviceA, deviceB].map((device) => ({
+          kind: "desktop", device, relay_collection: COLLECTION, noise_pk: toHex(keys.get(device)!.publicKey),
+          online: true, url: "wss://relay.example.test/v1/next/relay/client",
+        })),
+      });
+    }
+    throw new Error(`unexpected request ${path}`);
+  };
+  const webSocket = (): WebSocketLike => {
+    let targetDevice = "";
+    let closed = false;
+    const emit = (data: string | ArrayBuffer) => queueMicrotask(() => { if (!closed) ws.onmessage?.({ data }); });
+    const ws: WebSocketLike = {
+      binaryType: "blob", readyState: 0, onopen: null, onmessage: null, onclose: null, onerror: null,
+      close: () => { if (closed) return; closed = true; queueMicrotask(() => ws.onclose?.({ code: 1000 })); },
+      send: (data) => {
+        if (typeof data === "string") {
+          const auth = JSON.parse(data) as { device: string; access_token: string };
+          targetDevice = auth.device;
+          pipeAttempts.push({ device: targetDevice, token: auth.access_token });
+          if (expiredTokens.has(auth.access_token)) {
+            emit(JSON.stringify({ type: "pipe_close", reason: "token_expired" }));
+            return;
+          }
+          activeSockets.push({
+            token: auth.access_token,
+            closeWith: (reason) => {
+              emit(JSON.stringify({ type: "pipe_close", reason }));
+            },
+          });
+          emit(JSON.stringify({ type: "pipe_opened" }));
+          return;
+        }
+        const hs = new IkResponder({ staticKey: keys.get(targetDevice)!, prologue: clientPrologue(uuidToBytes(COLLECTION), uuidToBytes(GRANTS[0]!), uuidToBytes(targetDevice)) });
+        hs.readMessage1((data as Uint8Array).slice(4));
+        const reply = hs.writeMessage2(encode(new Map())).message;
+        const frame = new Uint8Array(4 + reply.length);
+        new DataView(frame.buffer).setUint32(0, reply.length);
+        frame.set(reply, 4);
+        emit(frame.buffer);
+      },
+    };
+    queueMicrotask(() => ws.onopen?.({}));
+    return ws;
+  };
+  const grants = new MdbaseAppGrants({ declaration, redirectUri: `${ORIGIN}/callback`, store: memoryAppGrantStore(), fetch, webSocket, callbacks: { subscribe: (l) => { listener = l; return () => { listener = null; }; } } });
+  await grants.authorize({ popup: { closed: false, close: () => {}, navigate: () => { setTimeout(() => listener?.(callback), 0); } } });
+  const connector = grants.connector(COLLECTION);
+
+  // 1. Stale access-0 fails pipe_auth with token_expired: skips device B, refreshes once, opens with access-1 on device A.
+  const first = await connector.open(new Map(), AbortSignal.timeout(2_000));
+  expect(refreshCount).toBe(1);
+  expect(pipeAttempts).toEqual([
+    { device: deviceA, token: "access-0" },
+    { device: deviceA, token: "access-1" },
+  ]);
+
+  // 2. Active pipe later closes with token_expired: port receives unavailable/token_expired (retryable, not forbidden)
+  //    and the cached token is invalidated so the next open immediately refreshes to access-2.
+  const closedError = new Promise<unknown>((resolve) => { first.port.onclose = resolve; });
+  expiredTokens.add("access-1");
+  activeSockets.at(-1)!.closeWith("token_expired");
+  await expect(closedError).resolves.toMatchObject({ code: "unavailable", reason: "token_expired" });
+
+  const second = await connector.open(new Map(), AbortSignal.timeout(2_000));
+  expect(refreshCount).toBe(2);
+  expect(pipeAttempts.at(-1)).toEqual({ device: deviceA, token: "access-2" });
+  second.port.close();
+
+  // 3. If even the refreshed token is rejected as token_expired, open stops after one refresh and reports unavailable/token_expired.
+  expiredTokens.add("access-2");
+  expiredTokens.add("access-3");
+  await expect(connector.open(new Map(), AbortSignal.timeout(2_000))).rejects.toMatchObject({ code: "unavailable", reason: "token_expired" });
+  expect(refreshCount).toBe(3);
+  expect(pipeAttempts.slice(-2)).toEqual([
+    { device: deviceA, token: "access-2" },
+    { device: deviceA, token: "access-3" },
+  ]);
+});

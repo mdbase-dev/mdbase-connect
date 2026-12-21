@@ -10,6 +10,7 @@ import { groupApplicationAccess, authorizationOperationLabel, applicationAccessO
 import { usePermissionSelection } from "@mdbase-dev/ui/permission-selection";
 import { ConfirmAction } from "@mdbase/connect-ui/confirm-action";
 import { ConnectPage as Page, ConnectSectionTitle as SectionTitle, ConnectEmpty as Empty, ListFilter } from "./ConnectPrimitives";
+import { fileActionLabel } from "./portal-model";
 import { literal } from "./literal";
 import { useRef, useState, type ReactNode } from "react";
 import type { PerformOperation } from "./optimistic-action";
@@ -140,7 +141,7 @@ function ApplicationDisclosure({ group, collectionName, error, client, busy, per
                 <small><Trans>Installation reference {literal(reference)}</Trans></small>
                 <small>{entry.collection_id ? entry.available ? t(i18n)`Entire collection · Access as your account (${entry.role})` : t(i18n)({ message: "Previously approved · Collection no longer visible to your account" }) : t(i18n)({ message: "This installation has no approved collections." })}</small>
                 {entry.create_collections && <small><Trans>Can create collections for your account</Trans></small>}
-                {entry.approved_optional_file_actions.length > 0 && <small><Trans>Additional file actions approved: {entry.approved_optional_file_actions.join(", ")}</Trans></small>}
+                <ApprovedFileActions actions={entry.approved_optional_file_actions} />
                 {entry.private_device === true && <small><Trans>Keeps this Private collection on its device. If you unlocked it in this app, the app has had your account's encryption key, which opens every Private collection on your account.</Trans></small>}
                 {!collectionName && <ConfirmAction error={error} className="mdbase-button is-tertiary is-danger"
                   label={t(i18n)`Remove installation`} question={t(i18n)`Remove installation ${reference} of ${group.applicationName}?`}
@@ -165,6 +166,11 @@ function ApplicationDisclosure({ group, collectionName, error, client, busy, per
       }, false, undefined, collectionName ? t(i18n)`${group.applicationName} can no longer use ${collectionName}` : t(i18n)`Revoked ${group.applicationName}`)} />
     </div>}
   </details>;
+}
+
+function ApprovedFileActions({ actions }: { actions?: string[] | null }) {
+  if (!actions?.length) return null;
+  return <small><Trans>Additional file actions approved: {actions.map(fileActionLabel).join(", ")}</Trans></small>;
 }
 
 type GrantEditorProps = {
@@ -201,6 +207,7 @@ function GrantPermissions({ grant, error, client, busy, perform }: GrantEditorPr
       {needsReview && <p role="status"><Trans>Access changed elsewhere. Review the current permissions before saving. <button className="mdbase-button is-tertiary" onClick={acknowledge}>Review current access</button></Trans></p>}
       <div className="connect-permissions">{ordered.map((operation) => <label key={operation}><input className="mdbase-checkbox" type="checkbox" checked={operations.has(operation)} onChange={() => setSelected((current) => current.includes(operation)
         ? current.filter((value) => value !== operation) : [...current, operation])} /><span>{authorizationOperationLabel(operation)}</span></label>)}</div>
+      <ApprovedFileActions actions={grant.reviewed_file_actions} />
       <div className="connect-grant-meta"><span><Trans>Collection ID</Trans></span><strong>{grant.collection_id}</strong><span><Trans>Scope</Trans></span><strong><Trans>Entire collection</Trans></strong><span><Trans>Origin</Trans></span><strong>{grant.application_origin}</strong></div>
       <div className="connect-row-actions"><button className="connect-primary-action mdbase-button is-primary" disabled={needsReview || !changed || operations.size === 0 || busy.has(`grant-${grant.id}`)} onClick={() => void perform(`grant-${grant.id}`, (options) => client.updateGrant(grant.id, ordered.filter((operation) => operations.has(operation)), options), false, undefined, t(i18n)`Updated ${grant.application_name} access to ${grant.collection_name}`)}><Trans>Save narrower access</Trans></button><ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={t(i18n)({ message: "Revoke", context: "Connect interface" })} question={t(i18n)`Revoke access to ${grant.collection_name}?`} consequence={t(i18n)`New access will stop. Copies already downloaded by the app cannot be removed remotely.`} pendingLabel={t(i18n)`Revoking access…`} confirmLabel={t(i18n)({ message: "Revoke", context: "Connect interface" })} busy={busy.has(`grant-${grant.id}`)} onConfirm={() => perform(`grant-${grant.id}`, (options) => client.revokeGrant(grant.id, options), false, undefined, t(i18n)`${grant.application_name} can no longer use ${grant.collection_name}`)} /></div>
   </div>;

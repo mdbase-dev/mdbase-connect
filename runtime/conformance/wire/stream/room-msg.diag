@@ -1,0 +1,5 @@
+/ RoomMsg / {
+  / fmt / 0: 1,
+  / writer / 1: true,
+  / frame / 2: h'a60001'
+}

@@ -36,8 +36,8 @@ export type NextDaemonOutcome =
   | { outcome: "rolled_back"; version: string; failed: string; reason: string };
 
 export interface EnsureOptions {
-  /** The previous runtime copy's CLI, when `mdbase.previous` exists. */
-  rollback?: CliRunner | null;
+  /** Run the previous runtime's CLI, or return null if the install had no predecessor. */
+  rollback?: (args: string[]) => Promise<CliResult | null>;
   /** A bundled version that already failed and was rolled back: don't retry it. */
   heldBack?: string | null;
   /** GUI-only Linux startup without a user service manager. */
@@ -160,6 +160,7 @@ export async function ensureNextDaemon(
   const after = await run(["--json", "service", "status"]).catch(() => null);
   if (!after?.value || installedVersion(after.value as unknown as ServiceStatus) !== bundledVersion) throw failure;
   const restored = await options.rollback(["--json", "service", "install"]);
+  if (!restored) throw failure;
   const restoredVersion = healthyInstalledVersion(restored);
   if (!restoredVersion) {
     throw new Error(`${failure.message} Restoring the previous mdbase daemon also failed.`);
@@ -198,7 +199,7 @@ export async function ensureBundledDaemon(
   const previous = previousRuntimeBinary(stateDir);
   const result = await ensureNextDaemon(nextDaemonRunner(bundled.binary), bundled.version, {
     heldBack: held?.version,
-    rollback: existsSync(previous) ? nextDaemonRunner(previous) : null,
+    rollback: async (args) => existsSync(previous) ? nextDaemonRunner(previous)(args) : null,
     startDirect: startDirect && ((version, source) =>
       startDirect(source === "bundle" ? bundled.binary : runtimeBinary(stateDir), version))
   });

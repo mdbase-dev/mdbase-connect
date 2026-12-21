@@ -21,8 +21,8 @@ export async function startConnectTestEnvironment(options = {}) {
 
 export async function createConnectEnvironment(options = {}) {
   validateOptions(options);
-  const connectPort = options.connectPort ?? await availablePort();
-  const natsPort = options.natsPort ?? await availablePort();
+  const { connectPort, natsPort } = options;
+  const dynamicConnect = connectPort === undefined;
   const embeddedHostedProviderPort = options.embeddedHostedProvider
     ? options.hostedProviderPort ?? await availablePort()
     : undefined;
@@ -33,7 +33,7 @@ export async function createConnectEnvironment(options = {}) {
   const projectName = sanitizeProjectName(
     options.projectName ?? `mdbase-connect-e2e-${process.pid}-${suffix}`
   );
-  const serverUrl = `http://127.0.0.1:${connectPort}`;
+  const serverUrl = dynamicConnect ? undefined : `http://127.0.0.1:${connectPort}`;
   const randomCredentials = options.randomizeCredentials === false
     ? {}
     : {
@@ -47,9 +47,9 @@ export async function createConnectEnvironment(options = {}) {
   const processEnvironment = {
     ...process.env,
     COMPOSE_PROJECT_NAME: projectName,
-    PUBLIC_URL: serverUrl,
-    MDBASE_CONNECT_BIND_PORT: String(connectPort),
-    MDBASE_CONNECT_NATS_BIND_PORT: String(natsPort),
+    ...(serverUrl ? { PUBLIC_URL: serverUrl } : {}),
+    MDBASE_CONNECT_BIND_PORT: String(connectPort ?? 0),
+    MDBASE_CONNECT_NATS_BIND_PORT: String(natsPort ?? 0),
     ...(options.embeddedHostedProvider
       ? {
           COMPOSE_PROFILES: "hosted",
@@ -92,6 +92,7 @@ export async function createConnectEnvironment(options = {}) {
     "compose",
     "--file",
     composeFile,
+    ...(dynamicConnect ? ["--file", resolve(repoRoot, "deploy/docker/test-ports.yml")] : []),
     "--project-name",
     projectName
   ];
@@ -106,6 +107,13 @@ export async function createConnectEnvironment(options = {}) {
       capture: commandOptions.capture === true
     });
 
+  const boundPort = async (service, port) => {
+    const address = (await compose(["port", service, String(port)], { capture: true })).trim();
+    const match = /^127\.0\.0\.1:(\d+)$/.exec(address);
+    if (!match) throw new Error(`Expected a loopback binding for ${service}:${port}, got ${address}`);
+    return Number(match[1]);
+  };
+
   const manager = {
     projectName,
     repoRoot,
@@ -118,8 +126,17 @@ export async function createConnectEnvironment(options = {}) {
       const upArguments = ["up", "--detach", "--wait", "--wait-timeout", "180"];
       if (buildImages) upArguments.push("--build");
       try {
+        if (dynamicConnect) {
+          // The broker keeps the network namespace and binding across Connect
+          // restarts. Learn its actual port before configuring the server's URL.
+          await compose([...upArguments, "relay-broker"]);
+          manager.connectPort = await boundPort("relay-broker", 8787);
+          manager.serverUrl = `http://127.0.0.1:${manager.connectPort}`;
+          processEnvironment.PUBLIC_URL = options.environment?.PUBLIC_URL ?? manager.serverUrl;
+        }
         await compose(upArguments);
-        await waitForReady(serverUrl, options.readyTimeoutMs ?? 180_000);
+        if (natsPort === undefined) manager.natsPort = await boundPort("relay-broker", 4222);
+        await waitForReady(manager.serverUrl, options.readyTimeoutMs ?? 180_000);
       } catch (error) {
         await manager.diagnostics().catch(() => {});
         await manager.down({ volumes: options.disposable === true })

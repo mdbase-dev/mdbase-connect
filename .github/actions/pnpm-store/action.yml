@@ -1,0 +1,40 @@
+name: pnpm store cache
+description: >-
+  Restore the pnpm store on any ref; save it only from a push to main (Editor
+  CI's test job). Pull request and merge-queue refs read main's entry and never
+  write their own, so they cannot evict main's caches. A miss costs only
+  download time: pnpm install fetches and verifies whatever the store lacks.
+inputs:
+  save:
+    description: "'true' after pnpm install: save the store from a push to main"
+    default: 'false'
+  root:
+    description: Connect checkout relative to the workspace
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - id: entry
+      shell: bash
+      working-directory: ${{ inputs.root }}
+      run: |
+        echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        lock=$(sha256sum pnpm-lock.yaml | cut -c1-64)
+        echo "key=pnpm-store-v1-$RUNNER_OS-$RUNNER_ARCH-$lock" >> "$GITHUB_OUTPUT"
+    - id: restore
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: ${{ steps.entry.outputs.key }}
+    - if: inputs.save != 'true'
+      shell: bash
+      run: echo "PNPM_STORE_RESTORED_KEY=${{ steps.restore.outputs.cache-matched-key }}" >> "$GITHUB_ENV"
+    # Saving an entry this job restored would only fail to reserve it again.
+    - if: >-
+        inputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        env.PNPM_STORE_RESTORED_KEY != steps.entry.outputs.key
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: ${{ steps.entry.outputs.key }}

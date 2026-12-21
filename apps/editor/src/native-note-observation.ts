@@ -1,3 +1,4 @@
+import { EditorGatewayError } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isMdbaseError, MdbaseError, type ChangesWatch, type ChangesWatchState, type MdbaseClient, type RecordView, type wire } from "@mdbase-dev/sdk";
 import type { QueryRecord } from "./connect-types";
@@ -35,6 +36,7 @@ export class NativeNoteObservation implements NoteObservation {
   private readonly changeListeners = new Set<(change: EditorCollectionChange) => void>();
   private readonly watch: ChangesWatch;
   private readonly stopWatchState: () => void;
+  private readonly stopLedger: () => void;
   /** Confirmed native index, keyed by original record ID. */
   private confirmed = new Map<string, Note>();
   private overlays: Overlay[] = [];
@@ -43,7 +45,9 @@ export class NativeNoteObservation implements NoteObservation {
   private loading: Promise<ObservationOutcome> | undefined;
   private queued = new Set<string>();
   private draining = false;
-  private reconnected = false;
+  private refreshOnResume = false;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryDelay = 0;
   private closed = false;
 
   constructor(private readonly client: MdbaseClient, private readonly isCurrent: () => boolean = () => true) {
@@ -51,6 +55,25 @@ export class NativeNoteObservation implements NoteObservation {
     // Registered before the first page so no change between pages is missed.
     this.watch = client.watchChanges(batch => this.accept(batch));
     this.stopWatchState = this.watch.subscribe((state, error) => this.watchChanged(state, error));
+    // A receipt can settle a local edit without another change to its Markdown.
+    // Feed those records through the same exact reread as a collection change.
+    const deferred = new Set<string>();
+    const reconcileDeferred = () => {
+      const writes = client.ledger.getSnapshot();
+      if (writes.saveState === "saved_on_device") {
+        for (const write of writes.pending) for (const id of write.records) deferred.add(id);
+      }
+      if (!writes.restored || !deferred.size) return;
+      const pending = new Set(writes.pending.flatMap(write => write.records));
+      for (const id of deferred) {
+        if (pending.has(id)) continue;
+        deferred.delete(id);
+        if (client.ledger.stateOf(id) === "saved") this.queued.add(id);
+      }
+      if (this.queued.size) void this.drain();
+    };
+    this.stopLedger = client.ledger.subscribe(reconcileDeferred);
+    reconcileDeferred();
     markInventory("start", 0);
     this.ready = this.load(false).then(outcome => {
       if (outcome.ok) markInventory("complete", this.confirmed.size);
@@ -73,9 +96,36 @@ export class NativeNoteObservation implements NoteObservation {
 
   refresh(): Promise<ObservationOutcome> { return this.load(this.includeBody); }
 
-  hydrate(): Promise<ObservationOutcome> {
+  hydrate(ids?: readonly string[]): Promise<ObservationOutcome> {
     if (this.includeBody && this.snapshot.state === "ready") return Promise.resolve({ ok: true });
+    // readMany issues eight gets at a time. For dense selections use the
+    // existing paged scan when it takes fewer rounds (or exceeds the SDK cap).
+    if (ids && ids.length <= Math.min(1000, 8 * Math.ceil(this.confirmed.size / PAGE_SIZE))) {
+      return this.loadTitles(ids);
+    }
     return this.load(true);
+  }
+
+  private async loadTitles(ids: readonly string[]): Promise<ObservationOutcome> {
+    const signal = this.lifetime.signal;
+    try {
+      const records = await this.client.readMany(ids, { include: { body: true }, signal });
+      this.check(signal);
+      let changed = false;
+      for (const record of records) {
+        const note = this.confirmed.get(record.id);
+        // A watch update or reload may have overtaken this read. Only enrich
+        // the exact revision already in the inventory, never replace metadata.
+        if (!note || note.revision !== record.revision || note.body !== undefined) continue;
+        this.confirmed.set(record.id, { ...note, body: record.body });
+        changed = true;
+      }
+      if (changed) this.publish({}, "reload");
+      return { ok: true };
+    } catch (error) {
+      if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
+      return { ok: false, problem: nativeProblem(error) };
+    }
   }
 
   optimistic(upserts: readonly Note[], removed: readonly string[] = []): { commit(): void; rollback(): void } {
@@ -99,7 +149,9 @@ export class NativeNoteObservation implements NoteObservation {
     if (this.closed) return;
     this.closed = true;
     this.lifetime.abort();
+    clearTimeout(this.retryTimer);
     this.stopWatchState();
+    this.stopLedger();
     this.watch();
     this.listeners.clear();
     this.changeListeners.clear();
@@ -109,7 +161,7 @@ export class NativeNoteObservation implements NoteObservation {
   private check(signal: AbortSignal): void {
     signal.throwIfAborted();
     if (this.closed || !this.isCurrent())
-      throw new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+      throw new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
   }
 
   private load(includeBody: boolean): Promise<ObservationOutcome> {
@@ -191,6 +243,9 @@ export class NativeNoteObservation implements NoteObservation {
       if (!complete) throw nativeFailure(t`The collection did not return a complete list of notes.`);
       this.check(signal);
       this.confirmed = next;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.retryDelay = 0;
       this.includeBody ||= includeBody;
       // A complete reread retires committed overlays; staged ones stay until settled.
       this.overlays = this.overlays.filter(overlay => !overlay.committed);
@@ -198,7 +253,9 @@ export class NativeNoteObservation implements NoteObservation {
       return { ok: true };
     } catch (error) {
       if (this.closed || signal.aborted || isMdbaseError(error, "cancelled")) return cancelled();
-      const problem = nativeProblem(error);
+      const problem = nativeProblem(isMdbaseError(error, "invalid_request") && error.reason === "cursor_stale"
+        ? new EditorGatewayError({ ...error.toProblem(), message: t`The collection changed while its notes were loading. Reload to try again.` }, { cause: error })
+        : error);
       // A failed body upgrade leaves the last complete metadata inventory
       // usable. The hydration caller still receives the failure for retry.
       if (optionalHydration && this.snapshot.state === "loading") this.publish({ state: "ready" }, "reload");
@@ -226,7 +283,7 @@ export class NativeNoteObservation implements NoteObservation {
    * The IDs queued when a batch starts are reread in order and published once,
    * then their changes are reported in the same order; later IDs form the next batch. */
   private async drain(): Promise<void> {
-    if (this.draining || this.loading || this.closed) return;
+    if (this.draining || this.loading || this.closed || this.retryTimer !== undefined) return;
     this.draining = true;
     const signal = this.lifetime.signal;
     try {
@@ -238,8 +295,30 @@ export class NativeNoteObservation implements NoteObservation {
             // A reset clears the queue while a reread is awaited.
             if (!this.queued.delete(id)) continue;
             const previous = this.confirmed.get(id);
-            const record = await this.client.find(id, { include: { effective: true, ...(this.includeBody ? { body: true } : {}) }, signal });
+            const inventory = this.confirmed;
+            let record: RecordView | null;
+            try {
+              record = await this.client.find(id, { include: { effective: true, ...(this.includeBody ? { body: true } : {}) }, signal });
+            } catch (error) {
+              this.check(signal);
+              if (inventory !== this.confirmed) continue;
+              // The feed has already advanced past this ID. Retry a passing
+              // failure even if the collection never changes again.
+              if (isMdbaseError(error) && error.recovery === "retry") {
+                this.queued.add(id);
+                this.retryDelay = Math.min(30_000, this.retryDelay * 2 || 250);
+                this.retryTimer = setTimeout(() => {
+                  this.retryTimer = undefined;
+                  void this.drain();
+                }, Math.max(this.retryDelay, error.retryAfterMs ?? 0));
+                if (!this.snapshot.problem) this.publish({ problem: nativeProblem(error) }, "changes");
+                return;
+              }
+              this.publish({ problem: nativeProblem(error) }, "changes");
+              continue;
+            }
             this.check(signal);
+            if (inventory !== this.confirmed) continue;
             if (this.loading) { this.queued.add(id); break; }
             let change: NativeCollectionChange | undefined;
             if (!record) {
@@ -260,8 +339,13 @@ export class NativeNoteObservation implements NoteObservation {
           }
         } finally {
           // What was reread is shown even when a later reread in the batch fails.
-          if (changes.length) {
-            this.publish({}, "changes");
+          const recovered = !this.queued.size && !this.loading && this.retryDelay > 0;
+          if (recovered) this.retryDelay = 0;
+          if (changes.length || recovered) {
+            const problem = this.snapshot.problem;
+            const clear = recovered && this.snapshot.state === "ready" && problem && "source" in problem
+              && isMdbaseError(problem.error) && problem.error.recovery === "retry";
+            this.publish(clear ? { problem: null } : {}, "changes");
             for (const change of changes) this.emit(change);
           }
         }
@@ -286,10 +370,13 @@ export class NativeNoteObservation implements NoteObservation {
 
   private watchChanged(state: ChangesWatchState, error: MdbaseError | null): void {
     if (this.closed) return;
-    if (state === "stale") this.reconnected = true;
-    if (state === "active" && this.reconnected) {
-      // A resumed watch is not proof of freshness: reread one complete snapshot.
-      this.reconnected = false;
+    // The SDK catches up from its last cursor before reporting active.
+    // An expired cursor delivers reset to accept(), which reloads the index.
+    if (state === "stale") {
+      this.refreshOnResume = this.watch.cursor === undefined || this.snapshot.state !== "ready" || !!this.snapshot.problem;
+    }
+    if (state === "active" && this.refreshOnResume) {
+      this.refreshOnResume = false;
       void this.refresh();
     }
     const watchStatus = watchState(state);
@@ -330,6 +417,7 @@ export class NativeNoteObservation implements NoteObservation {
 
 function noteRecord(record: RecordView): Note {
   return {
+    id: record.id,
     path: record.path,
     revision: record.revision,
     types: [...record.types],
@@ -348,7 +436,7 @@ function watchState(state: ChangesWatchState): ObservationWatchStatus {
 }
 
 function nativeFailure(message: string): MdbaseError {
-  return new MdbaseError({ code: "internal", recovery: "contact_support", message });
+  return new EditorGatewayError({ code: "internal", recovery: "contact_support", message });
 }
 
 function nativeProblem(error: unknown): ObservationProblem {
@@ -361,6 +449,6 @@ function nativeProblem(error: unknown): ObservationProblem {
 }
 
 function cancelled(): ObservationOutcome {
-  const error = new MdbaseError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
+  const error = new EditorGatewayError({ code: "cancelled", recovery: "none", message: t`This collection is no longer open in mdbase editor.` });
   return { ok: false, problem: { source: "native", code: "cancelled", message: error.message, error } };
 }

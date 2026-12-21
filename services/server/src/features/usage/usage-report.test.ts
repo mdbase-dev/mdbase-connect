@@ -273,6 +273,23 @@ describe("usage report", () => {
     expect(starts[2] - starts[1]).toBe(7 * 24 * 60 * 60 * 1_000);
   });
 
+  it("counts the last reported Desktop build per current pairing, including legacy computers", async () => {
+    const db = await database(), owner = await user(db, "fleet@example.com", 2);
+    const desktop = await nativeDevice(db, owner, "desktop");
+    await db.query("UPDATE connectors SET connector_version='0.2.12' WHERE id=$1", [desktop]);
+    const synthetic = await user(db, "fixture@example.com", 2);
+    await db.query("UPDATE users SET test_account=true WHERE id=$1", [synthetic]);
+    for (const [account, version, revoked] of [
+      [owner, "0.1.0-beta.126", null], [owner, "0.1.0-beta.126", null], [owner, "0.1.0-beta.126", new Date()],
+      [synthetic, "0.1.0-beta.126", null], [owner, null, null], [owner, "1.2.3-private-label", null]
+    ]) {
+      await db.query("INSERT INTO connectors(id,user_id,name,token_hash,connector_version,revoked_at) VALUES($1,$2,'Desk',$3,$4,$5)",
+        [randomUUID(), account, randomUUID(), version, revoked]);
+    }
+    const report = await runAuthAdminCommand(["usage", "report", "--days", "1"], { db, defaultRegistrationMode: "closed" }) as Record<string, unknown>;
+    expect(report.desktop_devices_by_version).toEqual({ "0.1.0-beta.126": 2, "0.2.12": 1, unknown: 2 });
+  });
+
   it("counts native collections, grants, devices and installations", async () => {
     const db = await database();
     const alice = await user(db, "alice@example.com", 2);
@@ -574,7 +591,8 @@ describe("usage retention", () => {
       access_tokens: 1,
       refresh_tokens: 1,
       authorization_requests: 1,
-      pairing_requests: 1
+      pairing_requests: 1,
+      egress_bytes: 0
     });
     expect(await pruneUsageHistory(db)).toEqual({
       protocol_usage_telemetry: 0,
@@ -582,7 +600,8 @@ describe("usage retention", () => {
       access_tokens: 0,
       refresh_tokens: 0,
       authorization_requests: 0,
-      pairing_requests: 0
+      pairing_requests: 0,
+      egress_bytes: 0
     });
     const remaining = await db.query<{ count: string | number }>(
       "SELECT count(*) AS count FROM authorization_requests WHERE grant_id = $1",

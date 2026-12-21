@@ -631,13 +631,16 @@ the ACL and the log disagree (`policy.md` §6). Payloads: `policy.md`. Key items
 
 A room checkpoint is an ordinary `entry` whose mutation carries `room`
 (`intent.md` §7): a body-edit update, planned and appended like any other. Nothing
-about it is special in the log. That is deliberate: ADR 0014's "materialize through
+about it is special in the log. That is deliberate: ADR 0015's "materialize through
 the ordinary write path", and PLAN's "room checkpoints are ordinary body intents".
 
-- Concurrent checkpoints of identical text merge to a no-op.
-- A checkpoint that races an ordinary body write merges by the spec 12A body rules.
-  A body conflict rejects the checkpoint, and the room re-bases on the confirmed body
-  and checkpoints again.
+- A checkpoint carries `if_revision`, so it is never merged. Of two concurrent
+  checkpoints the first valid one is appended. The other is rejected and, like
+  every rejected mutation, never enters the log.
+- A checkpoint that reaches the head after an ordinary write to the record is
+  rejected the same way. The room reads that write as a log entry and
+  checkpoints again. An ordinary body write that reaches the head after a
+  checkpoint merges by the spec 12A body rules as usual.
 
 Ephemeral room traffic never enters the log (`log-service-api.md` §8).
 
@@ -649,6 +652,7 @@ Ephemeral room traffic never enters the log (`log-service-api.md` §8).
 | Decompressed payload of one item | 16 MiB | replicas (decompression-bomb guard; V7) |
 | Batch per append | 64 items and 4 MiB | writer, log service |
 | Operations per mutation | 1,000 | submit (`too_large`), V7 |
+| Groups of resource writes per mutation (`intent.md` §3.6) | 8 | submit (`too_large`); not applied to verification (§5) |
 | One literal or delta text definition | 64 KiB encoded; larger texts go to blobs | writer (recommended), V7 at 1 MiB |
 | Record document or file | unbounded by the log; bounded by quota | blob store |
 | Path | 1,024 bytes UTF-8 | submit (`invalid_request`), V7 |

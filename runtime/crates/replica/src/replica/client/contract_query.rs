@@ -281,19 +281,9 @@ impl<S: Store> Replica<S> {
         } else {
             filter.as_ref()
         };
-        let env = residual_filter.map(|_| {
-            let now = self.now();
-            let tz = self.host.zones.default_zone();
-            mdbn_core::query::QueryEnv {
-                now_ms: now,
-                today: self
-                    .host
-                    .zones
-                    .local_date(now, &tz)
-                    .unwrap_or_else(|| super::super::utc_date(now)),
-                tz,
-            }
-        });
+        let env = residual_filter
+            .map(|_| self.query_env(session, self.now(), None, &catalog))
+            .transpose()?;
         let implementations: Vec<_> = catalog
             .implementations()
             .iter()

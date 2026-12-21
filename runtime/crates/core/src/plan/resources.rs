@@ -38,7 +38,8 @@ fn check_base(base: Option<Hash>, current: Option<&str>) -> Result<(), Rejection
 /// Both registries classify paths, including schemas retired by the final lock.
 pub(super) struct ResourceBatch {
     before: Arc<Catalog>,
-    after: Arc<Catalog>,
+    pub(super) after: Arc<Catalog>,
+    pub(super) last_write: usize,
 }
 
 impl ResourceBatch {
@@ -47,18 +48,28 @@ impl ResourceBatch {
     }
 }
 
-pub(super) fn stage_resource_batch(m: &Mutation, state: &dyn StateView) -> Option<ResourceBatch> {
-    if m.ops
-        .iter()
-        .filter(|op| matches!(op, Op::ResourcePut(_) | Op::ResourceDelete(_)))
-        .take(2)
-        .count()
-        < 2
-    {
-        return None;
+/// Maximum groups of resource writes per submitted mutation. A group needs at
+/// most one catalog; ordinary operations between groups observe the
+/// intermediate one. Verification and resurrection of previously accepted
+/// entries are not bounded by it.
+pub const MAX_RESOURCE_GROUPS: usize = 8;
+
+pub(super) fn stage_resource_batch(
+    m: &Mutation,
+    state: &dyn StateView,
+    stage: super::Stage,
+) -> Result<Option<ResourceBatch>, Rejection> {
+    let Some(last_write) = m.ops.iter().rposition(Op::is_resource_write) else {
+        return Ok(None);
+    };
+    if !m.ops[..last_write].iter().any(Op::is_resource_write) {
+        return Ok(None);
     }
+
     let mut staged = Overlay::new(state);
-    for op in &m.ops {
+    let mut groups = 0;
+    let mut in_group = false;
+    for (index, op) in m.ops.iter().enumerate() {
         match op {
             Op::ResourcePut(r) => staged.apply_effect(&Effect::PutResource {
                 path: r.path.clone(),
@@ -67,13 +78,30 @@ pub(super) fn stage_resource_batch(m: &Mutation, state: &dyn StateView) -> Optio
             Op::ResourceDelete(r) => staged.apply_effect(&Effect::RemoveResource {
                 path: r.path.clone(),
             }),
-            _ => continue,
+            Op::ConflictDismiss(_) => continue,
+            _ => {
+                in_group = false;
+                continue;
+            }
+        }
+        if !in_group {
+            groups += 1;
+            in_group = true;
+            if groups > MAX_RESOURCE_GROUPS && matches!(stage, super::Stage::Submit { .. }) {
+                return Err(Rejection::new(
+                    RejectCode::TooLarge,
+                    None,
+                    format!("at most {MAX_RESOURCE_GROUPS} resource write groups per mutation"),
+                )
+                .at_op(u32::try_from(index).unwrap_or(u32::MAX)));
+            }
         }
     }
-    Some(ResourceBatch {
+    Ok(Some(ResourceBatch {
+        last_write,
         before: state.catalog(),
         after: staged.catalog(),
-    })
+    }))
 }
 
 /// Whether the resource write left the catalog loadable, and the issues it
@@ -173,11 +201,14 @@ pub(super) fn resource_put(
     r: &ResourcePut,
     batch: Option<&ResourceBatch>,
 ) -> Result<(), Rejection> {
-    let catalog = ov.catalog();
-    if !batch.map_or_else(
-        || catalog.is_resource_path(&r.path),
-        |b| b.is_resource_path(&r.path),
-    ) {
+    let (is_resource, before_catalog) = match batch {
+        Some(b) => (b.is_resource_path(&r.path), None),
+        None => {
+            let catalog = ov.catalog();
+            (catalog.is_resource_path(&r.path), Some(catalog))
+        }
+    };
+    if !is_resource {
         return Err(invalid(
             "not_a_resource_path",
             format!("`{}` is not a resource path", r.path),
@@ -218,7 +249,9 @@ pub(super) fn resource_put(
             doc: r.doc.clone(),
         },
     );
-    if ctx.api() && batch.is_none() {
+    if let Some(catalog) = before_catalog
+        && ctx.api()
+    {
         resolve_catalog(ctx, ov, &r.path, Some(&catalog))?;
     }
     Ok(())
@@ -230,11 +263,14 @@ pub(super) fn resource_delete(
     r: &ResourceDelete,
     batch: Option<&ResourceBatch>,
 ) -> Result<(), Rejection> {
-    let catalog = ov.catalog();
-    if !batch.map_or_else(
-        || catalog.is_resource_path(&r.path),
-        |b| b.is_resource_path(&r.path),
-    ) {
+    let (is_resource, before_catalog) = match batch {
+        Some(b) => (b.is_resource_path(&r.path), None),
+        None => {
+            let catalog = ov.catalog();
+            (catalog.is_resource_path(&r.path), Some(catalog))
+        }
+    };
+    if !is_resource {
         return Err(invalid(
             "not_a_resource_path",
             format!("`{}` is not a resource path", r.path),
@@ -252,7 +288,9 @@ pub(super) fn resource_delete(
             path: r.path.clone(),
         },
     );
-    if ctx.api() && batch.is_none() {
+    if let Some(catalog) = before_catalog
+        && ctx.api()
+    {
         resolve_catalog(ctx, ov, &r.path, Some(&catalog))?;
     }
     Ok(())

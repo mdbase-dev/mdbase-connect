@@ -9,7 +9,7 @@ import type { Host } from "./host";
 import { appendPage, rowAfter, rowOf, sortedBy, type Changes, type Json, type RecordDocument, type Row, type Shown } from "./model";
 import { NewRecord } from "./NewRecord";
 import { RecordCard } from "./RecordCard";
-import { GroupsTable, RecordsTable } from "./RecordsTable";
+import { GroupsTable, RecordsTable, resultCount } from "./RecordsTable";
 
 /** What one screen of the view shows, and the call that produced it. */
 export interface Screen {
@@ -17,7 +17,7 @@ export interface Screen {
   readonly connectionId: string;
   readonly args: Json;
   readonly shown: Shown | { readonly kind: "loading"; readonly title: string } | { readonly kind: "new"; readonly type: string };
-  /** Whether a record starts unfolded: one the person opened, rather than one the model read. */
+  /** Whether the person unfolded these results or opened this record. */
   readonly open?: boolean | undefined;
   /** What the model's update changed in the record shown. */
   readonly changes?: Changes | undefined;
@@ -96,18 +96,25 @@ export function View({ host, first, display }: { readonly host: Host; readonly f
   }
 
   const shown = screen.shown;
+  const summary = !display.full && (shown.kind === "groups" || (shown.kind === "records" && shown.rows.length > 0))
+    ? resultCount(shown) : undefined;
+  const folded = summary !== undefined && !screen.open;
   return <div className={display.full ? "view is-full" : "view"}>
     <ViewHeader
       host={host}
       connectionId={screen.connectionId}
       recordPath={shown.kind === "record" ? shown.record.path : undefined}
       display={display}
+      summary={summary}
+      folded={folded}
+      onToggle={() => change(screen.id, (item) => ({ ...item, open: !item.open }))}
       onBack={stack.length > 1 ? back : undefined}
     />
     {shown.kind === "loading" && <OpeningScreen app={{ name: "mdbase" }} layout="panel" title={t`Opening ${shown.title}`} />}
     {shown.kind === "records" && <RecordsTable
       host={host}
       connectionId={screen.connectionId}
+      folded={folded}
       args={screen.args}
       shown={shown}
       onOpen={(row) => open(row.path, row.name)}
@@ -116,7 +123,7 @@ export function View({ host, first, display }: { readonly host: Host; readonly f
       onRow={(row) => setRow(screen.id, row)}
       onCreate={(type) => push({ connectionId: screen.connectionId, args: {}, shown: { kind: "new", type } })}
     />}
-    {shown.kind === "groups" && <GroupsTable shown={shown} />}
+    {shown.kind === "groups" && !folded && <GroupsTable shown={shown} />}
     {shown.kind === "record" && <RecordCard
       key={screen.id}
       host={host}
@@ -146,12 +153,15 @@ export function View({ host, first, display }: { readonly host: Host; readonly f
   </div>;
 }
 
-function ViewHeader({ host, connectionId, recordPath, display, onBack }: {
+function ViewHeader({ host, connectionId, recordPath, display, summary, folded, onToggle, onBack }: {
   readonly host: Host;
   readonly connectionId: string;
   /** The record shown, which the Editor opens to; otherwise it opens the collection. */
   readonly recordPath: string | undefined;
   readonly display: Display;
+  readonly summary: string | undefined;
+  readonly folded: boolean;
+  readonly onToggle: () => void;
   readonly onBack: (() => void) | undefined;
 }): JSX.Element {
   const activity = useMdbaseMarkActivity();
@@ -159,14 +169,19 @@ function ViewHeader({ host, connectionId, recordPath, display, onBack }: {
   const name = useCollection(host, connectionId)?.name;
   const collectionLink = useEditorLink(host, connectionId);
   const editor = collectionLink && recordPath ? editorRecordLink(collectionLink, recordPath) : collectionLink;
+  const brand = <span className="view-brand">
+    <MdbaseMark className="view-mark" motion={activity.busy ?? undefined} signal={activity.signal} progress={activity.progress} />
+    <span>{name || "mdbase"}</span>
+  </span>;
   return <header className="view-head">
     {onBack && <button type="button" className="mdbase-button is-tertiary view-back" onClick={onBack}>
       <span className="mdbase-button-label">{t({ message: "Back", context: "Returns from a record to the query results" })}</span>
     </button>}
-    <span className="view-brand">
-      <MdbaseMark className="view-mark" motion={activity.busy ?? undefined} signal={activity.signal} progress={activity.progress} />
-      <span>{name || "mdbase"}</span>
-    </span>
+    {summary ? <button type="button" className="view-disclosure" aria-expanded={!folded} onClick={onToggle}>
+      {brand}
+      <span className="view-muted">{summary}</span>
+      <span aria-hidden="true">{folded ? "▸" : "▾"}</span>
+    </button> : brand}
     <span className="view-head-actions">
       {editor && <button type="button" className="mdbase-button is-tertiary" onClick={() => host.openLink(editor)}>
         <span className="mdbase-button-label">{t({ message: "Open in Editor", context: "Opens the record or collection in the mdbase Editor" })}</span>

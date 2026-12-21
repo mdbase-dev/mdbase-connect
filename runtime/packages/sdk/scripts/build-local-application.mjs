@@ -44,7 +44,7 @@ export function buildLocalApplication({stackConfig, verifier, runtimeFile, outpu
     // source/package/dependency material; no stack config/env/key files are copied.
     fs.mkdirSync(path.dirname(output), {recursive: true, mode: 0o700});
     fs.mkdirSync(output, {mode: 0o700});
-    for (const name of ['src', 'vendor', 'scripts', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json'])
+    for (const name of ['src', 'scripts', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json'])
       fs.cpSync(path.join(sdkDirectory, name), path.join(output, name), {recursive: true});
     fs.symlinkSync(path.join(sdkDirectory, 'node_modules'), path.join(output, 'node_modules'), 'dir');
     const flagPath = path.join(output, 'src/local-build.ts');

@@ -56,10 +56,6 @@ export interface NewNoteForm {
   required: string[];
 }
 
-export function newNoteEditorKey(note: Pick<NewNote, "id">): string {
-  return `new-note-${note.id}`;
-}
-
 /**
  * Where a new note starts from the list being looked at: its folder, tag or
  * type, and the type that claims the folder or the tag when there is one.

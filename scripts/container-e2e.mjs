@@ -9,7 +9,7 @@ const environment = await startConnectTestEnvironment();
 try {
   phase("checking the packaged server and loopback boundary");
   const publishedPort = (
-    await environment.compose(["port", "connect", "8787"], { capture: true })
+    await environment.compose(["port", "relay-broker", "8787"], { capture: true })
   ).trim();
   assert.equal(
     publishedPort,

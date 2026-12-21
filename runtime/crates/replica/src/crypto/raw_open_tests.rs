@@ -213,3 +213,25 @@ fn admitted_open_peak_bounds_measured_existing_crypto_for_large_and_compressed_p
         assert!(opened.as_ref().unwrap().capacity() <= 2 * size);
     }
 }
+
+#[test]
+fn an_ephemeral_message_opens_only_stored_and_within_its_bound() {
+    let small = b"cursor at 12".to_vec();
+    assert_eq!(
+        open_ephemeral_bytes(&KEY, &fixture(&small, false, false), 16 * 1024).unwrap(),
+        small
+    );
+    // A highly compressible plaintext far over the bound, sealed in a few
+    // hundred bytes: refused before it is inflated.
+    let large = vec![0u8; 4 << 20];
+    let deflated = fixture(&large, true, false);
+    assert!(deflated.len() < 16 * 1024);
+    assert!(open_ephemeral_bytes(&KEY, &deflated, 16 * 1024).is_err());
+    // Compressed at all is refused, even within the bound.
+    let text = "the same line again\n".repeat(100).into_bytes();
+    let compressed = fixture(&text, true, false);
+    assert_eq!(open_item_bytes(&KEY, &compressed).unwrap(), text);
+    assert!(open_ephemeral_bytes(&KEY, &compressed, 16 * 1024).is_err());
+    // Stored, but over the bound.
+    assert!(open_ephemeral_bytes(&KEY, &fixture(&[7; 2048], false, false), 1024).is_err());
+}

@@ -87,3 +87,11 @@ test("configures an isolated embedded hosted provider", async () => {
   );
   assert.equal(environment.environment.MDBASE_CONNECT_HOSTED_COLLECTIONS, "1");
 });
+
+test("automatic ports are assigned only when Docker starts the disposable environment", async () => {
+  const environment = await createConnectEnvironment();
+  assert.equal(environment.connectPort, undefined);
+  assert.equal(environment.natsPort, undefined);
+  assert.equal(environment.serverUrl, undefined);
+  assert.equal(environment.environment.MDBASE_CONNECT_NATS_BIND_PORT, "0");
+});

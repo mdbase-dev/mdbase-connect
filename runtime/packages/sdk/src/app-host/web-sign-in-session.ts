@@ -107,7 +107,10 @@ export interface AppWebSignInSessionOptions<Connection> extends Omit<AppInstalla
 }
 /** How the last signOut ended. A diagnostic, never a blocking problem. */
 export interface AppWebSignOutResult {
-  /** `incomplete`: mdbase could not confirm revocation for every installation.
+  /** `revoked`: the server confirmed this sign-out. On a live connection,
+   * `ended: "revoked"` means the server stopped accepting that device's sign-in.
+   * `already_signed_out`: the server no longer accepts this installation's credential.
+   * `incomplete`: mdbase could not confirm revocation for every installation.
    * An installation may still have collection access. It can be removed under
    * Apps in the person's mdbase account. `not_paired`: there was no server session. */
   readonly server: "revoked" | "already_signed_out" | "not_paired" | "incomplete";
@@ -532,13 +535,15 @@ export class AppWebSignInSession<Connection> {
     }, true);
   }
   /** One read of the current file access request. Lost reads stay pending
-   * until the request expires; a busy session answers with the current view. */
+   * until the request expires. A skipped or failed read rejects so callers can
+   * distinguish it from a confirmed pending outcome. */
   pollFileAccess(requestId: string): Promise<AppWebSignInSnapshot> {
     const request = this.fileAccess;
-    if (!request || request.requestId !== requestId || this.pending || !this.flow || !this.installation) return Promise.resolve(this.getSnapshot());
+    if (!request || request.requestId !== requestId || !this.flow || !this.installation) return Promise.resolve(this.getSnapshot());
     return this.operation(async () => {
       let outcome: AppInstallationFileAccessOutcome = {state: "pending"};
-      try { outcome = await this.flow!.exchangeFileAccess(this.installation!, request); } catch { /* still pending until it expires */ }
+      try { outcome = await this.flow!.exchangeFileAccess(this.installation!, request); }
+      catch (error) { if (Date.now() < request.expiresAt) throw error; }
       this.check();
       if (this.fileAccess !== request || (outcome.state === "pending" && Date.now() < request.expiresAt)) return this.getSnapshot();
       this.fileAccess = null; this.closeApprovalWindow();
@@ -1273,7 +1278,7 @@ export class AppWebSignInSession<Connection> {
       try { view = flow?.view() ?? null; } catch { view = null; }
       try { connectorId = flow?.confirmedSelection().connectorId ?? null; } catch { connectorId = null; }
       try { webPush = flow?.hasWebPushChannel() === true; } catch { webPush = false; }
-      const collectionIds = [...new Set([...(view?.collectionIds ?? []), ...this.base.collections.map(c => c.collectionId)])];
+      const collectionIds = [...new Set([...(view?.collectionIds ?? []), ...(view?.nativeGrants ?? []).map(grant => grant.collection_id), ...this.base.collections.map(c => c.collectionId)])];
       this.closeApprovalWindow(); this.fileAccess = null; this.consentPending = false;
       try { await this.closeSlots(); } catch (error) { this.failSignOut(); throw error; }
       this.check();

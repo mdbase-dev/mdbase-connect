@@ -26,6 +26,8 @@ export interface MdbaseSnapshot extends MdbaseApplicationSnapshot {
  * snapshot settles it. Refusals and other failures still reject. */
 export interface MdbaseSetupResult {
   readonly outcome: "applied" | "changed" | "unknown";
+  /** Original setup mutation, when an uncertain apply has an assigned ID. */
+  readonly mutationId?: string;
   readonly snapshot: MdbaseSnapshot;
 }
 export interface Mdbase {

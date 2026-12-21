@@ -105,21 +105,58 @@ impl RequesterJournal {
         entropy: &mut dyn mdbn_replica::crypto::CsprngEntropy,
     ) -> Result<[u8; 32], JournalError> {
         use mdbn_replica::approval::NewDevice;
-        let requester = match self.load()? {
-            Some(state) => {
-                NewDevice::restore(collection, me, &state).map_err(|_| JournalError::Invalid)?
-            }
+        let (requester, created) = match self.load()? {
+            Some(state) => (
+                NewDevice::restore(collection, me, &state).map_err(|_| JournalError::Invalid)?,
+                false,
+            ),
             None => {
                 let requester = NewDevice::new(collection, me, entropy);
                 self.save(&requester.state())?;
-                requester
+                (requester, true)
             }
         };
         if requester.approver().is_some() {
             return Err(JournalError::Invalid);
         }
+        // An explicit join can recover an expired enrolment attempt without
+        // replacing its commitment. Opening a runtime never calls this path.
+        let now = crate::fsutil::now_ms() as u64;
+        if created || self.deadline()? <= now {
+            self.start_window(now)?;
+        }
         Ok(requester.commitment())
     }
+    // Keep scheduling metadata separate from the opaque replica state. Its key
+    // has the same account incarnation, collection and device binding. Older
+    // journals have no provable start time and require an explicit Ask again.
+    pub(crate) fn deadline(&self) -> Result<u64, JournalError> {
+        let value = self
+            .store
+            .get(&format!("{}:deadline", self.name))
+            .map_err(|_| JournalError::Unavailable)?;
+        match value {
+            None => Ok(0),
+            Some(bytes) => Ok(u64::from_be_bytes(
+                bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| JournalError::Invalid)?,
+            )),
+        }
+    }
+
+    pub(crate) fn start_window(&self, now: u64) -> Result<(), JournalError> {
+        let deadline = now.saturating_add(30 * 60_000);
+        self.store
+            .set(&format!("{}:deadline", self.name), &deadline.to_be_bytes())
+            .map_err(|_| JournalError::OutcomeUnknown)?;
+        if self.deadline()? != deadline {
+            return Err(JournalError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
     /// Persist the WHOLE secret controller state before returning any code/reveal.
     /// Successful readback is logical verification, not physical powercut evidence.
     /// On uncertainty emit nothing and dispose/reopen the owning controller.
@@ -265,6 +302,42 @@ mod tests {
         s.fail_after.store(true, Ordering::SeqCst);
         assert_eq!(join(&mut reopened), Ok(commit));
         assert!(journal(s, 8).load().unwrap().is_none());
+    }
+    #[test]
+    fn explicit_join_retry_reopens_an_expired_window_with_the_same_commitment() {
+        let store = Arc::new(FakeKeychain::default());
+        let mut first = journal(store.clone(), 7);
+        let commitment = join(&mut first).unwrap();
+        let saved = first.load().unwrap().unwrap();
+        // The first attempt persisted state before enrolment failed.
+        first.start_window(0).unwrap();
+        let mut retried = journal(store, 7);
+        let now = crate::fsutil::now_ms() as u64;
+        assert_eq!(join(&mut retried), Ok(commitment));
+        assert!(retried.deadline().unwrap() > now);
+        assert_eq!(retried.load().unwrap().unwrap(), saved);
+    }
+
+    #[test]
+    fn reopening_the_journal_preserves_the_window() {
+        let store = Arc::new(FakeKeychain::default());
+        let mut j = journal(store.clone(), 7);
+        assert_eq!(j.deadline(), Ok(0));
+        let commitment = join(&mut j).unwrap();
+        j.start_window(100).unwrap();
+        for _ in 0..3 {
+            let mut reopened = journal(store.clone(), 7);
+            let state = reopened.load().unwrap().unwrap();
+            let requester = mdbn_replica::approval::NewDevice::restore(
+                mdbn_wire::common::B16([1; 16]),
+                keys(),
+                &state,
+            )
+            .unwrap();
+            assert_eq!(requester.commitment(), commitment);
+            assert_eq!(reopened.deadline(), Ok(1_800_100));
+        }
+        assert_eq!(journal(store, 8).deadline(), Ok(0));
     }
     #[test]
     fn join_never_replaces_corrupt_or_uncertain_state() {

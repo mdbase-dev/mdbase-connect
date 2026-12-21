@@ -1,5 +1,7 @@
 # SDK outcomes and recovery
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [write outcomes and recovery](sdk-writes.md).
+
 `@mdbase-dev/connect` returns expected failures as typed data. Network outages,
 authorization changes, invalid collection setup, incompatible versions, user
 cancellation, validation failures, and uncertain writes do not need exception

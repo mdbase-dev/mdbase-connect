@@ -8,6 +8,10 @@ msgstr ""
 "Language: zh\n"
 
 #: view/RecordsTable.tsx
+msgid "{count, plural, one {# group} other {# groups}}"
+msgstr "{count, plural, other {# 个分组}}"
+
+#: view/RecordsTable.tsx
 msgid "{count, plural, one {# record} other {# records}}"
 msgstr "{count, plural, other {# 条记录}}"
 

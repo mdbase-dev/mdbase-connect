@@ -39,13 +39,13 @@ after(async () => {
 // presentation (wording, grouping) is covered by test/daemon-view.test.mjs.
 const unavailableUpdate = { phase: "unavailable", current_version: "test", channel: "beta", message: "Development build", can_check: false, can_install: false };
 
-async function desktop({ signedIn = true, collections = [], access = [], devices = [], activity = [], apps = [], updateStatus = unavailableUpdate, delayDevices = false, viewport = { width: 1060, height: 720 }, colorScheme, mockClock = true, url = origin } = {}) {
+async function desktop({ legacy = false, signedIn = true, collections = [], access = [], devices = [], activity = [], apps = [], updateStatus = unavailableUpdate, delayDevices = false, viewport = { width: 1060, height: 720 }, colorScheme, mockClock = true, url = origin } = {}) {
   const page = await browser.newPage({ viewport, colorScheme, reducedMotion: colorScheme ? "reduce" : undefined });
   await page.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   if (mockClock) await page.clock.install();
-  await page.addInitScript(({ signedIn, collections, access, devices, activity, apps, updateStatus, delayDevices }) => {
+  await page.addInitScript(({ legacy, signedIn, collections, access, devices, activity, apps, updateStatus, delayDevices }) => {
     const calls = [];
     const record = (name) => async (...args) => { calls.push([name, ...args]); return null; };
     const fixture = {
@@ -81,6 +81,9 @@ async function desktop({ signedIn = true, collections = [], access = [], devices
       openAccount: record("openAccount"),
       getSettings: async () => ({ require_grant_approval: fixture.requireApproval }),
       getLaunchAtLogin: async () => ({ enabled: false, available: false }),
+      legacyFolders: async () => !legacy ? { phase: "none" } : !fixture.account.configured ? { phase: "sign_in" } :
+        fixture.enrolled ? { phase: "folders", epoch: 3, folders: [{ id: "old", path: "/local/Previous notes" }] } : { phase: "waiting" },
+      reconnectFolder: record("reconnectFolder"),
       addCollection: record("addCollection"),
       openCollectionFolder: record("openCollectionFolder"),
       setCollectionEnabled: record("setCollectionEnabled"),
@@ -147,6 +150,7 @@ async function desktop({ signedIn = true, collections = [], access = [], devices
         return structuredClone(fixture.devices ?? []);
       },
       approveDevice: async (...args) => { calls.push(["approveDevice", ...args]); fixture.devices = []; return {}; },
+      askAgain: record("askAgain"),
       rejectDevice: record("rejectDevice"),
       signIn: async () => {
         calls.push(["signIn"]);
@@ -160,12 +164,39 @@ async function desktop({ signedIn = true, collections = [], access = [], devices
     for (const [name, method] of Object.entries(window.mdbaseConnect)) {
       window.mdbaseConnect[name] = (...args) => { fixture.counts[name] = (fixture.counts[name] ?? 0) + 1; return method(...args); };
     }
-  }, { signedIn, collections, access, devices, activity, apps, updateStatus, delayDevices });
+  }, { legacy, signedIn, collections, access, devices, activity, apps, updateStatus, delayDevices });
   await page.goto(url);
   await page.getByText(signedIn ? "Connected securely" : "Not signed in", { exact: true }).first().waitFor().catch(error => { throw new Error(`${error.message}\nRenderer errors: ${errors.join("; ")}`); });
   const calls = (name) => page.evaluate((name) => window.fixture.calls.filter((call) => call[0] === name).map((call) => call.slice(1)), name);
   return { page, errors, calls };
 }
+
+test("a beta upgrade explains sign-in once and offers local recovery only after enrollment", async () => {
+  const { page, errors, calls } = await desktop({ signedIn: false, legacy: true });
+  try {
+    const explanation = page.getByText("This computer used an older version of Connect.", { exact: false });
+    await explanation.waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: "Sign in with your browser" }).waitFor();
+    assert.equal(await explanation.count(), 0);
+    await page.getByRole("button", { name: "Sign in with your browser" }).click();
+    await page.evaluate(() => { window.fixture.account = { configured: true, serverUrl: "https://connect.example.test", online: true }; });
+    await page.clock.runFor(5000);
+    const folder = page.getByText("/local/Previous notes", { exact: true });
+    assert.equal(await folder.count(), 0);
+    await page.evaluate(() => { window.fixture.setVisibility("hidden"); window.fixture.enrolled = true; });
+    const reads = await page.evaluate(() => window.fixture.counts.legacyFolders);
+    await page.clock.runFor(10000);
+    assert.equal(await page.evaluate(() => window.fixture.counts.legacyFolders), reads);
+    await page.evaluate(() => window.fixture.setVisibility("visible"));
+    await folder.waitFor();
+    await page.getByText("After reconnecting your folders,", { exact: false }).waitFor();
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await folder.waitFor({ state: "hidden" });
+    assert.deepEqual(await calls("reconnectFolder"), []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 
 test("renderer loads real locale chunks and restores the preload language preference", async () => {
   const { page, errors, calls } = await desktop();
@@ -1339,6 +1370,46 @@ test("Allow waits for a revealed code while Deny remains available", async () =>
     await page.clock.runFor(5_000);
     await prompt.getByText("123 456", { exact: true }).waitFor();
     assert.equal(await prompt.getByRole("button", { name: "Allow", exact: true }).isDisabled(), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a timed-out computer asks again only on keyboard activation", async () => {
+  const { page, calls, errors } = await desktop({
+    collections: [collection({ id: "c-private", mode: "synced_e2e", state: "opening", sync: { last_error: "waiting_for_key" }, approval_loading: true })]
+  });
+  try {
+    await nav(page, "Collections").click();
+    const card = page.locator(".collection-card");
+    const ask = card.getByRole("button", { name: "Ask again", exact: true });
+    await card.getByRole("status").getByText("Checking approval status…").waitFor();
+    assert.equal(await ask.count(), 0);
+    await page.evaluate(() => {
+      const collection = window.fixture.collections[0];
+      collection.approval_loading = false;
+      collection.approval_paused = true;
+    });
+    await page.clock.runFor(5_000);
+    await ask.waitFor({ timeout: 3000 });
+    assert.match(await card.getByRole("status").innerText(), /30 minutes/);
+    await page.clock.runFor(30_000);
+    assert.deepEqual(await calls("askAgain"), []);
+    await ask.focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await calls("askAgain"), [["c-private"]]);
+    await page.evaluate(() => { window.fixture.collections[0].approval_paused = false; });
+    await page.clock.runFor(5_000);
+    await card.getByText("Preparing comparison code…").waitFor();
+    assert.equal(await ask.count(), 0);
+    await page.evaluate(() => {
+      window.fixture.collections[0].notices = [{
+        code: "approval_request_missing", message: "This computer no longer has the saved approval request."
+      }];
+    });
+    await page.clock.runFor(5_000);
+    await card.getByText("This computer no longer has the saved approval request.", { exact: true }).waitFor();
+    assert.equal(await ask.count(), 0);
+    assert.equal(await card.getByText("Preparing comparison code…").count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

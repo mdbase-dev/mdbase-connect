@@ -211,6 +211,101 @@ impl Cloud {
         json_response(r).await?;
         Ok(())
     }
+
+    /// Report this device's `grant_approval` of an app grant on a Private
+    /// collection (`POST /v1/next/grants/:id/approval`, `policy.md` §5.1). The
+    /// approval item is sealed, so this is how the control plane's timers and
+    /// notifications learn what was approved. It verifies the signature and that
+    /// this device's `grant_approval` is at `approval.seq`.
+    pub async fn report_grant_approval(
+        &self,
+        approval: &GrantApprovalReport,
+        identity: &DeviceIdentity,
+        current: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), CloudError> {
+        let client_fp = mdbn_wire::hash::h("mdbase/v1/client-fp", &approval.client_pk).0;
+        let sig = identity.sign_digest(&approval.digest(&client_fp));
+        self.post_current(
+            &format!(
+                "/v1/next/grants/{}/approval",
+                secrets::uuid_string(&approval.grant)
+            ),
+            &json!({
+                "device_id": secrets::uuid_string(&identity.device_id),
+                "seq": approval.seq,
+                "capabilities": approval.capabilities,
+                "client_fp": secrets::hex(&client_fp),
+                "sig": secrets::hex(&sig),
+            }),
+            current,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// This device's approval of an app grant on a Private collection, as the
+/// control plane records it ([`Cloud::report_grant_approval`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantApprovalReport {
+    /// Collection ID.
+    pub collection: [u8; 16],
+    /// Log grant ID.
+    pub grant: [u8; 16],
+    /// Log position of the `grant_approval` item.
+    pub seq: u64,
+    /// Approved capability groups, sorted and without duplicates.
+    pub capabilities: Vec<String>,
+    /// The app's client key from the grant op.
+    pub client_pk: [u8; 32],
+}
+
+impl GrantApprovalReport {
+    /// The report for `device`'s approval of an active grant, or `None` when the
+    /// replica holds no approval yet or another device signed it.
+    pub fn approved_by_device(
+        collection: &str,
+        grant: &str,
+        state: &mdbn_replica::api::GrantApprovalState,
+        device: &[u8; 16],
+    ) -> Option<Self> {
+        if !state.active || state.approved_by?.0 != *device {
+            return None;
+        }
+        let mut capabilities = state.approved_capabilities.clone()?;
+        capabilities.sort();
+        capabilities.dedup();
+        Some(Self {
+            collection: crate::attest::uuid_bytes(collection)?,
+            grant: crate::attest::uuid_bytes(grant)?,
+            seq: state.approved_seq?,
+            capabilities,
+            client_pk: state.client_pk,
+        })
+    }
+
+    /// `H("mdbase/v1/grant-approval-report", collection ‖ grant ‖ u64be(seq) ‖
+    /// cbor(capabilities) ‖ client_fp)`: what the device signs.
+    fn digest(&self, client_fp: &[u8; 32]) -> [u8; 32] {
+        let capabilities = mdbn_wire::cbor::encode(&mdbn_wire::cbor::Cbor::Array(
+            self.capabilities
+                .iter()
+                .cloned()
+                .map(mdbn_wire::cbor::Cbor::Text)
+                .collect(),
+        ))
+        .expect("a list of capability names encodes");
+        secrets::domain_hash(
+            "mdbase/v1/grant-approval-report",
+            &[
+                &self.collection,
+                &self.grant,
+                &self.seq.to_be_bytes(),
+                &capabilities,
+                client_fp,
+            ],
+        )
+    }
 }
 
 /// An app approved somewhere in the account, as `account.applications` reports it.
@@ -345,6 +440,148 @@ mod tests {
             "{request}"
         );
         assert!(request.contains(r#"{"name":" Studio iMac "}"#), "{request}");
+    }
+
+    // The control plane verifies the same bytes (services/server/src/features/next/grant-approval.test.ts).
+    #[test]
+    fn grant_approval_report_digest_matches_the_control_plane() {
+        let client_pk = [7u8; 32];
+        let client_fp = mdbn_wire::hash::h("mdbase/v1/client-fp", &client_pk).0;
+        assert_eq!(
+            secrets::hex(&client_fp),
+            "0a48806846ec711727eb0ee656c07a6b917c911a5ac76032a8f83810f8fba18b"
+        );
+        let report = GrantApprovalReport {
+            collection: crate::attest::uuid_bytes("11111111-2222-4333-8444-555555555555").unwrap(),
+            grant: crate::attest::uuid_bytes("66666666-7777-4888-9999-aaaaaaaaaaaa").unwrap(),
+            seq: 42,
+            capabilities: vec!["background.schedule".into(), "collection.read".into()],
+            client_pk,
+        };
+        assert_eq!(
+            secrets::hex(&report.digest(&client_fp)),
+            "397427dc9bb136a1e3f900c9965496c5a9ed9cdb3547a68e595e85670651d2b0"
+        );
+    }
+
+    fn approval_state(by: [u8; 16]) -> mdbn_replica::api::GrantApprovalState {
+        mdbn_replica::api::GrantApprovalState {
+            active: true,
+            app_id: "app".into(),
+            capabilities: vec!["collection.read".into(), "background.schedule".into()],
+            client_pk: [7; 32],
+            folder_scoped: false,
+            approved_capabilities: Some(vec![
+                "collection.read".into(),
+                "background.schedule".into(),
+                "collection.read".into(),
+            ]),
+            approved_folders: None,
+            approved_seq: Some(42),
+            approved_by: Some(B16(by)),
+            queued: false,
+            failure: None,
+        }
+    }
+
+    const COLLECTION: &str = "11111111-2222-4333-8444-555555555555";
+    const GRANT: &str = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+
+    #[test]
+    fn only_this_devices_applied_approval_of_an_active_grant_is_reported() {
+        let here = [1; 16];
+        let report = GrantApprovalReport::approved_by_device(
+            COLLECTION,
+            GRANT,
+            &approval_state(here),
+            &here,
+        )
+        .unwrap();
+        assert_eq!(report.seq, 42);
+        assert_eq!(
+            report.capabilities,
+            ["background.schedule", "collection.read"]
+        );
+        assert_eq!(report.client_pk, [7; 32]);
+        let other = approval_state([2; 16]);
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &other, &here).is_none());
+        let mut pending = approval_state(here);
+        pending.approved_capabilities = None;
+        pending.approved_seq = None;
+        pending.approved_by = None;
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &pending, &here).is_none());
+        let mut revoked = approval_state(here);
+        revoked.active = false;
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &revoked, &here).is_none());
+    }
+
+    #[tokio::test]
+    async fn grant_approval_report_posts_the_signed_approval() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mock = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            while !String::from_utf8_lossy(&request).ends_with('}') {
+                let n = socket.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let body = r#"{"grant_id":"g","approved_seq":42,"capabilities":[]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).to_string()
+        });
+        let cloud = Cloud {
+            http: reqwest::Client::new(),
+            server: format!("http://{address}"),
+            clock_skew: std::sync::atomic::AtomicBool::new(false),
+            token: Zeroizing::new("synthetic-token".into()),
+        };
+        let identity = DeviceIdentity::generate().unwrap();
+        let report = GrantApprovalReport::approved_by_device(
+            COLLECTION,
+            GRANT,
+            &approval_state(identity.device_id),
+            &identity.device_id,
+        )
+        .unwrap();
+        cloud
+            .report_grant_approval(&report, &identity, &|| Ok(()))
+            .await
+            .unwrap();
+        let request = mock.await.unwrap();
+        assert!(
+            request.starts_with(&format!("POST /v1/next/grants/{GRANT}/approval ")),
+            "{request}"
+        );
+        assert!(request.contains("authorization: Bearer synthetic-token"), "{request}");
+        let body: Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["device_id"], secrets::uuid_string(&identity.device_id));
+        assert_eq!(body["seq"], 42);
+        assert_eq!(body["capabilities"], json!(["background.schedule", "collection.read"]));
+        let client_fp = mdbn_wire::hash::h("mdbase/v1/client-fp", &[7; 32]).0;
+        assert_eq!(body["client_fp"], secrets::hex(&client_fp));
+        let sig: [u8; 64] = secrets::hex_decode(body["sig"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sign_pk: [u8; 32] = secrets::hex_decode(&identity.public().sign_pk)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        use ed25519_dalek::Verifier;
+        ed25519_dalek::VerifyingKey::from_bytes(&sign_pk)
+            .unwrap()
+            .verify(
+                &report.digest(&client_fp),
+                &ed25519_dalek::Signature::from_bytes(&sig),
+            )
+            .unwrap();
     }
 
     #[test]

@@ -38,10 +38,10 @@ hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "x2
 rand_chacha = { version = "=0.9.0", default-features = false }
 
 [features]
-# Test-only helpers for other crates' tests and the simulator: deterministic test
-# entropy (`crypto::TestEntropy`) and `seal::PlainSealer` (no cryptography). Never
-# enabled by a shipped binary.
-testing = []
+# Simulator fixtures and observation hooks. Does not enable experimental recovery.
+test-fixtures = []
+# Full test configuration, including the in-memory snapshot install and rollback.
+testing = ["test-fixtures"]
 
 [lints]
 workspace = true

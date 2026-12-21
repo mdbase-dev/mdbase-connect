@@ -63,7 +63,7 @@ pub mod replica;
 pub mod seal;
 pub mod store;
 pub mod store_query;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod testkit;
 
 #[cfg(test)]
@@ -74,16 +74,20 @@ pub use log::{LogClient, LogPort};
 pub use mdbn_core::host::{Clock, Entropy};
 pub use plan::{CorePlanner, Planner};
 pub use replica::FileReplacement;
-pub use replica::adopt::{AdoptRecords, AdoptSource, AdoptStatus};
+pub use replica::adopt::{
+    ADOPTION_BUCKET_LIMIT, ADOPTION_REF_LIMIT, AdoptRecords, AdoptSource, AdoptStatus,
+};
 pub use replica::base::{BaseError, Gen0Base, build_base, check_base};
 pub use replica::{
     AttachmentFetchStatus, AttachmentSource, AttachmentUploadCheckpoint, AttachmentUploadParams,
     AttachmentUploadStatus, DeviceSecrets, Fence, Host, HostedAck, HostedAdmission,
     HostedAdmissionDenial, HostedAttachmentTransferParams, HostedAttachmentTransferProgress,
     HostedBootstrapAdmission, HostedCache, HostedKeyOperationDenial, HostedProfile, KeyWaitReason,
-    MAX_REQUEST_NODES, QueryExecutionProfile, QuerySourceLimits, Replica, ReplicaConfig,
-    SnapshotBlocked, SubmitTicket, TimeZones, UtcOnly, VerifiedHostedAdmission,
-    VerifiedHostedBootstrap, VerifiedHostedKeyRecipient, snapshot_refs_fit,
+    MAX_REQUEST_NODES, QueryExecutionProfile, QuerySourceLimits, RESOURCE_INGEST_BYTES_LIMIT,
+    RESOURCE_INGEST_DEFERRED, RESOURCE_INGEST_DOCUMENT_LIMIT, RESOURCE_INGEST_INVENTORY_LIMIT,
+    RESOURCE_INGEST_OPS_LIMIT, Replica, ReplicaConfig, SnapshotBlocked, SubmitTicket, TimeZones,
+    UtcOnly, VerifiedHostedAdmission, VerifiedHostedBootstrap, VerifiedHostedKeyRecipient,
+    snapshot_refs_fit,
 };
 pub use seal::{Sealer, SealerIdentity};
 pub use store::{KeyringPersistence, Store, StoreError, Tx};

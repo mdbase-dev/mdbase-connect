@@ -177,6 +177,8 @@ pub(super) async fn put_collection_config(
         include: None,
         wait: Some(WaitFor::Confirmed),
         validation: None,
+        source: None,
+        room: None,
     };
     let result = host_call(rt, "submit", submit.to_cbor()).await?;
     let receipts: Vec<Receipt> = Wire::from_cbor(&result)

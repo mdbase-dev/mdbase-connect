@@ -1,11 +1,21 @@
-import { devices, expect, test } from "@playwright/test";
+import { navigateToEditor, seedLocalCollection } from "./local-collection";
+import { devices, expect, test, type Page } from "@playwright/test";
 
-test("profiles production first paint, note switching and Types", { tag: "@performance" }, async ({ browser, baseURL }, testInfo) => {
-  const samples = [];
-  for (const surface of ["notes", "types"]) {
-    for (let run = 0; run < 5; run += 1) {
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
-      const page = await context.newPage();
+const paintProfile = test.extend<{ populatedPage: Page }>({
+  populatedPage: [async ({ browser }, use) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+    try {
+      await seedLocalCollection(context, 300);
+      await use(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  }, { timeout: 60_000 }]
+});
+
+for (const surface of ["notes", "types"]) {
+  for (let run = 0; run < 5; run += 1) {
+    paintProfile(`profiles production first paint on ${surface}, sample ${run + 1}`, { tag: "@performance" }, async ({ populatedPage: page }, testInfo) => {
       await page.addInitScript(() => {
         const marks: Record<string, number> = {};
         const longTasks: number[] = [];
@@ -18,7 +28,7 @@ test("profiles production first paint, note switching and Types", { tag: "@perfo
         observer.observe(document, { childList: true, subtree: true });
         Object.assign(window, { editorProfile: { marks, longTasks } });
       });
-      await page.goto(`${baseURL}?demo=300&surface=${surface}`);
+      await navigateToEditor(page, 300, `?surface=${surface}`);
       if (surface === "notes") await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toBeVisible();
       else await expect(page.getByRole("textbox", { name: "title field name" })).toBeVisible();
       const switches = [];
@@ -49,27 +59,25 @@ test("profiles production first paint, note switching and Types", { tag: "@perfo
       // first paint. The workspace shell can commit together with its first rows, so it need only not trail them.
       expect(timing.marks.shell).toBeLessThanOrEqual(timing.marks.list);
       expect(timing.paints.find(({ name }) => name === "first-contentful-paint")?.ms).toBeLessThan(timing.marks.list);
-      samples.push({ surface, run, ...timing, switches });
-      await context.close();
-    }
+      const sample = { surface, run, ...timing, switches };
+      await testInfo.attach("production-profile", { body: JSON.stringify(sample, null, 2), contentType: "application/json" });
+      console.log("EDITOR_PRODUCTION_PROFILE", JSON.stringify(sample));
+    });
   }
-  await testInfo.attach("production-profile", { body: JSON.stringify(samples, null, 2), contentType: "application/json" });
-  console.log("EDITOR_PRODUCTION_PROFILE", JSON.stringify(samples));
-});
+}
 
 // Time to first keystroke: from navigation to the frame that paints the first
 // character typed into an existing note. Cold is a first visit (empty cache);
 // warm revisits in the same browser profile, with the HTTP cache and the
 // offline shell in place. The phone profile throttles the CPU four times.
-test("profiles time to first keystroke on an existing note", { tag: "@performance" }, async ({ browser, baseURL }, testInfo) => {
-  // Twenty visits, half at a throttled CPU, each first visit waiting for the offline shell.
-  test.setTimeout(300_000);
-  const profiles = [
-    { name: "desktop", context: { viewport: { width: 1440, height: 900 } }, cpu: 1 },
-    { name: "phone", context: { ...devices["Pixel 7"] }, cpu: 4 }
-  ];
-  const samples = [];
-  for (const profile of profiles) {
+for (const profile of [
+  { name: "desktop", context: { viewport: { width: 1440, height: 900 } }, cpu: 1 },
+  { name: "phone", context: { ...devices["Pixel 7"] }, cpu: 4 }
+]) {
+  test(`profiles time to first keystroke on an existing note on ${profile.name}`, { tag: "@performance" }, async ({ browser }, testInfo) => {
+    // Each profile makes five cold/warm visit pairs and waits for the offline shell.
+    test.setTimeout(300_000);
+    const samples = [];
     for (let run = 0; run < 5; run += 1) {
       const context = await browser.newContext(profile.context);
       const page = await context.newPage();
@@ -88,7 +96,7 @@ test("profiles time to first keystroke on an existing note", { tag: "@performanc
         Object.assign(window, { firstKeystroke: marks });
       });
       for (const start of ["cold", "warm"]) {
-        await page.goto(`${baseURL}?demo=300`);
+        await navigateToEditor(page, 300);
         const body = page.getByRole("textbox", { name: "Note body", exact: true });
         await page.waitForFunction(() => (window as unknown as { firstKeystroke: Record<string, number> }).firstKeystroke.editable, undefined, { polling: "raf" });
         // A phone opens the note without the keyboard; the writer taps the text first.
@@ -107,12 +115,12 @@ test("profiles time to first keystroke on an existing note", { tag: "@performanc
       }
       await context.close();
     }
-  }
-  const median = (values: number[]) => values.sort((left, right) => left - right)[Math.floor(values.length / 2)];
-  const summary = profiles.flatMap(({ name }) => ["cold", "warm"].map((start) => {
-    const matching = samples.filter((sample) => sample.profile === name && sample.start === start);
-    return { profile: name, start, editableMs: median(matching.map((sample) => sample.editableMs)), firstKeystrokeMs: median(matching.map((sample) => sample.firstKeystrokeMs)) };
-  }));
-  await testInfo.attach("first-keystroke", { body: JSON.stringify({ summary, samples }, null, 2), contentType: "application/json" });
-  console.log("EDITOR_FIRST_KEYSTROKE", JSON.stringify(summary));
-});
+    const median = (values: number[]) => values.sort((left, right) => left - right)[Math.floor(values.length / 2)];
+    const summary = ["cold", "warm"].map((start) => {
+      const matching = samples.filter((sample) => sample.start === start);
+      return { profile: profile.name, start, editableMs: median(matching.map((sample) => sample.editableMs)), firstKeystrokeMs: median(matching.map((sample) => sample.firstKeystrokeMs)) };
+    });
+    await testInfo.attach("first-keystroke", { body: JSON.stringify({ summary, samples }, null, 2), contentType: "application/json" });
+    console.log("EDITOR_FIRST_KEYSTROKE", JSON.stringify(summary));
+  });
+}

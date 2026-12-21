@@ -50,6 +50,14 @@ describe("note search", () => {
     expect(searchNotes(index, "interfaces")[0].path).toBe("Reading/Interfaces.md");
   });
 
+  it("ranks scattered letters by their gaps and requires a new position for each repeat", () => {
+    const entries = buildNoteSearchIndex(["b-a---a.md", "b-a.md", "b-a-a.md", "b-😀-a.md"]
+      .map(path => summary(path, {}, [], "")));
+    expect(searchNotes(entries, "baa").map(note => note.path)).toEqual(["b-a-a.md", "b-a---a.md"]);
+    expect(searchNotes(entries, "b😀a").map(note => note.path)).toEqual(["b-😀-a.md"]);
+    expect(searchNotes(entries, '"baa"')).toEqual([]);
+  });
+
   it("searches tags, types, frontmatter, and body content", () => {
     expect(searchNotes(index, "roadmap")[0].path).toBe("Projects/Release planning.md");
     expect(searchNotes(index, "quiet").map((note) => note.path)).toContain("Journal/Friday.md");
@@ -267,23 +275,28 @@ describe("note search", () => {
     };
     // The page's own body for B is not consulted: the collection's answer decides.
     expect(searchNoteResults(listed, "Launch", Infinity, undefined, bodies).map((result) => result.note.path)).toEqual(["A.md", "C.md"]);
-    expect(asked).toContain("launch");
+    expect(asked).toEqual(["launch"]);
     // Every body term must match; a short word is not a body term and must match elsewhere.
     expect(searchNoteResults(listed, "launch passing", Infinity, undefined, bodies).map((result) => result.note.path)).toEqual(["C.md"]);
     expect(searchNoteResults(listed, "launch on", Infinity, undefined, bodies)).toEqual([]);
     // An unanswered term matches nothing yet.
     expect(searchNoteResults(listed, "pending", Infinity, undefined, bodies)).toEqual([]);
     // The excerpt comes from text read for it; without text the excerpt is empty.
+    asked.length = 0;
     const [a, c] = searchNoteResults(listed, "launch", Infinity, undefined, bodies);
+    answers.delete("launch");
     expect(a.context).toMatchObject({ kind: "body", text: "" });
     expect(c.context.kind).toBe("body");
     expect(c.context.text).toContain("launch");
     expect(c.context.ranges.length).toBeGreaterThan(0);
+    expect(asked).toEqual(["launch"]);
+    expect(searchNoteResults(listed, "launch", Infinity, undefined, bodies)).toEqual([]);
     texts.set("C.md", "New launch excerpt.");
     expect(c.context.text).toBe("New launch excerpt.");
     texts.delete("C.md");
     expect(c.context.text).toBe("");
     // A short word matched elsewhere does not rule out the excerpt of the words asked.
+    answers.set("launch", new Set(["C.md"]));
     const [mixed] = searchNoteResults(listed, "launch C", Infinity, undefined, bodies);
     expect(mixed.note.path).toBe("C.md");
     expect(mixed.context.kind).toBe("body");
@@ -345,7 +358,7 @@ describe("note search", () => {
     expect(paths("#roadmap")).toEqual(["Other.md"]);
     // An unanswered tag matches nothing yet.
     expect(paths("#pending")).toEqual([]);
-    expect(new Set(asked)).toEqual(new Set(["inlinemarker", "roadmap", "pending"]));
+    expect(asked).toEqual(["inlinemarker", "inlinemarker", "roadmap", "pending"]);
   });
 });
 

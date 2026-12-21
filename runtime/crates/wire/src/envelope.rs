@@ -143,7 +143,10 @@ impl Item {
             ],
             Chunk | BlobPart => [Absent, Required, Absent, Absent, Absent, Absent, Absent],
             RefIndex => [Absent, Absent, Absent, Absent, Absent, Absent, Absent],
-            Ephemeral => [Absent, Required, Required, Absent, Absent, Required, Absent],
+            // Room messages are signed and presence messages are not (§9).
+            Ephemeral => [
+                Absent, Required, Required, Absent, Absent, Required, Optional,
+            ],
         };
         let present = [
             (self.seq.is_some(), self.prev.is_some()),

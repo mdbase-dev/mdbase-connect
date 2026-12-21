@@ -1,3 +1,4 @@
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {ApplicationWorkerHost} from "../src/application/worker-host.js";
 import * as WorkerSession from "../src/application/worker-session.js";
@@ -404,6 +405,36 @@ describe("shared first-party web sign-in", () => {
     expect(f.session.snapshot()).toMatchObject({status: "signed_out", signIn: {state: "pending"}, signOutResult: null});
     await f.session.authorize(); expect(f.flow.start).toHaveBeenCalledOnce(); expect(f.navigatePortal).toHaveBeenCalledOnce();
     expect(f.session.snapshot().status).toBe("authorizing"); await f.session.close();
+  });
+  it("signs out of the collections opened with a grant too", async () => {
+    const f = fixture("paired", "never"), granted = "88888888-8888-4888-8888-888888888888"; await f.session.start();
+    const view = f.flow.view;
+    f.flow.view = () => ({...view(), nativeGrants: [{collection_id: granted} as NonNullable<AppInstallationSignInView["nativeGrants"]>[number]]});
+    const erase = vi.spyOn(erasure, "eraseAppInstallationData").mockResolvedValueOnce({ledger: true, complete: true});
+    await f.session.signOut();
+    expect(erase.mock.calls[0]![0].collectionIds).toEqual([collectionId, granted]);
+    await f.session.close();
+  });
+  it("erases the installation ledger when the server cannot confirm sign-out", async () => {
+    const db = new IDBFactory();
+    vi.stubGlobal("indexedDB", db);
+    const f = fixture("paired", "never");
+    const name = `mdbase.app.installation.v1.${encodeURIComponent(release.cpOrigin)}.independent-app`;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const open = db.open(name);
+        open.onsuccess = () => { open.result.close(); resolve(); };
+        open.onerror = () => reject(open.error);
+      });
+      expect(await db.databases()).toContainEqual({name, version: 1});
+      await f.session.start();
+      f.flow.signOutInstallation.mockRejectedValueOnce(new AppInstallationSignInError("outcome_unknown"));
+      expect(await f.session.signOut()).toMatchObject({status: "signed_out", signOutResult: {server: "incomplete", local: "erased"}});
+      expect((await db.databases()).map(database => database.name)).not.toContain(name);
+    } finally {
+      await f.session.close();
+      vi.unstubAllGlobals();
+    }
   });
   it("UX-011: an unreachable server still signs this device out, reported as a diagnostic; a kept ledger is sign_out_failed", async () => {
     const f = fixture("paired", "never"); await f.session.start();

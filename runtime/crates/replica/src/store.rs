@@ -547,6 +547,11 @@ pub const RESOURCE_PATH_BYTES: usize = 4096;
 pub const RESOURCE_SOURCE_BYTES: usize = 1024 * 1024;
 /// Maximum path candidates, including one pagination lookahead.
 pub const RESOURCE_PATH_CANDIDATES: u32 = 129;
+/// Maximum tracked resources in one filesystem resource bootstrap inventory.
+pub const RESOURCE_INGEST_MAX_INVENTORY: usize = 1024;
+/// Maximum operations in one atomic filesystem resource bootstrap batch,
+/// matching the planner's per-mutation operation cap.
+pub const RESOURCE_INGEST_MAX_OPS: usize = mdbn_core::plan::MAX_OPS as usize;
 
 /// A bounded scan of the existing tracked resource table, in UTF-8 byte order.
 #[derive(Debug, Clone, Copy)]
@@ -692,6 +697,8 @@ pub enum Provenance {
 /// Something observed on disk at a path, relative to what the store last knew.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
+    /// These bytes came from a file the store replaced at this path.
+    pub from_replaced_file: bool,
     /// Handle to acknowledge.
     pub token: ObservationId,
     /// Path observed.
@@ -775,6 +782,261 @@ pub struct Prune {
     pub time_floor: TimeMs,
 }
 
+/// The text available for a conditional edit at a live path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileBase {
+    /// The file is missing.
+    Absent,
+    /// The read supplied an admitted record document.
+    Text(String),
+    /// A text base is not yet available.
+    Unverified,
+}
+impl FileBase {
+    /// An existing or unsettled file needs a row while its content differs from the target.
+    pub(crate) fn obligation(self, path: &str, wanted: Option<Hash>) -> Option<EditorWrite> {
+        let disk = match self {
+            Self::Absent => return None,
+            Self::Text(text) if Some(mdbn_wire::hash::sha256(text.as_bytes())) == wanted => {
+                return None;
+            }
+            Self::Text(text) => Some(text),
+            Self::Unverified => None,
+        };
+        Some(EditorWrite {
+            path: path.into(),
+            disk,
+            room_file: None,
+            acknowledged: None,
+            steps: Vec::new(),
+        })
+    }
+    /// Accept a read as the known file only when it agrees with the disk index.
+    pub(crate) fn verified(self, indexed: Option<Hash>) -> Self {
+        match &self {
+            Self::Text(text) if Some(mdbn_wire::hash::sha256(text.as_bytes())) == indexed => self,
+            Self::Absent if indexed.is_none() => self,
+            _ => Self::Unverified,
+        }
+    }
+}
+
+/// A mirrored path with an outstanding editor write or an editor in its room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorWrite {
+    /// Exact collection path; its canonical path key identifies this row.
+    pub path: String,
+    /// Known source pieces, or None until a live read supplies admitted record text.
+    /// A verified removal ends the path row.
+    pub disk: Option<String>,
+    /// The holder joined this record’s room. Retain the known pieces during reclaim.
+    pub room_file: Option<RoomFileHistory>,
+    /// Logical target and hash of a delivered buffer the file has yet to show.
+    pub acknowledged: Option<AcknowledgedBuffer>,
+    /// Ordered targets with a live mutation wait.
+    pub steps: Vec<EditorTarget>,
+}
+
+/// Body evidence since the editor file last agreed with the confirmed record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomFileHistory {
+    /// The record whose confirmed path this file occupies.
+    pub record: Uuid,
+    /// Up to 32 newest confirmed body hashes, oldest first.
+    pub bodies: Vec<Hash>,
+    /// A changed file was observed since agreement, even if its body later reverted.
+    pub saw_save: bool,
+}
+
+impl RoomFileHistory {
+    pub(crate) fn new(record: Uuid) -> Self {
+        Self {
+            record,
+            bodies: Vec::new(),
+            saw_save: false,
+        }
+    }
+
+    pub(crate) fn confirmed(&mut self, body: Hash) {
+        self.bodies.push(body);
+        if self.bodies.len() > 32 {
+            self.bodies.remove(0);
+        }
+    }
+}
+
+/// Last editor acknowledgement, independent of publication receipts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcknowledgedBuffer {
+    /// Source the delivered change stood for, excluding concurrent typing.
+    pub logical: String,
+    /// Exact buffer the editor accepted, including any merged typing.
+    pub buffer: Hash,
+}
+
+/// Source-piece proof for one target. Absence supersedes every earlier target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorTarget {
+    /// Receipt whose deadline and other outstanding keys are tracked together.
+    pub mutation: Uuid,
+    /// Whether the mutation changed the prefix and body respectively.
+    pub changed: [bool; 2],
+    /// Logical target used as the base for edits beyond a proved prefix.
+    pub target: Option<String>,
+    /// Text requested from the editor, including merged typing.
+    pub expected: Option<String>,
+}
+
+/// One outcome per mutation that touched an outstanding path. Pruning the
+/// mutation's receipt removes this row independently of the path obligation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorOutcome {
+    /// Every path (including ordinary siblings) must publish before this deadline.
+    Pending {
+        /// Original publication deadline on the host clock.
+        deadline: TimeMs,
+        /// Canonical paths still to be proved for this mutation.
+        paths: Vec<String>,
+    },
+    /// All keys reached the file.
+    Published,
+    /// At least one key failed or the deadline elapsed.
+    NotPublished,
+}
+
+impl EditorWrite {
+    /// Only a live read can continue or reconfirm the verified file.
+    pub(crate) fn observation_base(
+        &self,
+        o: &Observation,
+        indexed: Option<Hash>,
+    ) -> Option<&String> {
+        self.disk.as_ref().filter(|d| {
+            !o.from_replaced_file
+                && ((self.room_file.is_some()
+                    && indexed.is_some()
+                    && indexed == o.base
+                    && matches!(o.now, None | Some(Observed::Text(_))))
+                    || Some(mdbn_wire::hash::sha256(d.as_bytes())) == o.base
+                    || (o.moved_from.is_none()
+                        && matches!(&o.now,Some(Observed::Text(text)) if text == *d)))
+        })
+    }
+
+    /// Retire completed waits, carrying unshown pieces forward on ordinary fences.
+    pub(crate) fn retire(&mut self, finished: &std::collections::BTreeSet<Uuid>) {
+        if self.room_file.is_some() {
+            // Each header proof covers the entire prefix. A later body-only
+            // step publishes on confirmation independently of any earlier header.
+            self.steps.retain(|step| !finished.contains(&step.mutation));
+            return;
+        }
+        let mut changed = [false; 2];
+        self.steps.retain_mut(|s| {
+            changed[0] |= s.changed[0];
+            changed[1] |= s.changed[1];
+            if finished.contains(&s.mutation) {
+                return false;
+            }
+            s.changed = std::mem::take(&mut changed);
+            true
+        });
+    }
+    pub(crate) fn pieces<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        let body = mdbn_core::doc::Document::parse_at(&self.path, text)
+            .body()
+            .len();
+        text.split_at(text.len() - body)
+    }
+
+    /// Replace the body while preserving the exact bytes before it.
+    pub(crate) fn with_body(&self, document: &str, body: &str) -> Option<String> {
+        let (head, _) = self.pieces(document);
+        let joined = [head, body].concat();
+        (self.pieces(&joined) == (head, body)).then_some(joined)
+    }
+
+    /// A bare reread at a reverted revision supplies no evidence about the
+    /// editor. Only changed bytes or a matching clean report renew agreement.
+    pub(crate) fn observe_room_body(
+        &mut self,
+        file: &str,
+        confirmed: &str,
+        changed: bool,
+        clean: bool,
+    ) -> bool {
+        let body = self.pieces(file).1;
+        let agrees = body == confirmed;
+        if let Some(history) = &mut self.room_file {
+            history.saw_save |= changed;
+            if agrees && (history.saw_save || clean) {
+                history.bodies.clear();
+                history.saw_save = false;
+            }
+        }
+        if agrees
+            && let Some(disk) = &self.disk
+            && self.pieces(disk).1 != body
+            && let Some(known) = self.with_body(disk, body)
+        {
+            self.disk = Some(known);
+        }
+        agrees
+    }
+
+    /// Source participating in file-to-record merge for this claim.
+    pub(crate) fn file_part<'a>(&self, document: &'a str) -> &'a str {
+        if self.room_file.is_some() {
+            self.pieces(document).0
+        } else {
+            document
+        }
+    }
+
+    /// Which exact source pieces this write changed.
+    pub fn changed(&self, before: Option<&str>, after: Option<&str>) -> [bool; 2] {
+        match (before, after) {
+            (Some(a), Some(b)) => {
+                let a = self.pieces(a);
+                let b = self.pieces(b);
+                [a.0 != b.0, a.1 != b.1]
+            }
+            _ => [true, true],
+        }
+    }
+
+    /// Largest ordered prefix whose cumulative changes are visible in the file (§14).
+    pub fn published_prefix(&self, observed: Option<&str>) -> usize {
+        self.published_pieces(observed.map(|s| self.pieces(s)), self.room_file.is_some())
+    }
+
+    pub(crate) fn published_pieces(&self, file: Option<(&str, &str)>, room_handoff: bool) -> usize {
+        let mut changed = [false; 2];
+        let mut through = 0;
+        for (i, step) in self.steps.iter().enumerate() {
+            // The room proves this piece by confirmed handoff. A matching early
+            // save (including a checkpoint's own optimistic text) cannot prove it.
+            if room_handoff && step.target.is_some() && step.changed[1] {
+                break;
+            }
+            changed[0] |= step.changed[0];
+            changed[1] |= step.changed[1];
+            let shown = match (file, step.expected.as_deref()) {
+                (None, None) => true,
+                (Some(file), Some(target)) => {
+                    let target = self.pieces(target);
+                    (!changed[0] || file.0 == target.0) && (!changed[1] || file.1 == target.1)
+                }
+                _ => false,
+            };
+            if shown {
+                through = i + 1
+            }
+        }
+        through
+    }
+}
+
 /// One atomic change to a store.
 ///
 /// Parts apply in field order. In particular `clear_confirmed` runs first (a
@@ -828,6 +1090,14 @@ pub struct Tx {
     pub local_receipts_put: Vec<LocalReceipt>,
     /// Drop local receipts resolved before this time.
     pub local_receipts_prune: Option<TimeMs>,
+    /// Outstanding editor obligations, keyed by the canonical path.
+    pub editor_writes_put: Vec<EditorWrite>,
+    /// Settled path keys and whether the claim ends (removal or exclusion).
+    pub editor_writes_del: Vec<(String, bool)>,
+    /// Mutation publication changes committed with the evidence deciding them.
+    pub editor_outcomes_put: Vec<(Uuid, EditorOutcome)>,
+    /// Mutation outcomes whose receipts have been pruned.
+    pub editor_outcomes_del: Vec<Uuid>,
     /// Holds to put (by ID).
     pub holds_put: Vec<Hold>,
     /// Holds to release.
@@ -955,6 +1225,10 @@ impl std::error::Error for StoreError {}
 /// Store result.
 pub type StoreResult<T> = Result<T, StoreError>;
 
+/// A room file read can fail at the user's file while the durable store is healthy.
+/// The outer result carries index, database and other storage failures.
+pub type RoomRead<T> = StoreResult<Result<T, String>>;
+
 /// A retained single-threaded store operation, owned until completion.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = StoreResult<T>> + 'a>>;
 
@@ -1043,6 +1317,12 @@ pub trait Store {
     /// This is not acknowledgement, capture or mutation resubmission.
     fn defer_disk_observations(&mut self, _tokens: &[ObservationId]) -> StoreResult<()> {
         Ok(())
+    }
+    /// Retain original delivery eligibility for declared resource observations
+    /// so they reoffer ahead of ordinary documents even when an over-limit set
+    /// defers before reading every file.
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        self.defer_disk_observations(tokens)
     }
     /// Keep a terminal native resource refusal bound to its original mutation
     /// and exact observation set; unchanged redelivery must not remint attempts.
@@ -1208,6 +1488,30 @@ pub trait Store {
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>>;
     /// Holds, by ID.
     fn holds(&self) -> StoreResult<Vec<Hold>>;
+    /// Read a held path for settlement, also reporting bytes equal to the last disk observation.
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        self.observe(Some(&[path.to_owned()]))
+    }
+    /// Observe this room file, distinguishing an unreadable file from a store fault.
+    fn observe_room_file(&mut self, path: &str) -> RoomRead<Vec<Observation>> {
+        self.observe_editor_file(path).map(Ok)
+    }
+    /// Set the token’s record credit for acknowledgement after the choice commits.
+    fn credit_room_draft(&mut self, _token: ObservationId, _id: Uuid) -> StoreResult<()> {
+        Ok(())
+    }
+    /// Read the current record file (or verify absence) independently of the disk index.
+    fn editor_file_base(&self, _path: &str) -> StoreResult<FileBase> {
+        Err(StoreError::Io("editor file read unavailable".into()))
+    }
+    /// Outstanding file-backed editor publications, in record order.
+    fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        Ok(Vec::new())
+    }
+    /// Publication outcomes retained with the corresponding receipts.
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, EditorOutcome)>> {
+        Ok(Vec::new())
+    }
     /// A hold by ID.
     fn hold(&self, id: &Uuid) -> StoreResult<Option<Hold>>;
     /// A replica-owned singleton.
@@ -1333,15 +1637,29 @@ pub trait Store {
     fn has_files(&self) -> bool {
         false
     }
+    /// Whether this store observes this collection path under the given inclusion settings.
+    fn mirrors_path(&self, _path: &str, _settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(self.has_files())
+    }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        false
+    }
+
     /// Whether this file-backed store's volume is read-only: it observes the
     /// folder but cannot safely publish writes to files (`ReplaceStrategy::ReadOnly`).
     fn files_read_only(&self) -> bool {
         false
     }
+
     /// Whether the store implements [`Tx::stage`]. Without it a snapshot install
     /// holds the whole staged state in memory.
     fn stages(&self) -> bool {
         false
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, _id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        Err(StoreError::Io("snapshot record staging unavailable".into()))
     }
     /// Whether the epoch keyring may be written to this store at all
     /// ([`KeyringPersistence`]). Default: [`KeyringPersistence::Plaintext`].
@@ -1355,6 +1673,10 @@ pub trait Store {
     /// publishes).
     fn disk_revision(&self, _path: &str) -> StoreResult<Option<Hash>> {
         Ok(None)
+    }
+    /// Record identity credited to these bytes in the file index, if known.
+    fn disk_record_at(&self, _path: &str) -> Option<Uuid> {
+        None
     }
     /// Every path the store last knew to hold bytes, with their revisions, sorted by
     /// path. Same source as [`Store::disk_revision`].
@@ -1546,4 +1868,6 @@ pub mod meta_keys {
     pub const RECORD_META: &str = "replica.record_meta";
     /// Hosted repair progress within the current confirmed row set.
     pub const HOSTED_RECORD_META_CURSOR: &str = "replica.hosted_record_meta_cursor";
+    /// Query generation and last indexed record ID in the hosted backfill.
+    pub const HOSTED_QUERY_INDEX_CURSOR: &str = "replica.hosted_query_index_cursor";
 }

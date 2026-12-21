@@ -49,7 +49,7 @@ import { labHealth } from "./health.js";
 import { locationHint, namedStub } from "./do-location.ts";
 import { fetchAttachment } from "./object-reads.js";
 import { deploymentObjectOrigins, type ObjectOriginPolicy } from "./object-origins.ts";
-import { grantRecipients, hasGrantAppend, invocationLog, wakeCollectionTag, wakeLog, type CatchupFacts } from "./wake-observe.ts";
+import { addPump, grantRecipients, hasGrantAppend, invocationLog, pumpCounts, syncSteps, timed, wakeCollectionTag, wakeLog, type CatchupFacts, type Observed } from "./wake-observe.ts";
 import { INSTALL_RETRY_MAX_STEPS, INSTALL_WAKE_MS, installRetryMs } from "./install-retry.ts";
 import { PIN_RESET_KEY, PinParked, isPinMismatch, pinLog, pinsDigest } from "./pin-reset.ts";
 import { readyDiagnostic, type ReadyDiagnostic, type ReadyTrace } from "./ready-diagnostic.ts";
@@ -59,12 +59,22 @@ import { FrameReader, MAX_APP_BUFFERED, MAX_APP_SESSIONS, MAX_APP_SOCKETS, evide
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 /** Socket-independent hosted polling fallback; committed CP policy also wakes it. */
 const REFRESH_MS = 30_000;
+/** Wall time one alarm may spend on back-to-back log catch-up wakes (connect#1993). */
+const CATCHUP_ALARM_MS = 10_000;
+/** Wall time one sync turn's log pump may run before it gives the turn back and
+ * continues at once (connect#2583). After a burst a hosted copy can pump about 200
+ * object uploads (about 0.46 s each, 3.6 s per round) for over 90 s; every
+ * activation, and so a new device's key grant, queued behind that one turn. Normal
+ * pumps take 0.1-0.6 s, and a catch-up turn is one round, which never stops here. */
+const PUMP_TURN_MS = 3_000;
 /** Both caught failures and unfinished opens back off (capped at 16 min).
  * Only consecutive unfinished opens on the same deployment can park the actor. */
 const OPEN_BACKOFF_STEPS = 5;
 const OPEN_FAILURES_KEY = "service-open-failures";
 const OPEN_UNFINISHED_KEY = "service-open-unfinished";
 const OPEN_PARK_AFTER = 3;
+const APP_REFUSED_UNTIL = "app-refused-until";
+const APP_REFUSAL_TTL_MS = 60_000;
 class OpenParked extends Error {}
 const openRetryMs = (failures: number) =>
   REFRESH_MS * 2 ** Math.min(Math.max(0, Math.floor(failures)), OPEN_BACKOFF_STEPS) + Math.floor(Math.random() * 5_000);
@@ -358,7 +368,8 @@ export class HostedCollection extends DurableObject<Env> {
         console.warn(JSON.stringify({ event: "hosted_open_parked", role: this.escrow ? "escrow" : "hosted", unfinished, version }));
         throw new OpenParked("hosted_open_parked");
       }
-      const stored = await this.ctx.storage.get<unknown>(OPEN_FAILURES_KEY);
+      const previous = await this.ctx.storage.get<unknown>([OPEN_FAILURES_KEY, APP_REFUSED_UNTIL]);
+      const stored = previous.get(OPEN_FAILURES_KEY);
       openFailures = typeof stored === "number" && Number.isSafeInteger(stored) && stored > 0 ? stored : 0;
       // An isolate kill skips catch/finally. Commit its reservation before it can do work.
       await this.ctx.storage.put(OPEN_UNFINISHED_KEY, { version, count: unfinished + 1 });
@@ -468,6 +479,8 @@ export class HostedCollection extends DurableObject<Env> {
         await this.alarms.schedule(poll.at, () => !this.pitrClosed && this.alarms.current && this.logGen === gen && this.engine === engine, retry ?? undefined);
       }
       openingTrace.stage = "open_failure_clear";
+      if (previous.has(APP_REFUSED_UNTIL))
+        await this.ctx.storage.delete(APP_REFUSED_UNTIL);
       if (openFailures) await this.ctx.storage.delete(OPEN_FAILURES_KEY);
       await this.ctx.storage.delete(OPEN_UNFINISHED_KEY);
       // Only the request that started this opening can credit its cold sync.
@@ -555,8 +568,8 @@ export class HostedCollection extends DurableObject<Env> {
    * CP holds no current service device: deleted / left sync). Stop being a
    * background actor for it: drop the live engine and its sessions, drop the
    * rebuildable `st_*` cache (the migration ledger stays), forget the open
-   * backoff and cancel the alarm, so no timer wakes this collection again. Only a
-   * new CP activation or app connection re-evaluates custody; a transient
+   * backoff and cancel the alarm, so no timer wakes this collection again. A service
+   * wake or an app connection after the refusal TTL re-evaluates custody; a transient
    * refusal never reaches here and keeps its backed-off retry alarm. An escrow
    * without custody keeps its `st_*` tables: that refusal is this deployment's
    * setting, not a verdict on the collection. */
@@ -571,6 +584,9 @@ export class HostedCollection extends DurableObject<Env> {
       this.readers.clear();
     }
     if (!unconfiguredCustody(error)) resetIndex(this.ctx.storage);
+    if (!this.escrow && isPermanentCustodyRefusal(error)) {
+      await this.ctx.storage.put(APP_REFUSED_UNTIL, Date.now() + APP_REFUSAL_TTL_MS);
+    }
     await this.ctx.storage.delete(OPEN_FAILURES_KEY);
     await this.ctx.storage.delete(OPEN_UNFINISHED_KEY);
     await this.ctx.storage.deleteAlarm();
@@ -731,7 +747,8 @@ export class HostedCollection extends DurableObject<Env> {
   }
 
   /** Move log traffic until quiet, deliver output, schedule the next wakeup. */
-  private async sync(engine: Engine, openingTimings?: CallTimings): Promise<{ at: number; logDrained: boolean } | undefined> {
+  private async sync(engine: Engine, openingTimings?: CallTimings, observed?: Observed): Promise<{ at: number; logDrained: boolean } | undefined> {
+    const steps = observed?.steps;
     if (this.pitrClosed) { this.closePitrResources(); return; }
     const gen = this.logGen;
     const current = () => !this.pitrClosed && this.alarms.current && this.logGen === gen && this.engine === engine;
@@ -741,14 +758,16 @@ export class HostedCollection extends DurableObject<Env> {
     const applied = engine.appliedHead();
     const report = new PumpReport();
     let delivered = 0;
-    await pumpLog(this.log(), engine, this.token, current, this.staleAppends, 64, openingTimings, tag ? (call) => {
+    const token = steps ? () => timed(steps, "token", this.token) : this.token;
+    await timed(steps, "pump", () => pumpLog(this.log(), engine, token, current, this.staleAppends, 64, openingTimings, tag ? (call) => {
       if (current() && hasGrantAppend(call.frame)) wakeLog(tag, this.escrow ? "escrow" : "hosted", "grant_emitted", undefined, grantRecipients(call.frame));
     } : undefined, tag ? (call, observation) => {
       if (current() && hasGrantAppend(call.frame)) wakeLog(tag, this.escrow ? "escrow" : "hosted", "grant_append_outcome", observation);
-    } : undefined, { tokenRefused: () => this.dropLogToken(), report, objectOrigins: this.objectOrigins, nonces: this.logNonces });
+    } : undefined, { tokenRefused: () => this.dropLogToken(), report, objectOrigins: this.objectOrigins, nonces: this.logNonces, budgetMs: PUMP_TURN_MS }));
+    if (observed) addPump(observed.pump, report);
     if (!current() || !await this.checkPinRebuild(engine) || !current()) return;
     if (!openingTimings) {
-      await this.checkCache(engine, false);
+      await timed(steps, "cache", () => this.checkCache(engine, false));
       if (!current()) return;
     }
     this.pruneAttachment();
@@ -765,9 +784,9 @@ export class HostedCollection extends DurableObject<Env> {
           this.attachmentAdmitted(engine, read.session);
         try {
           if (!permitted() || !engine.attachmentAllowed(read.ticket)) throw new Error("read denied");
-          const token = await this.token();
+          const readToken = await token();
           if (!permitted() || !engine.attachmentAllowed(read.ticket)) throw new Error("read denied");
-          await fetchAttachment(this.log(), engine, token, read, permitted, this.objectOrigins);
+          await fetchAttachment(this.log(), engine, readToken, read, permitted, this.objectOrigins);
           if (permitted()) this.attachmentPermit?.permit.touch();
         } catch { engine.attachmentFailed(read.ticket); }
         finally { read.frame.fill(0); }
@@ -790,7 +809,7 @@ export class HostedCollection extends DurableObject<Env> {
     const pumped = lab ? report.failed > 0 : !report.quiet && !replayOnly;
     const active = this.activitySeen || pumped || progressed || delivered > 0 || this.clientOpen();
     this.activitySeen = false;
-    const pollMs = await this.idlePoll(active, current);
+    const pollMs = await timed(steps, "poll", () => this.idlePoll(active, current));
     if (!current()) return;
     const install = engine.installStatus();
     // Counts only, in every environment: the one sign of an install in production.
@@ -799,7 +818,7 @@ export class HostedCollection extends DurableObject<Env> {
     if (install) try { console.info(JSON.stringify({ event: "hosted_install_progress", role: this.escrow ? "escrow" : "hosted", ...(installTag ? { collection_tag: installTag } : {}), ...install })); } catch { /* Logging is not authority. */ }
     // No count of the collection's text, and no identifiers.
     if (engine.snapshotDeclined()) try { console.info(JSON.stringify({ event: "hosted_snapshot_declined", role: this.escrow ? "escrow" : "hosted" })); } catch { /* Logging is not authority. */ }
-    const installMs = await this.installWake(install, report.failed > 0, current);
+    const installMs = await timed(steps, "wake", () => this.installWake(install, report.failed > 0, current));
     if (!current()) return;
     const poll = Date.now() + (installMs ?? pollMs);
     // LAB only (cost): an idle replica that is not serving (apply-stalled) waits
@@ -808,9 +827,10 @@ export class HostedCollection extends DurableObject<Env> {
     const probe = engine.nextWakeup(lab && !active && installMs == null && !engine.serving());
     // Preserve earlier deadlines; inhibited or stale storage continuations must
     // not schedule another wake. This local fence is not deletion currentness.
-    const at = Math.min(probe ?? poll, poll);
+    // A pump that gave the turn back continues at once, after any queued turn.
+    const at = report.yielded ? Date.now() : Math.min(probe ?? poll, poll);
     // During open, only the opener installs the poll, after its final native checks.
-    if (!openingTimings) await this.alarms.schedule(at, current);
+    if (!openingTimings) await timed(steps, "schedule", () => this.alarms.schedule(at, current));
     return { at, logDrained: report.drained && report.failed === 0 };
   }
 
@@ -945,7 +965,7 @@ export class HostedCollection extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const start = this.env.LAB === "1" && !this.pitrClosed ? this.invocationStart() : null;
-    try { await this.runAlarm(); }
+    try { await this.runAlarm(start ?? undefined); }
     catch (error) { this.noteTrap(error); throw error; }
     finally {
       if (start) {
@@ -956,15 +976,15 @@ export class HostedCollection extends DurableObject<Env> {
   }
 
   /** LAB only: what an alarm or activation started from. */
-  private invocationStart(): { cold: boolean; startApplied: number | null; started: number } {
+  private invocationStart(): InvocationStart {
     let startApplied: number | null = null;
     try { startApplied = this.engine?.catchupFacts()?.applied ?? null; } catch { /* Diagnostics only. */ }
-    return { cold: !this.engine, startApplied, started: Date.now() };
+    return { cold: !this.engine, startApplied, steps: syncSteps(), pump: pumpCounts(), started: Date.now() };
   }
 
   /** LAB only (connect#1850): one tagged `hosted_invocation` line at the end of an
    * alarm or activation. Reads engine state and the stored alarm; changes nothing. */
-  private async observeInvocation(kind: "alarm" | "activate", tag: string | null, start: { cold: boolean; startApplied: number | null; started: number }): Promise<void> {
+  private async observeInvocation(kind: "alarm" | "activate", tag: string | null, start: InvocationStart): Promise<void> {
     if (this.env.LAB !== "1" || !tag) return;
     try {
       const engine = this.engine;
@@ -981,12 +1001,12 @@ export class HostedCollection extends DurableObject<Env> {
       invocationLog(true, tag, {
         kind, role: this.escrow ? "escrow" : "hosted", cold: start.cold,
         startApplied: start.startApplied ?? (start.cold ? this.openApplied : null),
-        facts, serving, installing, nextWakeup, alarm, started: start.started, now: Date.now(),
+        facts, serving, installing, nextWakeup, alarm, steps: start.steps, pump: start.pump, started: start.started, now: Date.now(),
       });
     } catch { /* Logging is not authority. */ }
   }
 
-  private async runAlarm(): Promise<void> {
+  private async runAlarm(observed?: Observed): Promise<void> {
     if (this.pitrClosed) {
       this.closePitrResources();
       await this.pitrWork!.trackClosed(() => this.ctx.storage.deleteAlarm());
@@ -1011,16 +1031,24 @@ export class HostedCollection extends DurableObject<Env> {
     }
     if (!await this.alarms.allowed() || !this.engine || !this.collection) return;
     const engine = this.engine;
+    const started = Date.now();
     try {
-      await this.withSyncTurn(async () => {
-        if (this.engine !== engine) return;
-        engine.tick(Date.now(), cold);
-        if (this.escrow || Date.now() - this.lastRefresh >= REFRESH_MS) {
-          this.lastRefresh = Date.now();
-          engine.refresh();
-        }
-        await this.sync(engine);
-      });
+      for (let first = true; ; first = false) {
+        const applied = engine.appliedHead();
+        // One wake per turn, so an activation or client sync can run between slices.
+        const queued = Date.now();
+        await this.withSyncTurn(async () => {
+          if (observed) observed.steps.turn += Date.now() - queued;
+          if (this.engine !== engine) return;
+          engine.tick(Date.now(), first && cold);
+          if (first && (this.escrow || Date.now() - this.lastRefresh >= REFRESH_MS)) {
+            this.lastRefresh = Date.now();
+            engine.refresh();
+          }
+          await this.sync(engine, undefined, observed);
+        });
+        if (!this.catchupContinues(engine, applied, started)) break;
+      }
     }
     catch (error) {
       // A warm engine learns of deletion through its next log token.
@@ -1028,6 +1056,40 @@ export class HostedCollection extends DurableObject<Env> {
       await this.retireForVerdict(error);
       return;
     }
+  }
+
+  /** Whether this alarm runs the engine's next wake itself (connect#1993). Log
+   * catch-up applies the replica's per-wake budget (64 items) and asks to wake
+   * again at once. Taking a new alarm for each slice held a large backlog, and the
+   * key grant a newly enrolled device waits for behind it, to one slice every 3–5 s.
+   * Only a wake that moved the applied head continues, so a stalled read or a retry
+   * never spins, and the wall-time budget keeps CPU far inside the 30 s limit. */
+  private catchupContinues(engine: Engine, applied: string, started: number): boolean {
+    if (this.engine !== engine || !this.alarms.current || this.pitrClosed) return false;
+    if (Date.now() - started >= CATCHUP_ALARM_MS || engine.appliedHead() === applied) return false;
+    const next = engine.nextWakeup();
+    return next !== null && next <= Date.now();
+  }
+
+  private async appEngine(collection: string): Promise<Engine | null> {
+    if (!this.engine) {
+      this.requirePhysicalCollection(collection);
+      const records = await this.ctx.storage.get<string | number>([
+        "collection-mode-device", "service-collection", "hosted-replica-id", APP_REFUSED_UNTIL,
+      ]);
+      const until = records.get(APP_REFUSED_UNTIL);
+      if (typeof until === "number" && Date.now() < until) return null;
+      const device = records.get("collection-mode-device");
+      if (typeof device !== "string" || !UUID.test(device)) {
+        // Pre-marker production actors persisted their random replica UUID. Recheck
+        // this bound pair through the ordinary shared custody open after eviction.
+        const replica = records.get("hosted-replica-id");
+        if (records.get("service-collection") !== collection || typeof replica !== "string" ||
+            !UUID.test(replica) || replica === "00000000-0000-0000-0000-000000000000") return null;
+      }
+    }
+    try { return await this.ready(collection); }
+    catch (error) { if (isPermanentCustodyRefusal(error)) return null; throw error; }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1161,10 +1223,15 @@ export class HostedCollection extends DurableObject<Env> {
         const generation = this.logGen;
         try {
           if (coldSyncGeneration !== generation) {
+            const queued = Date.now();
             await this.withSyncTurn(async () => {
+              if (observed) observed.steps.turn += Date.now() - queued;
               if (this.engine !== engine || this.logGen !== generation) return;
+              // An activation is a wake: it gets a fresh apply budget, so a new
+              // device's enrolment is not left for the next alarm (connect#1993).
+              engine.tick(Date.now(), false);
               engine.refresh();
-              await this.sync(engine);
+              await this.sync(engine, undefined, observed ?? undefined);
             });
           }
         }
@@ -1184,7 +1251,8 @@ export class HostedCollection extends DurableObject<Env> {
     }
     if (url.pathname.endsWith("/app") && !this.escrow && request.headers.get("upgrade") === "websocket") {
       // App sessions: Noise authenticates; live admission decides each step.
-      const engine = await this.ready(collection);
+      const engine = await this.appEngine(collection);
+      if (!engine) return new Response("not found", { status: 404, headers: { "cache-control": "no-store" } });
       if (!this.live) return new Response("not available", { status: 503 });
       this.noteActivity();
       // A backed-off actor may not have looked at the log for minutes: fetch the
@@ -1418,6 +1486,9 @@ export class HostedCollection extends DurableObject<Env> {
     }
   }
 }
+
+/** LAB only: what an observed alarm or activation started from, its step durations and its log pumps. */
+type InvocationStart = Observed & { cold: boolean; startApplied: number | null; started: number };
 
 /** A socket's attachment: no key material, ever (Noise state lives in the engine). */
 interface AppAttachment {

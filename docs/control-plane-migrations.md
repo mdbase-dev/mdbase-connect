@@ -1,9 +1,14 @@
 # Control-plane migrations
 
-The Connect server applies database changes only through
-`pnpm --filter @mdbase/connect-server migrate`. The production process opens
-the database without changing its schema, so every instance sees a fully
-migrated control plane before it can become ready.
+Production pre-deploy applies the control-plane schema with
+`pnpm --filter @mdbase/connect-server migrate`. At startup the production
+server opens the database, verifies the migration ledger, and retires active
+legacy contract-scoped grants before serving requests. The retirement pass
+can update data. Development startup and other callers of the server's
+`createDatabase` helper also run the migration runner.
+
+The MCP gateway uses a separate database. Its pre-deploy command is
+`pnpm --filter @mdbase/connect-mcp migrate`.
 
 Migrations live in `services/server/migrations` and run in filename order. The
 `schema_migrations` ledger records each filename and SHA-256 checksum. Applied

@@ -64,7 +64,7 @@ const frame = (method) => encode(new Map([[2, method], [3, new Map()]]));
 /** A bound engine that queues `methods` once per sync (refresh() re-arms it). */
 function engine(methods = [], outputs = []) {
   let queued = [], applied = 0, sent = [];
-  const e = { cacheRecovery: () => null, appliedHead: () => String(applied), logBound: true, nextWakeup: () => null, installStatus: () => null, snapshotDeclined: () => false, attachmentObject: () => null, signRpc: () => new Uint8Array(64),
+  const e = { cacheRecovery: () => null, appliedHead: () => String(applied), logBound: true, nextWakeup: () => null, tick() {}, installStatus: () => null, snapshotDeclined: () => false, attachmentObject: () => null, signRpc: () => new Uint8Array(64),
     logCalls: () => { const q = queued; queued = []; return q; }, logBind: () => true,
     logReply(id) { if (sent[id] === "read") applied++; }, logFailed() {}, poll: () => { const out = outputs; outputs = []; return out; },
     arm(next = methods) { sent = next; queued = next.map((m, id) => ({ id, frame: frame(m) })); } };
@@ -424,4 +424,38 @@ test("LAB invocation lines: one tagged line per alarm and activation; none outsi
       [true, false, 40, 16, true, false, false, S, S]);
   }
   assert.deepEqual(lab.map(l => [l.applied, l.behind]), [[20, 20], [36, 4]]);
+});
+
+test("LAB invocation lines: the wait for the sync turn and each awaited sync step, in ms (connect#2583)", async () => {
+  let clock = 1_000_000_000_000;
+  const lines = [];
+  mock.method(console, "info", (line) => lines.push(JSON.parse(line)));
+  mock.method(Date, "now", () => clock);
+  const t = labObject();
+  t.o.pitrClosed = false;
+  const e = Object.assign(servingEngine(["subscribe", "read"]), { refresh() {},
+    catchupFacts: () => ({ applied: 1, headKnown: 1, caughtUp: true, grantWaiting: false, grantDue: false }) });
+  t.o.engine = e;
+  t.o.lastRefresh = 0;
+  // An earlier turn holds the sync turn for 11 ms; a token takes 7, each log call 13, the alarm write 5.
+  t.o.syncing = new Promise((resolve) => setTimeout(() => { clock += 11; resolve(); }, 5));
+  t.o.token = async () => { clock += 7; return "t"; };
+  const log = t.o.log;
+  let calls = 0;
+  t.o.log = () => { const l = log(); return { fetch: async (...args) => { calls++; clock += 13; return l.fetch(...args); } }; };
+  const { storage } = t.o.ctx;
+  const setAlarm = storage.setAlarm;
+  storage.setAlarm = async (at) => { clock += 5; return setAlarm(at); };
+  const started = clock;
+  await t.o.alarm();
+  mock.restoreAll();
+  const [line] = lines.filter((l) => l.event === "hosted_invocation");
+  assert.ok(calls > 0);
+  assert.deepEqual([line.turn_ms, line.pump_ms, line.token_ms, line.cache_ms, line.poll_ms, line.wake_ms, line.schedule_ms],
+    [11, 7 + 13 * calls, 7, 0, 0, 0, 5], "the token is part of the pump");
+  assert.equal(line.elapsed_ms, clock - started);
+  assert.equal(line.elapsed_ms, line.turn_ms + line.pump_ms + line.schedule_ms, "nothing else awaited");
+  // The engine queued one round (subscribe, read); a nonce fetch precedes the first call.
+  assert.deepEqual([line.pump_rounds, line.pump_calls, line.pump_failed, line.pump_refused, line.pump_timed_out, line.pump_slowest_ms, line.pump_slowest_method],
+    [1, 2, 0, 0, 0, 26, "subscribe"]);
 });

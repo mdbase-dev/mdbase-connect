@@ -283,6 +283,8 @@ fn submit_op(id: u64, op: Op) -> Vec<u8> {
         include: None,
         wait: None,
         validation: None,
+        source: None,
+        room: None,
     };
     request(id, "submit", p.to_cbor())
 }
@@ -377,6 +379,8 @@ fn pre_log_refusal_answers_at_once() {
         include: None,
         wait: None,
         validation: None,
+        source: None,
+        room: None,
     };
     h.e.frame(s, &request(9, "submit", p.to_cbor()));
     let r = responses(&h.e.poll(), s, 9);

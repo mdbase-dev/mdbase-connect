@@ -207,6 +207,7 @@ describe("SDK collection selection: requested URL collection vs usable collectio
     const grants:ApplicationPrivateGrants={collections,people:vi.fn(),availability:vi.fn(),connector:vi.fn(),
       authorize:vi.fn(),forget:vi.fn(),setup:vi.fn(),waitForAvailable:vi.fn(),forgetAllGrants:vi.fn()};
     const privates=new ApplicationPrivateCollections({
+      fileAccess: null,
       declaration:{id:"selection-test",name:"Selection test",origin,environment:"lab",manifest:{}},grants:async()=>grants,
       onChange:()=>session.publish({collections:privates.entries()}),
     });

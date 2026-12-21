@@ -157,7 +157,7 @@ fn atom(v: CoreValue) -> QueryAtom {
 }
 
 #[test]
-fn hosted_cache_fences_old_projections_without_rewriting_them() {
+fn hosted_cache_fences_old_coverage_and_keeps_legacy_body_rows() {
     let (store, index, _, _, _) = open(
         "hosted-projection-retirement",
         vec![row(1, "priority: 1")],
@@ -178,24 +178,46 @@ fn hosted_cache_fences_old_projections_without_rewriting_them() {
     };
     assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
     let mut cache = open_cache();
+    let rows = vec![row(1, "priority: 2"), row(2, "priority: 3")];
     cache
         .commit(Tx {
-            records_put: vec![row(1, "priority: 2"), row(2, "priority: 3")],
+            records_put: rows.clone(),
             ..Tx::default()
         })
         .unwrap();
     drop(cache);
-    let cache = open_cache();
-    assert!(!cache.query_index_supported());
+    let mut cache = open_cache();
+    assert!(cache.query_index_supported());
     assert_eq!(cache.record_count().unwrap(), 2);
+    assert!(!cache.query_index_state().unwrap().unwrap().ready);
     assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
-    assert!(
-        SqlStore::open(index.clone())
-            .unwrap()
-            .query_index_state()
-            .unwrap()
-            .is_none()
-    );
+
+    let catalog = catalog();
+    let projected = rows
+        .iter()
+        .map(|row| {
+            let mut projection = project_record_query_index_row(&catalog, row, &[], 8192).unwrap();
+            projection.body = None;
+            projection
+        })
+        .collect();
+    cache
+        .commit(Tx {
+            query_index: Some(QueryIndexTx {
+                generation: [8; 32],
+                replace_specs: Some(vec![]),
+                rows: projected,
+                publish_at: Some(Head::GENESIS),
+                completes_backfill: true,
+            }),
+            ..Tx::default()
+        })
+        .unwrap();
+    let state = cache.query_index_state().unwrap().unwrap();
+    assert!(state.ready);
+    assert_eq!(state.generation, [8; 32]);
+    assert_eq!(old_projection(), vec![SqlValue::Integer(1)]);
+    assert!(cache.query_projection_state().unwrap().is_none());
 }
 fn request(store: &SqlStore<Trace>, refs: &[FieldRef]) -> QueryIndexRequest {
     let state = store.query_index_state().unwrap().unwrap();
@@ -1286,6 +1308,131 @@ fn descending_mtime_continuation_seeks_tie_bucket_by_path_and_null_mtime_path_us
     let _ = index;
 }
 
+fn explain_details(index: &RefCell<Trace>, sql: &str, params: &[SqlValue]) -> Vec<String> {
+    let res = index
+        .borrow_mut()
+        .inner
+        .run(&Batch {
+            mode: BatchMode::Autocommit,
+            stmts: vec![Stmt::new(
+                format!("EXPLAIN QUERY PLAN {sql}"),
+                params.to_vec(),
+            )],
+        })
+        .unwrap();
+    let cols = usize::try_from(res[0].columns).unwrap();
+    res[0]
+        .values
+        .chunks_exact(cols)
+        .filter_map(|row| match &row[cols - 1] {
+            SqlValue::Text(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_path_ordered_body_search_matches_text_once_per_page() {
+    // Insert IDs in the opposite order to the paths. The second fetch must
+    // preserve the ordering of the matched page across parameter-sized batches.
+    let mut rows = Vec::new();
+    let mut matches = Vec::new();
+    for n in 1..=125 {
+        let mut record = row(n, "priority: 1");
+        record.id = id(126 - n);
+        if n % 10 != 0 {
+            record.doc.push_str("searchable needle");
+            record.revision = revision(record.doc.as_bytes());
+            matches.push(record.id);
+        }
+        rows.push(record);
+    }
+    let (store, index, _, _, _) = open("query_index_body_page", rows, &[]);
+    let state = store.query_index_state().unwrap().unwrap();
+    let mut request = QueryIndexRequest {
+        generation: state.generation,
+        head: state.head,
+        predicate: QueryPredicate::BodyContains("needle".into()),
+        order: vec![],
+        after: None,
+        offset: 0,
+        limit: 60,
+        max_key_bytes: 1 << 20,
+        count_matches: false,
+    };
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    index.borrow_mut().captured = Some(captured.clone());
+    for expected in matches.chunks(60) {
+        captured.borrow_mut().clear();
+        let page = store.query_index_page(&request).unwrap().unwrap();
+        assert_eq!(page.rows.iter().map(|r| r.id).collect::<Vec<_>>(), expected);
+        assert_eq!(page.has_more, expected.len() == 60);
+        assert_eq!(
+            captured
+                .borrow()
+                .iter()
+                .filter(|(sql, _)| sql.contains("st_qbody MATCH"))
+                .count(),
+            1
+        );
+        let path_reads = captured
+            .borrow()
+            .iter()
+            .filter(|(sql, _)| sql.contains("SELECT q.id,length(r.row),q.path"))
+            .count();
+        assert!(
+            path_reads <= 2,
+            "expected bounded batches for {} paths, got {path_reads}",
+            expected.len()
+        );
+        request.after = page.rows.last().cloned();
+    }
+}
+
+#[test]
+fn path_continuation_seeks_past_the_last_returned_note() {
+    let (store, index, _, _, _) = open(
+        "query_index_path_seek",
+        (1..=200).map(|n| row(n, "priority: 1")).collect(),
+        &[],
+    );
+    let state = store.query_index_state().unwrap().unwrap();
+    let mut request = QueryIndexRequest {
+        generation: state.generation,
+        head: state.head,
+        predicate: QueryPredicate::All,
+        order: vec![],
+        after: None,
+        offset: 0,
+        limit: 100,
+        max_key_bytes: 1 << 20,
+        count_matches: false,
+    };
+    let first = store.query_index_page(&request).unwrap().unwrap();
+    request.after = first.rows.last().cloned();
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    index.borrow_mut().captured = Some(captured.clone());
+    let second = store.query_index_page(&request).unwrap().unwrap();
+    assert_eq!(second.rows.len(), 100);
+    assert_eq!(second.rows[0].path, "tasks/0101.md");
+    assert!(!second.has_more);
+    let queries: Vec<_> = captured
+        .borrow()
+        .iter()
+        .filter(|(sql, _)| sql.contains("FROM st_qrecord q JOIN st_rec r"))
+        .cloned()
+        .collect();
+    assert_eq!(queries.len(), 2, "preflight and data reads");
+    for (sql, params) in queries {
+        let plan = explain_details(&index, &sql, &params);
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("st_qrecord_path (path>?)")),
+            "a later page must seek to its cursor: {plan:?}"
+        );
+    }
+}
+
 #[test]
 fn filtered_asc_mtime_continuation_seeks_sort_and_path_within_fixed_kind() {
     let mut rows = Vec::with_capacity(200);
@@ -1304,29 +1451,6 @@ fn filtered_asc_mtime_continuation_seeks_sort_and_path_within_fixed_kind() {
     let state = store.query_index_state().unwrap().unwrap();
     let captured = Rc::new(RefCell::new(Vec::new()));
     index.borrow_mut().captured = Some(captured.clone());
-
-    let explain_details = |sql: &str, params: &[SqlValue]| -> Vec<String> {
-        let res = index
-            .borrow_mut()
-            .inner
-            .run(&Batch {
-                mode: BatchMode::Autocommit,
-                stmts: vec![Stmt::new(
-                    format!("EXPLAIN QUERY PLAN {sql}"),
-                    params.to_vec(),
-                )],
-            })
-            .unwrap();
-        let cols = usize::try_from(res[0].columns).unwrap();
-        res[0]
-            .values
-            .chunks_exact(cols)
-            .filter_map(|row| match &row[cols - 1] {
-                SqlValue::Text(t) => Some(t.clone()),
-                _ => None,
-            })
-            .collect()
-    };
 
     // 1) `has(file.mtime)` + `file.mtime ASC`: exact pagination and continuation seeks `(sort, path)` within `kind=?`.
     let has_mtime = QueryPredicate::Not(Box::new(QueryPredicate::Compare {
@@ -1371,7 +1495,7 @@ fn filtered_asc_mtime_continuation_seeks_sort_and_path_within_fixed_kind() {
                 .collect();
             assert!(!stmts.is_empty());
             for (sql, params) in stmts {
-                let details = explain_details(&sql, &params);
+                let details = explain_details(&index, &sql, &params);
                 assert!(
                     details.iter().any(|d| {
                         d.contains("COVERING INDEX st_qmtime_asc (kind=? AND (sort,path)>(?,?))")
@@ -1439,7 +1563,7 @@ fn filtered_asc_mtime_continuation_seeks_sort_and_path_within_fixed_kind() {
                 .collect();
             assert!(!stmts.is_empty());
             for (sql, params) in stmts {
-                let details = explain_details(&sql, &params);
+                let details = explain_details(&index, &sql, &params);
                 assert!(
                     details.iter().any(|d| {
                         d.contains("COVERING INDEX st_qmtime_asc (kind=? AND sort=? AND path>?)")

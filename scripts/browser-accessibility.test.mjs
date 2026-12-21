@@ -387,7 +387,9 @@ async function auditPortalRecovery() {
     assert.match(await page.getByRole("alert").innerText(), /Sign-in was cancelled/, "successful config preserves authentication return errors");
     configFails = true;
     await page.reload();
-    await page.getByRole("alert").waitFor();
+    // The reloaded URL still carries auth_error, so its alert can render before the
+    // failed config request replaces it: wait for the configuration failure itself.
+    await page.getByRole("alert").filter({ hasText: "Something went wrong on mdbase. Try again." }).waitFor();
     assert.equal(await page.getByRole("alert").innerText(), "Something went wrong on mdbase. Try again.", "configuration failure remains visible");
     await page.close();
   }

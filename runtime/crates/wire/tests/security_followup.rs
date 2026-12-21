@@ -5,6 +5,7 @@ use mdbn_wire::entry::HeadWitness;
 use mdbn_wire::envelope::{Item, ItemKind};
 use mdbn_wire::hash::{CHAIN_ZERO, h};
 use mdbn_wire::policy::{CpKeyRevoke, RootHandover, client_fingerprint};
+use mdbn_wire::schema::Wire;
 use mdbn_wire::snapshot::ctl_chain_next;
 
 fn approval_item() -> Item {
@@ -42,6 +43,34 @@ fn grant_approval_is_a_sealed_control_log_item() {
     let mut bad = approval_item();
     bad.sig = None;
     assert!(bad.check_shape().is_err(), "signed");
+}
+
+#[test]
+fn an_ephemeral_message_may_be_signed() {
+    let mut item = Item {
+        kind: ItemKind::Ephemeral,
+        collection: B16([1; 16]),
+        seq: None,
+        prev: None,
+        epoch: Some(1),
+        signer: Some(B16([3; 16])),
+        salt: Some(B16([4; 16])),
+        idem: None,
+        refs: None,
+        stream: Some(B16([6; 16])),
+        body: Bytes(vec![1]),
+        sig: None,
+    };
+    assert!(item.check_shape().is_ok(), "presence: unsigned");
+    item.sig = Some(B64([5; 64]));
+    assert!(item.check_shape().is_ok(), "room: signed");
+    assert_eq!(
+        Item::from_bytes(&item.to_bytes().unwrap()).unwrap(),
+        item,
+        "the signature survives the round trip"
+    );
+    item.stream = None;
+    assert!(item.check_shape().is_err(), "stream required");
 }
 
 #[test]

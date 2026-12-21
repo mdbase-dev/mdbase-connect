@@ -1,5 +1,6 @@
 //! Checking changed paths and emitting their observations.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 /// What a path named by the store or the watcher turned out to be.
@@ -11,6 +12,13 @@ pub(super) enum Found {
     Folder,
     /// A file, or anything else the check handled itself.
     Other,
+}
+
+enum Reoffer {
+    Emit(Observation),
+    Gone,
+    Skip,
+    BudgetFull,
 }
 
 impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
@@ -69,6 +77,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             },
         );
         out.push(Observation {
+            from_replaced_file: false,
             token: ObservationId(token),
             path: path.to_string(),
             base,
@@ -81,110 +90,196 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
 
     /// Redeliver stable ordinary text evidence with its ORIGINAL token/base.
     /// Missing dependency deferral must not consume it or mint a fresh attempt.
-    pub(super) async fn reoffer_outstanding(&self, out: &mut Vec<Observation>) -> StoreResult<()> {
-        const MAX: usize = 64;
+    /// Deferred resource observations are reoffered first (up to the resource
+    /// batch limit) so a large deferred resource set is not starved behind
+    /// ordinary deferred documents.
+    pub(super) async fn reoffer_outstanding(
+        &mut self,
+        out: &mut Vec<Observation>,
+    ) -> StoreResult<()> {
+        // Allow one over the inventory cap so over-limit resource sets still
+        // reach the replica intact and keep their explicit limit diagnostic.
+        const RESOURCE_MAX: usize = mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY + 1;
+        const ORDINARY_MAX: usize = 64;
         const BYTES: usize = 8 * 1024 * 1024;
+        let already_out: BTreeSet<u64> = out.iter().map(|v| v.token.0).collect();
         let mut bytes = 0usize;
-        let mut count = 0usize;
-        for (id, o) in self.outstanding.iter().take(4096) {
-            if o.evidence.is_some()
-                || (!o.resource_requested && !o.deferred)
-                || out.iter().any(|v| v.token == ObservationId(*id))
+        let mut resource_count = 0usize;
+        let mut budget_full = false;
+        let mut gone = Vec::new();
+        for (id, o) in &self.outstanding {
+            if !o.resource_requested
+                || o.evidence.is_some()
+                || already_out.contains(id)
                 || self.dirty.get(&o.path).is_some_and(|due| *due > self.now())
             {
                 continue;
             }
-            if count == MAX {
+            if resource_count == RESOURCE_MAX {
                 break;
             }
-            if let Some(from) = &o.moved_from {
-                let from = Self::rel(from)?;
-                match self.observe_io(|| self.p.stat(&from)).await? {
-                    Err(e) if e.is_not_found() => {}
-                    _ => continue,
+            match self.reoffer_one(*id, o, &mut bytes, BYTES).await? {
+                Reoffer::Emit(obs) => {
+                    out.push(obs);
+                    resource_count += 1;
+                }
+                Reoffer::Gone => gone.push(*id),
+                Reoffer::Skip => {}
+                Reoffer::BudgetFull => {
+                    budget_full = true;
+                    break;
                 }
             }
-            let now = match &o.known_after {
-                Some(expected) => {
-                    let path = Self::rel(&o.path)?;
-                    let meta = match self.observe_io(|| self.p.stat(&path)).await? {
-                        Ok(meta) if meta.kind == FileKind::File => meta,
-                        _ => continue,
-                    };
-                    if !o.resource_requested
-                        && let Some((digest, size, class)) = o.attachment
-                    {
-                        if !Self::meta_unchanged(expected, &meta) {
-                            continue;
-                        }
-                        out.push(Observation {
-                            token: ObservationId(*id),
-                            path: o.path.clone(),
-                            base: o.base,
-                            now: Some(Observed::Attachment {
-                                digest,
-                                size,
-                                class,
-                            }),
-                            moved_from: o.moved_from.clone(),
-                            provenance: Provenance::Normal,
-                        });
-                        count += 1;
-                        continue;
-                    }
-                    if meta.size > 1024 * 1024 {
-                        continue;
-                    }
-                    let read = match self.observe_io(|| self.p.read(&path)).await? {
-                        Ok(read) if read.meta == meta && read.bytes.len() <= 1024 * 1024 => read,
-                        _ => continue,
-                    };
-                    let hash = revision(&read.bytes);
-                    if hash != expected.rev {
-                        continue;
-                    }
-                    let seen = Seen {
-                        rev: hash,
-                        meta: read.meta,
-                        body: Body::Bytes(read.bytes),
-                    };
-                    let observed = self.observed(&o.path, &seen);
-                    let size = usize::try_from(meta.size).map_err(|_| StoreError::Full)?;
-                    if bytes.saturating_add(size) > BYTES {
-                        break;
-                    }
-                    bytes += size;
-                    Some(observed)
-                }
-                None => {
-                    let path = Self::rel(&o.path)?;
-                    match self.observe_io(|| self.p.stat(&path)).await? {
-                        Err(e) if e.is_not_found() => None,
-                        _ => continue,
-                    }
-                }
-            };
-            out.push(Observation {
-                token: ObservationId(*id),
-                path: o.path.clone(),
-                base: o.base,
-                now,
-                moved_from: o.moved_from.clone(),
-                provenance: Provenance::Normal,
-            });
-            count += 1;
         }
+        let mut ordinary_count = 0usize;
+        let mut capped = budget_full;
+        let mut remaining = 0usize;
+        for (id, o) in self
+            .outstanding
+            .iter()
+            .filter(|(_, o)| !o.resource_requested)
+        {
+            if o.evidence.is_some()
+                || !o.deferred
+                || already_out.contains(id)
+                || self.dirty.get(&o.path).is_some_and(|due| *due > self.now())
+            {
+                continue;
+            }
+            if capped || ordinary_count == ORDINARY_MAX {
+                capped = true;
+                remaining += 1;
+                continue;
+            }
+            match self.reoffer_one(*id, o, &mut bytes, BYTES).await? {
+                Reoffer::Emit(obs) => {
+                    out.push(obs);
+                    ordinary_count += 1;
+                }
+                Reoffer::Gone => gone.push(*id),
+                Reoffer::Skip => {}
+                Reoffer::BudgetFull => {
+                    capped = true;
+                    remaining += 1;
+                }
+            }
+        }
+        for id in gone {
+            self.take_outstanding(id);
+        }
+        self.deferred_ordinary_more = remaining;
         Ok(())
     }
 
+    async fn reoffer_one(
+        &self,
+        id: u64,
+        o: &Outstanding,
+        bytes: &mut usize,
+        max_bytes: usize,
+    ) -> StoreResult<Reoffer> {
+        if let Some(from) = &o.moved_from {
+            let from = Self::rel(from)?;
+            match self.observe_io(|| self.p.stat(&from)).await? {
+                Err(e) if e.is_not_found() => {}
+                _ => return Ok(Reoffer::Skip),
+            }
+        }
+        let now = match &o.known_after {
+            Some(expected) => {
+                let path = Self::rel(&o.path)?;
+                let meta = match self.observe_io(|| self.p.stat(&path)).await? {
+                    Ok(meta) if meta.kind == FileKind::File => meta,
+                    Err(e)
+                        if e.is_not_found()
+                            && o.evidence.is_none()
+                            && o.base.is_none()
+                            && o.moved_from.is_none()
+                            && !self.disk.contains_key(&o.path)
+                            && !self.seen.contains_key(&o.path) =>
+                    {
+                        return Ok(Reoffer::Gone);
+                    }
+                    _ => return Ok(Reoffer::Skip),
+                };
+                if !o.resource_requested
+                    && let Some((digest, size, class)) = o.attachment
+                {
+                    if !Self::meta_unchanged(expected, &meta) {
+                        return Ok(Reoffer::Skip);
+                    }
+                    return Ok(Reoffer::Emit(Observation {
+                        from_replaced_file: false,
+                        token: ObservationId(id),
+                        path: o.path.clone(),
+                        base: o.base,
+                        now: Some(Observed::Attachment {
+                            digest,
+                            size,
+                            class,
+                        }),
+                        moved_from: o.moved_from.clone(),
+                        provenance: Provenance::Normal,
+                    }));
+                }
+                if meta.size > 1024 * 1024 {
+                    return Ok(Reoffer::Skip);
+                }
+                let read = match self.observe_io(|| self.p.read(&path)).await? {
+                    Ok(read) if read.meta == meta && read.bytes.len() <= 1024 * 1024 => read,
+                    _ => return Ok(Reoffer::Skip),
+                };
+                let hash = revision(&read.bytes);
+                if hash != expected.rev {
+                    return Ok(Reoffer::Skip);
+                }
+                let seen = Seen {
+                    rev: hash,
+                    meta: read.meta,
+                    body: Body::Bytes(read.bytes),
+                };
+                let observed = self.observed(&o.path, &seen);
+                let size = usize::try_from(meta.size).map_err(|_| StoreError::Full)?;
+                if bytes.saturating_add(size) > max_bytes {
+                    return Ok(Reoffer::BudgetFull);
+                }
+                *bytes += size;
+                Some(observed)
+            }
+            None => {
+                let path = Self::rel(&o.path)?;
+                match self.observe_io(|| self.p.stat(&path)).await? {
+                    Err(e) if e.is_not_found() => None,
+                    _ => return Ok(Reoffer::Skip),
+                }
+            }
+        };
+        Ok(Reoffer::Emit(Observation {
+            from_replaced_file: false,
+            token: ObservationId(id),
+            path: o.path.clone(),
+            base: o.base,
+            now,
+            moved_from: o.moved_from.clone(),
+            provenance: Provenance::Normal,
+        }))
+    }
+
     /// Is an outstanding observation already reporting exactly this?
-    pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
+    fn reported_observation(&self, path: &str, rev: Option<Hash>) -> Option<(u64, &Outstanding)> {
         self.outstanding_at
-            .get(path)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| self.outstanding.get(t))
-            .any(|o| o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+            .get(path)?
+            .iter()
+            .rev()
+            .find_map(|token| {
+                let o = self.outstanding.get(token)?;
+                (o.known_after.as_ref().map(|k| k.rev) == rev && o.evidence.is_none())
+                    .then_some((*token, o))
+            })
+    }
+
+    pub(super) fn already_reported(&self, path: &str, rev: Option<Hash>) -> bool {
+        self.reported_observation(path, rev).is_some()
     }
 
     /// Compare what `path` holds with what the store knows and report a
@@ -192,6 +287,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     /// place of a `stat` (the walk lists only supported names). Returns what
     /// the path turned out to be, so a folder named by an event can be
     /// expanded to its files.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn check_path(
         &mut self,
         path: &str,
@@ -200,7 +296,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         out: &mut Vec<Observation>,
         quiet_recheck: bool,
         listed: Option<FileMeta>,
-    ) -> StoreResult<Found> {
+        editor_read: bool,
+    ) -> ReadResult<Found> {
         let rp = Self::rel(path)?;
         let stat = match listed {
             Some(meta) => Ok(meta),
@@ -236,7 +333,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 self.stats.unsupported_paths.remove(path);
                 None
             }
-            Err(e) => return Err(fs_err(e)),
+            Err(e) => return Err(ReadError::File(e)),
         };
         // Start the evidence window at original stat completion: suspended
         // host IO can itself take longer than the missing/move window.
@@ -248,6 +345,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.forget_seen(changes, path);
             if known.is_none() && was_seen && !self.already_reported(path, None) {
                 self.emit(changes, out, path, None, None, None, None)?;
+            } else if known.is_none() && !was_seen {
+                self.retire_uncommitted_outstanding(path);
             }
             if let Some(k) = known
                 && !self.missing.contains_key(path)
@@ -285,9 +384,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             );
         }
         // It exists: not missing (any more).
-        if self.missing.remove(path).is_some() {
-            // Came back (vim-style save, swap window): compare as usual.
-        }
+        // A returned file can satisfy a conditional publish which failed while
+        // it was away, even when its contents and metadata are unchanged.
+        let returned = self.missing.remove(path).is_some();
         let revalidate_resource = known.as_ref().is_some_and(|known| {
             self.outstanding_at
                 .get(path)
@@ -303,6 +402,8 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         if let Some(k) = &known
             && Self::meta_unchanged(k, &meta)
             && !revalidate_resource
+            && !returned
+            && !editor_read
         {
             return Ok(found);
         }
@@ -310,12 +411,40 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             return Ok(found);
         };
         let rev = seen.rev;
+        if editor_read && let Some((token, original)) = self.reported_observation(path, Some(rev)) {
+            if original.moved_from.is_some() {
+                // The move token also acknowledges the old source's absence.
+                // Only the destination has been read in this exchange.
+                self.emit(
+                    changes,
+                    out,
+                    path,
+                    known.as_ref().map(|k| k.rev),
+                    Some(seen),
+                    None,
+                    known.and_then(|k| k.id),
+                )?;
+            } else {
+                out.push(Observation {
+                    from_replaced_file: false,
+                    token: ObservationId(token),
+                    path: path.into(),
+                    base: original.base,
+                    now: Some(self.observed(path, &seen)),
+                    moved_from: None,
+                    provenance: Provenance::Normal,
+                });
+            }
+            return Ok(found);
+        }
         match known {
             Some(k) if k.rev == rev => {
                 // Same bytes, new metadata (touch, our swap): just remember it.
                 let st = self.state_from(k.id, rev, &seen.meta, k.ours);
                 self.set_disk(changes, path, Some(st));
-                if revalidate_resource && !self.already_reported(path, Some(rev)) {
+                if (editor_read || returned || revalidate_resource)
+                    && !self.already_reported(path, Some(rev))
+                {
                     self.emit(changes, out, path, Some(k.rev), Some(seen), None, k.id)?;
                 }
             }
@@ -367,7 +496,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         path: &str,
         rp: &RelPath,
         meta: &FileMeta,
-    ) -> StoreResult<Option<Seen>> {
+    ) -> ReadResult<Option<Seen>> {
         if let Some(class) = self.attachment_class(path, meta.size) {
             // Hashed before with the same size, times and file ID: the same
             // policy that lets a known file skip its read (`meta_unchanged`).
@@ -411,7 +540,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                     .insert(path.to_string(), self.now() + self.cfg.missing_recheck_ms);
                 return Ok(None);
             }
-            Err(e) => return Err(fs_err(e)),
+            Err(e) => return Err(ReadError::File(e)),
         };
         self.stats.files_read += 1;
         // Changed while we read: wait for quiet again.

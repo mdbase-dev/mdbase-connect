@@ -14,7 +14,8 @@ import type { DatabasePool } from "../../database-types.js";
 import { pipeSubject, type RelayBroker, type RelayBrokerBinding } from "../relay/relay-broker.js";
 import { currentRelayGeneration } from "../relay/relay-compatibility.js";
 import { tokenHash } from "../../security.js";
-import { nativeAdmission } from "./native-grant-target.js";
+import { nativeAdmission, type NativeAdmission } from "./native-grant-target.js";
+import type { EgressMeter } from "../usage/egress.js";
 
 export const NOISE_PIPE_CAPABILITY = "noise_pipe_v1";
 const PIPE_FRAME_MAGIC = Buffer.from("MDBN");
@@ -83,6 +84,17 @@ export class NoisePipes {
     this.sweeper.unref();
   }
 
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number> {
+    let pipes = 0;
+    let maxBufferedBytes = 0;
+    for (const [socket, state] of this.sockets) {
+      pipes += state.pipes.size;
+      maxBufferedBytes = Math.max(maxBufferedBytes, socket.bufferedAmount);
+    }
+    return { sockets: this.sockets.size, pipes, max_socket_buffered_bytes: maxBufferedBytes };
+  }
+
   close(): void {
     clearInterval(this.sweeper);
     for (const socket of [...this.sockets.keys()]) void this.detach(socket, "relay_closing");
@@ -97,6 +109,14 @@ export class NoisePipes {
     const open = await this.broker.subscribePipe(pipeSubject("open", connectorId, generation), (data) => {
       void this.open(socket, data).catch(() => undefined);
     });
+    // A socket that closed while the bind was in flight has already emitted
+    // `close`, so the listener below would never run and the entry (with the
+    // socket and its subscription) would stay in `sockets` for the process's life.
+    // A concurrent attach may also have installed its binding during subscribe.
+    if (socket.readyState !== 1 || this.sockets.has(socket)) {
+      await open.close();
+      return;
+    }
     this.sockets.set(socket, { connectorId, generation, deviceId, open, pipes: new Map() });
     socket.once("close", () => void this.detach(socket, "connector_offline"));
   }
@@ -144,6 +164,13 @@ export class NoisePipes {
       return this.broker.publishPipe(toClient, closeFrame("connector_busy"));
     }
     const inbound = await this.broker.subscribePipe(pipeSubject(pipeId, "device"), (message) => this.fromClient(socket, pipeId, message));
+    // The socket may have detached (or been re-attached) while the subscription
+    // was in flight. A pipe added to a state no longer in `sockets` would keep its
+    // subscription for the process's life, out of reach of detach() and sweep().
+    if (this.sockets.get(socket) !== state || socket.readyState !== 1) {
+      await inbound.close();
+      return this.broker.publishPipe(toClient, closeFrame("connector_offline"));
+    }
     const at = this.now();
     state.pipes.set(pipeId, { grantId, socket, inbound, openedAt: at, lastActivity: at, handshaken: false });
     socket.send(JSON.stringify({ type: "pipe_open", pipe_id: pipeId, collection_id: collectionId, grant_id: grantId }));
@@ -250,11 +277,17 @@ const CLOSE_CODES: Readonly<Record<string, number>> = {
  */
 export function registerNoisePipeClientRoute(
   app: FastifyInstance,
-  options: { db: DatabasePool; broker: RelayBroker; limits?: NoisePipeLimits }
+  options: { db: DatabasePool; broker: RelayBroker; egress: EgressMeter; limits?: NoisePipeLimits }
 ): void {
   const limits = options.limits ?? DEFAULT_NOISE_PIPE_LIMITS;
   const revalidations = new Map<string, { pipes: Set<(reason: string, deviceReason: string) => void>; timer: NodeJS.Timeout }>();
   app.get("/v1/next/relay/client", { websocket: true }, (socket) => {
+    // The client's application, once admission has found it: its bundle family.
+    let bundle = "";
+    const send = (data: string | Buffer) => {
+      options.egress.add("ws", "pipe.device_to_client.sent", Buffer.byteLength(data), bundle);
+      socket.send(data);
+    };
     let pipeId: string | undefined;
     let inbound: RelayBrokerBinding | undefined;
     let opened = false;
@@ -279,7 +312,7 @@ export function registerNoisePipeClientRoute(
       if (reason && socket.readyState < 2) {
         const code = CLOSE_CODES[reason] ?? 4000;
         if (socket.readyState === 1) {
-          socket.send(JSON.stringify({ type: "pipe_close", ...(pipeId ? { pipe_id: pipeId } : {}), reason }));
+          send(JSON.stringify({ type: "pipe_close", ...(pipeId ? { pipe_id: pipeId } : {}), reason }));
         }
         socket.close(code, reason);
       }
@@ -292,6 +325,7 @@ export function registerNoisePipeClientRoute(
     };
     socket.once("close", () => finish());
     socket.on("message", (raw: Buffer, isBinary: boolean) => {
+      options.egress.add("ws", "pipe.client_to_device.received", raw.length, bundle);
       if (!alive()) return;
       if (opened && pipeId) {
         if (!isBinary || raw.length > MAX_PIPE_PAYLOAD) return closeWith("invalid_frame");
@@ -314,9 +348,11 @@ export function registerNoisePipeClientRoute(
         || typeof auth.device !== "string" || typeof auth.device_noise_pk !== "string" || !/^[0-9a-f]{64}$/.test(auth.device_noise_pk)) {
         return closeWith("unauthenticated");
       }
-      const connectorId = await admission(auth.access_token, auth.collection, auth.grant, auth.device);
+      const admitted = await admission(auth.access_token, auth.collection, auth.grant, auth.device);
       if (!alive()) return;
-      if (!connectorId) return closeWith("grant_inactive");
+      if (admitted.status !== "admitted") return closeWith(admitted.status);
+      const connectorId = admitted.connectorId;
+      bundle = admitted.bundle;
       const generation = await currentRelayGeneration(options.db, connectorId);
       if (!alive()) return;
       if (!generation) return closeWith("connector_offline");
@@ -327,9 +363,9 @@ export function registerNoisePipeClientRoute(
         if (message[0] === OPENED && !opened) {
           clearTimeout(openTimer);
           opened = true;
-          socket.send(JSON.stringify({ type: "pipe_opened", pipe_id: id }));
+          send(JSON.stringify({ type: "pipe_opened", pipe_id: id }));
         } else if (message[0] === DATA && opened) {
-          socket.send(Buffer.from(message.subarray(1)));
+          send(Buffer.from(message.subarray(1)));
         } else if (message[0] === CLOSE) {
           closeWith(Buffer.from(message.subarray(1)).toString("utf8"));
         }
@@ -351,18 +387,20 @@ export function registerNoisePipeClientRoute(
     }
   });
 
-  /** The connector to open the pipe on, or null to refuse. */
-  async function admission(token: string, collection: string, grant: string, device: string): Promise<string | null> {
-    const legacy = await options.db.query<{ connector_id: string }>(
-      `SELECT col.connector_id
+  /** The connector to open the pipe on and the client's bundle family, or why admission failed. */
+  async function admission(token: string, collection: string, grant: string, device: string): Promise<NativeAdmission> {
+    const legacy = await options.db.query<{ connector_id: string; application_family: string | null; token_expired?: boolean }>(
+      `SELECT col.connector_id, app.family_identity AS application_family,
+              (tok.expires_at <= now()) AS token_expired
        FROM access_tokens tok
        JOIN grants g ON g.id = tok.grant_id
+       LEFT JOIN applications app ON app.id = g.application_id
        JOIN users u ON u.id = g.user_id
        JOIN collections col ON col.id = g.collection_id
        JOIN next_grant_client_keys k ON k.grant_id = g.id
        LEFT JOIN next_collections nc ON nc.collection_id = col.local_id
        LEFT JOIN next_grant_bindings binding ON binding.grant_id = g.id
-       WHERE tok.token_hash = $1 AND tok.expires_at > now() AND tok.revoked_at IS NULL
+       WHERE tok.token_hash = $1 AND tok.revoked_at IS NULL
          AND COALESCE(binding.log_grant_id, g.id)::text = $3
          AND (nc.runtime IS DISTINCT FROM 'next' OR binding.active = true)
          AND g.revoked_at IS NULL AND g.activated_at IS NOT NULL
@@ -371,7 +409,11 @@ export function registerNoisePipeClientRoute(
          AND col.present = true AND col.authority_state = 'active'`,
       [tokenHash(token), collection, grant]
     );
-    if (legacy.rows[0]) return legacy.rows[0].connector_id;
+    if (legacy.rows[0]) {
+      return legacy.rows[0].token_expired
+        ? { status: "token_expired" }
+        : { status: "admitted", connectorId: legacy.rows[0].connector_id, bundle: legacy.rows[0].application_family ?? "" };
+    }
     // A Private native collection: only a current serving device of the granting account.
     return nativeAdmission(options.db, tokenHash(token), collection, grant, device);
   }
@@ -387,7 +429,10 @@ export function registerNoisePipeClientRoute(
         if (verifying) return;
         verifying = true;
         void admission(token, collection, grant, device).then((current) => {
-          if (current !== connector) for (const close of pipes) close("grant_inactive", "grant_revoked");
+          if (current.status === "admitted" && current.connectorId === connector) return;
+          const clientReason = current.status === "token_expired" ? "token_expired" : "grant_inactive";
+          const deviceReason = current.status === "token_expired" ? "token_expired" : "grant_revoked";
+          for (const close of pipes) close(clientReason, deviceReason);
         }, () => {
           for (const close of pipes) close("connector_offline", "authorization_unavailable");
         }).finally(() => { verifying = false; });

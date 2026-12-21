@@ -59,12 +59,6 @@ export function parseRecordSource(source: string): ParsedRecordSource {
   return { frontmatter: (value ?? {}) as JsonObject, body: parts.body };
 }
 
-export function composeRecordSource(frontmatter: JsonObject, body: string): string {
-  if (Object.keys(frontmatter).length === 0) return body;
-  const document = new Document(frontmatter);
-  return `---\n${document.toString({ lineWidth: 0 })}---\n${body}`;
-}
-
 function sourceParts(source: string): {
   bom: string;
   opening: string;

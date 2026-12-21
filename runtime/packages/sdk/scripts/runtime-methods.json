@@ -1,6 +1,6 @@
 {
   "source": {
-    "commit": "c106d4a6b427e2b9b39e725e5053d119d76833fd",
+    "commit": "39a2588327a3c5aee9751b7f0ce91c75e9e8f8d8",
     "path": "runtime/crates/replica/src/frames.rs"
   },
   "methods": [
@@ -53,6 +53,9 @@
     "reject_device",
     "resolve_hold",
     "resolve_links",
+    "room_join",
+    "room_leave",
+    "room_send",
     "set_materialization",
     "submit",
     "subscribe",
@@ -61,6 +64,7 @@
     "subscribe_presence",
     "subscribe_status",
     "unsubscribe",
+    "unsubscribe_presence",
     "upload_chunk",
     "validate"
   ]

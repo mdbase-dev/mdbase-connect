@@ -5,6 +5,72 @@
 //! and advances the two versions, retaining the rest of that profile.
 use super::*;
 
+const TASK_SEED_TARGET: &str = "_types/task.md";
+
+pub(crate) fn is_task_seed(pack_id: &str, resource: &PackResource) -> bool {
+    pack_id == "tasknotes.task"
+        && resource.target == TASK_SEED_TARGET
+        && resource.kind == "type"
+        && resource.mode == Mode::Seed
+}
+
+// Inspect declarations even when a schema error or a missing older contract
+// prevents the existing type from appearing in the compiled catalog.
+pub(crate) fn task_type_paths(state: &dyn StateView) -> impl Iterator<Item = String> + '_ {
+    let folder = format!("{}/", state.catalog().settings().types_folder);
+    state.resource_paths().into_iter().filter_map(move |path| {
+        if !path.starts_with(&folder) || !path.ends_with(".md") {
+            return None;
+        }
+        let source = state.resource(&path)?;
+        let fm = split_frontmatter(&source)?;
+        let bindings = fm.get("implements")?.as_list()?;
+        (fm.get("kind").and_then(Value::as_str) == Some("mdbase.type")
+            && bindings.iter().any(|binding| {
+                binding.get("contract").and_then(Value::as_str) == Some("tasknotes.task")
+            }))
+        .then_some(path)
+    })
+}
+
+/// Keep a seed redirected to the existing TaskNotes type. The stock document
+/// would change the type's identity and membership rules, even in an empty collection.
+pub(super) fn plan_redirected_task_seed(
+    state: &dyn StateView,
+    resource: &PackResource,
+    live: &str,
+    fits: &dyn Fn(&str, ImplementationScope) -> bool,
+    plan: &mut PlannedResource,
+) {
+    let mut paths = task_type_paths(state);
+    let sole_type = paths.next().as_deref() == Some(plan.target.as_str()) && paths.next().is_none();
+    if sole_type && fits(live, ImplementationScope::Target) {
+        plan.action = Action::Preserve;
+        return;
+    }
+    let source = Document::parse(live, RecordFormat::Markdown);
+    if sole_type
+        && predecessor("tasknotes.task", resource).is_some()
+        && matches!(
+            source.frontmatter().get("x-tasknotes-generator"),
+            Some(Value::Map(_))
+        )
+        && let Some(document) = upgrade_bound_task_type(&source)
+        && fits(&document, ImplementationScope::Target)
+    {
+        plan.action = Action::Update;
+        plan.document = Some(document);
+        plan.origin = Some(resource.digest);
+        return;
+    }
+    plan.action = Action::Conflict;
+    plan.requires_manual_resolution = true;
+    plan.reason = Some(format!(
+        "{}: existing TaskNotes types cannot be resolved safely by setup",
+        plan.target
+    ));
+}
+
 pub(crate) struct Predecessor {
     target: &'static str,
     mode: Mode,
@@ -14,7 +80,7 @@ pub(crate) struct Predecessor {
 
 const HISTORY: &[Predecessor] = &[
     Predecessor {
-        target: "_types/task.md",
+        target: TASK_SEED_TARGET,
         mode: Mode::Seed,
         previous: "b38922c8cad6f4a5784c3b445e87916b28c3b153d386a0aaf1c4377378a6ad40",
         desired: "2c2ce46f74e1058556095753dcc7784ba5dd4c997cb6a0791643fbb51e76f3d0",

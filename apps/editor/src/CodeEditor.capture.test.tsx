@@ -3,6 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { describe, expect, it, vi } from "vitest";
 import { CodeEditor } from "./CodeEditor";
+import { AttachmentUploadStopped } from "./AttachmentUpload";
 import { clipboardAttachments } from "./code-editor-file-embeds";
 
 function transfer(files: File[] = [], text = "") {
@@ -18,7 +19,7 @@ const image = () => new File(["pixels"], "image.png", { type: "image/png" });
 function editor(upload?: (file: File) => Promise<string>, readOnly = false) {
   const change = vi.fn();
   const rendered = render(<CodeEditor value={"Before.\n\nAfter."} label="Note body" language="markdown" variant="writer"
-    onChange={change} onUploadAttachment={upload} readOnly={readOnly} />);
+    onChange={change} onUploadAttachment={upload && { requestAccess: async () => true, uploadReference: upload }} readOnly={readOnly} />);
   const body = screen.getByRole("textbox", { name: "Note body" });
   const view = EditorView.findFromDOM(body)!;
   return { ...rendered, body, view, change };
@@ -79,6 +80,18 @@ describe("attachment capture", () => {
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
     expect(upload.mock.calls.map(([file]) => file.name)).toEqual(["one.txt", "two.txt"]);
     expect(view.state.doc.toString()).toBe("Before.\n\n[one](<Attachments/one.txt>)\n\n[two](<Attachments/two.txt>)\n\nAfter.");
+  });
+
+  it("keeps the confirmed link and removes unstarted attachments when a paste is stopped", async () => {
+    const waiting = deferred<string>();
+    const upload = vi.fn().mockResolvedValueOnce("[first](<Attachments/first.txt>)").mockReturnValueOnce(waiting.promise);
+    const { view, body } = editor(upload);
+    fireEvent.paste(body, { clipboardData: transfer(["first.txt", "waiting.txt", "skipped.txt"].map(name => new File(["x"], name))) });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    await act(async () => waiting.reject(new AttachmentUploadStopped("Stopped")));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(view.state.doc.toString()).toContain("[first](<Attachments/first.txt>)");
   });
 
   it("offers retry/remove on network errors and continues other dropped files", async () => {
@@ -167,7 +180,7 @@ describe("attachment capture", () => {
     const { body, view, rerender } = editor(upload);
     fireEvent.paste(body, { clipboardData: transfer([image()]) });
     rerender(<CodeEditor value={"Before.\n\nAfter."} label="Note body" language="markdown" variant="writer"
-      onUploadAttachment={upload} readOnly />);
+      onUploadAttachment={{ requestAccess: async () => true, uploadReference: upload }} readOnly />);
     await act(async () => gate.resolve("![Image](<Attachments/image.png>)"));
     expect(view.state.doc.toString()).toBe("Before.\n\nAfter.");
     expect(screen.queryByRole("button", { name: /Retry upload/ })).not.toBeInTheDocument();

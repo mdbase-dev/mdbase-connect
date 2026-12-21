@@ -22,7 +22,8 @@ const compiled = await build({ entryPoints: [new URL("../src/worker.ts", import.
     b.onLoad({ filter: /.*/, namespace: "native-port" }, () => ({ contents: `export class Engine {
       constructor(storage) { this.f = storage.fixture; this.f.constructs++; this.logBound = false; this.refresh(); }
       open() { this.queued.push({ id: 2, frame: new Uint8Array(${JSON.stringify(read)}) }); }
-      noiseKey() { return false; } serving() { return this.f.serving; }
+      modeServiceReady() { return [Uint8Array.from(${JSON.stringify([...Buffer.from(device.replaceAll("-", ""), "hex")])}), 1]; }
+      noiseKey() { return true; } serving() { return this.f.serving; }
       cacheRecovery() { if (this.f.endFail) throw new Error("synthetic post-sync failure"); return null; }
       appliedHead() { return String(this.f.applied); }
       refresh() { this.queued = [{ id: 1, frame: new Uint8Array(${JSON.stringify(head)}) }]; }
@@ -36,7 +37,7 @@ const { HostedCollection } = await import(`data:text/javascript;base64,${Buffer.
 
 function state() {
   const data = new Map([["service-collection", collection]]);
-  const f = { applied: 5, newHead: false, serving: true, endFail: false, deadline: null, constructs: 0, mints: [], fail: false, duringOpen: null, alarms: [] };
+  const f = { applied: 5, newHead: false, serving: true, endFail: false, deadline: null, constructs: 0, recordReads: 0, mints: [], fail: false, duringOpen: null, alarms: [] };
   let alarm = null;
   const storage = { fixture: f,
     get: async k => Array.isArray(k) ? new Map(k.filter(x => data.has(x)).map(x => [x, data.get(x)])) : data.get(k),
@@ -52,6 +53,8 @@ function actor(t, escrow) {
     wrappedKeys: new Uint8Array([1]), kmsKeyArn: "synthetic", genesis: { seq: 1, item: new Uint8Array([1]), hash: bytes(4) } };
   const custody = cpCustody({ kind: r.kind, roots: [bytes(5)], policyPins: new Uint8Array([1]), verifyOriginal: () => true,
     control: { serviceDevice: async () => {
+      t.f.recordReads++;
+      if (t.f.gone) throw Object.assign(new Error("no current record"), { code: "not_found" });
       if (t.f.fail) throw new Error("synthetic open failure");
       if (t.f.duringOpen) { const fn = t.f.duringOpen; t.f.duringOpen = null; await fn(); }
       return r;
@@ -206,4 +209,90 @@ test("concurrent ready callers share one opener and its retry, not two reservati
   assert.equal(engines[0], engines[1]); assert.equal(t.f.constructs, 1);
   assert.equal(t.f.alarms.filter(at => at === start + 30 * S).length, 1);
   assert.equal(t.alarm(), start + 60 * S);
+});
+
+const serviceToken = "s".repeat(40);
+function servicePost(path, body) {
+  return new Request(`https://w.test/v1/hosted/${path}?collection=${collection}`, {
+    method: "POST", headers: { authorization: `Bearer ${serviceToken}` }, body: JSON.stringify(body),
+  });
+}
+const upgrade = () => new Request(`https://w.test/v1/hosted/app?collection=${collection}`, { headers: { upgrade: "websocket" } });
+
+test("an empty or unrecognized cold actor refuses the upgrade before any side effects", async ctx => {
+  for (const [bound, replica] of [[null, null], [collection, null], [collection, "malformed"], [device, device]]) {
+    const t = state(), o = actor(t, false);
+    t.data.clear();
+    if (bound) t.data.set("service-collection", bound);
+    if (replica) t.data.set("hosted-replica-id", replica);
+    for (const name of ["put", "delete", "sync", "setAlarm", "deleteAlarm"])
+      ctx.mock.method(t.storage, name, () => assert.fail(name));
+    ctx.mock.method(o.custody, "openSealer", () => assert.fail("opened custody"));
+    assert.equal((await o.fetch(upgrade())).status, 404);
+    assert.equal(t.f.recordReads, 0);
+    assert.deepEqual(t.f.mints, []);
+  }
+});
+
+test("cold app upgrade after activation, collection-mode readiness or a legacy open", async () => {
+  for (const bootstrap of ["activate", "collection-mode/ready", "legacy"]) {
+    const t = state();
+    if (bootstrap === "legacy") {
+      t.data.set("hosted-replica-id", device);
+    } else {
+      t.data.clear();
+      const first = actor(t, false);
+      first.env.HOSTED_SERVICE_TOKEN = serviceToken;
+      const body = bootstrap === "activate" ? { collection } : { collection, device, epoch: "1", challenge: "a".repeat(64) };
+      assert.equal((await first.fetch(servicePost(bootstrap, body))).status, 200);
+      assert.equal(t.data.get("collection-mode-device"), device);
+    }
+    const cold = actor(t, false), before = t.f.recordReads;
+    let accepted = 0;
+    cold.ctx.acceptWebSocket = () => { accepted++; };
+    const OriginalResponse = globalThis.Response, originalPair = globalThis.WebSocketPair;
+    globalThis.WebSocketPair = class { 0 = {}; 1 = { serializeAttachment() {} }; };
+    globalThis.Response = class extends OriginalResponse {
+      constructor(body, init) {
+        super(body, init?.status === 101 ? {} : init);
+        if (init?.status === 101) Object.defineProperty(this, "status", { value: 101 });
+      }
+    };
+    try {
+      assert.equal((await cold.fetch(upgrade())).status, 101, bootstrap);
+    } finally {
+      globalThis.Response = OriginalResponse;
+      globalThis.WebSocketPair = originalPair;
+    }
+    assert.equal(accepted, 1);
+    assert.ok(t.f.recordReads > before);
+    assert.equal(t.data.get("collection-mode-device"), device);
+  }
+});
+
+test("a permanent app refusal survives eviction until expiry and service activation can reopen sooner", async ctx => {
+  const set = clock(ctx);
+  const t = state();
+  t.data.set("hosted-replica-id", device);
+  t.f.gone = true;
+  // The real custody retirement enumerates and clears the disposable SQL cache.
+  t.storage.sql = { exec: () => ({ toArray: () => [] }) };
+  t.storage.transactionSync = fn => fn();
+  const first = actor(t, false);
+  const results = await Promise.all([first.fetch(upgrade()), first.fetch(upgrade())]);
+  assert.deepEqual(results.map(r => r.status), [404, 404]);
+  assert.equal(t.f.recordReads, 1);
+  assert.equal(t.alarm(), null);
+  set(start + 59_999);
+  assert.equal((await actor(t, false).fetch(upgrade())).status, 404);
+  assert.equal(t.f.recordReads, 1);
+  set(start + 60_000);
+  assert.equal((await actor(t, false).fetch(upgrade())).status, 404);
+  assert.equal(t.f.recordReads, 2);
+  t.f.gone = false;
+  const approved = actor(t, false);
+  approved.env.HOSTED_SERVICE_TOKEN = serviceToken;
+  assert.equal((await approved.fetch(servicePost("activate", { collection }))).status, 200);
+  assert.equal(t.data.get("collection-mode-device"), device);
+  assert.equal(t.data.has("app-refused-until"), false);
 });

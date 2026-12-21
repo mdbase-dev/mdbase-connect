@@ -152,6 +152,7 @@ pub(super) async fn serve_connect(
     collection: B16,
     devices: [EnrolledKeys; 2],
     challenged: Arc<tokio::sync::Notify>,
+    requests: tokio::sync::mpsc::UnboundedSender<B32>,
 ) {
     let mut mail = Vec::<(B16, Value)>::new();
     loop {
@@ -165,6 +166,10 @@ pub(super) async fn serve_connect(
                 .unwrap();
             let expires = fsutil::now_ms() as i64 + 900_000;
             json!({"token": device_token(device.device.0, device.sign_pk, collection.0, expires), "expires_at": expires})
+        } else if path.ends_with("/private/devices/approval-request") {
+            let bytes = secrets::hex_decode(body["sas_commit"].as_str().unwrap()).unwrap();
+            requests.send(B32(bytes.try_into().unwrap())).unwrap();
+            json!({"requested_at": fsutil::now_ms()})
         } else if path.ends_with("/device-approval/peer") {
             let peer = body["peer"].as_str().unwrap();
             let envelope =
@@ -204,15 +209,20 @@ pub(super) async fn serve_connect(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn approved_private_joiner_restarts_with_offline_edit_and_remote_commits() {
-    private_join_with_history(false).await;
+    private_join_with_history(false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn opening_private_host_trusts_approver_after_commitment_renewal() {
-    private_join_with_history(true).await;
+    private_join_with_history(true, false).await;
 }
 
-async fn private_join_with_history(renewed: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_request_is_not_paused_but_a_legacy_request_can_ask_again() {
+    private_join_with_history(true, true).await;
+}
+
+async fn private_join_with_history(renewed: bool, legacy: bool) {
     let cp = ControlPlane::new(CP_LABEL);
     let log_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let log = format!("http://{}", log_listener.local_addr().unwrap());
@@ -245,16 +255,23 @@ async fn private_join_with_history(renewed: bool) {
         pair(&dir_b, &trust, owner).await,
     );
     let (keys_a, keys_b) = (keys(&a), keys(&b));
-    let commitment = RequesterJournal::new(
+    let mut journal = RequesterJournal::new(
         b.secrets.clone(),
         collection.0,
         owner.0,
         keys_b.device.0,
         b.authority.incarnation().unwrap().epoch,
     )
-    .unwrap()
-    .join_commitment(collection, keys_b, &mut mdbn_local_host::OsEntropy)
     .unwrap();
+    let saved = legacy.then(|| {
+        mdbn_replica::approval::NewDevice::new(collection, keys_b, &mut mdbn_local_host::OsEntropy)
+    });
+    let commitment = match &saved {
+        Some(request) => request.commitment(),
+        None => journal
+            .join_commitment(collection, keys_b, &mut mdbn_local_host::OsEntropy)
+            .unwrap(),
+    };
     let enrol = |keys: &EnrolledKeys, commitment| {
         PolicyOp::DeviceEnrol(DeviceEnrol {
             device: keys.device,
@@ -280,18 +297,20 @@ async fn private_join_with_history(renewed: bool) {
         enrol(&keys_a, None),
     ];
     if renewed {
-        genesis_ops.push(enrol(&keys_b, Some(B32([0x42; 32]))));
+        genesis_ops.push(enrol(&keys_b, Some(B32(commitment))));
     }
     let genesis = cp.policy_item(collection, 1, B32([0; 32]), genesis_ops, 1);
     let pin = mdbn_wire::hash::chain_hash(&genesis);
     create_log(&log, &cp, collection, genesis).await;
     let target = keys_b.device.to_uuid_string();
     let challenged = Arc::new(tokio::sync::Notify::new());
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
     let cp_server = tokio::spawn(serve_connect(
         cp_listener,
         collection,
         [keys_a, keys_b],
         challenged.clone(),
+        requests,
     ));
     open(&a, collection, pin, Origin::Created).await;
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -333,9 +352,104 @@ async fn private_join_with_history(renewed: bool) {
     )
     .unwrap();
     let registration = if renewed {
+        // Expire the initial window without waiting on a real timer. Even a
+        // fresh background loop (an inbox gap) must leave the log alone.
+        if !legacy {
+            journal.start_window(0).unwrap();
+        }
+        open(&b, collection, pin, Origin::Joined).await;
+        // The runtime can reconnect before the independent requester loop runs.
+        // Keep that loop unscheduled while observing the first connected wait.
+        let first_connected = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let status = collection_status(&b).await;
+                if status["sync"]["connection"] == "online"
+                    && status["sync"]["last_error"] == "waiting_for_key"
+                {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the requester did not connect");
+        assert_eq!(first_connected["approval_loading"], true);
+        assert_ne!(first_connected["approval_paused"], true);
+        assert!(first_connected["approval_code"].is_null());
+        assert!(received.try_recv().is_err());
+        if let Some(request) = saved {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    b.requester_once().await;
+                    let status = collection_status(&b).await;
+                    if status["sync"]["last_error"] == "waiting_for_key" {
+                        assert_ne!(status["approval_paused"], true);
+                        assert_ne!(status["approval_loading"], true);
+                        assert!(
+                            status["notices"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|notice| notice["code"] == "approval_request_missing")
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the host never waited for a key");
+            let params = json!({"collection": collection.to_uuid_string()});
+            assert_eq!(
+                control(&b, "device.ask_again", params)
+                    .await
+                    .unwrap_err()
+                    .reason
+                    .as_deref(),
+                Some("approval_request_missing")
+            );
+            assert!(received.try_recv().is_err());
+            journal.save(&request.state()).unwrap();
+            assert_eq!(journal.deadline(), Ok(0));
+        }
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                b.requester_once().await;
+                let status = collection_status(&b).await;
+                if status["approval_paused"] == true {
+                    assert_ne!(status["approval_loading"], true);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the expired request never paused");
+        b.requester_once().await;
+        assert!(received.try_recv().is_err());
+        let params = json!({"collection": collection.to_uuid_string()});
+        assert!(crate::control::PRIVILEGED.contains(&"device.ask_again"));
+        control(&b, "device.ask_again", params.clone())
+            .await
+            .unwrap();
+        let deadline = journal.deadline().unwrap();
+        assert!(deadline > fsutil::now_ms() as u64);
+        assert_eq!(
+            control(&b, "device.ask_again", params)
+                .await
+                .unwrap_err()
+                .reason
+                .as_deref(),
+            Some("approval_not_paused")
+        );
+        b.requester_once().await;
+        assert_eq!(journal.deadline().unwrap(), deadline);
+        let fresh = received.try_recv().unwrap();
+        assert_ne!(fresh, B32(commitment));
+        assert!(received.try_recv().is_err());
         PolicyOp::ApprovalRequest(ApprovalRequest {
             device: keys_b.device,
-            sas_commit: B32(commitment),
+            sas_commit: fresh,
         })
     } else {
         enrol(&keys_b, Some(B32(commitment)))
@@ -361,13 +475,22 @@ async fn private_join_with_history(renewed: bool) {
         .to_cbor(),
     )
     .await;
-    open(&b, collection, pin, Origin::Joined).await;
+    if !renewed {
+        open(&b, collection, pin, Origin::Joined).await;
+    }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let waiting = loop {
         let status_a = collection_status(&a).await;
         let status_b = collection_status(&b).await;
-        if status_b["sync"]["last_error"] == "waiting_for_key" && status_a["state"] == "ready" {
+        if status_b["sync"]["last_error"] == "waiting_for_key"
+            && status_a["state"] == "ready"
+            && status_a["sync"]["confirmed_through"]
+                .as_u64()
+                .unwrap_or_default()
+                > head.head
+            && status_b["sync"]["head_known"].as_u64().unwrap_or_default() > head.head
+        {
             break status_b;
         }
         assert!(
@@ -406,6 +529,39 @@ async fn private_join_with_history(renewed: bool) {
         );
     }
 
+    if renewed {
+        let rt = b.inner.lock().await.hosts[0].runtime().unwrap();
+        let host = HostSession::open(&rt).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let j = RequesterJournal::new(
+                    b.secrets.clone(),
+                    collection.0,
+                    owner.0,
+                    keys_b.device.0,
+                    b.authority.incarnation().unwrap().epoch,
+                )
+                .unwrap();
+                if matches!(
+                    rt.device_approval(crate::runtime::DeviceApprovalOp::Window(
+                        host.id,
+                        Box::new(j),
+                        false
+                    ))
+                    .await,
+                    Some(Ok(crate::runtime::DeviceApprovalReply::Window {
+                        to_log: None,
+                        ..
+                    }))
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("requester never verified its new commitment");
+    }
     let preparing = control(&a, "device.pending", json!({})).await.unwrap();
     assert_eq!(preparing[0]["device"], target);
     assert!(preparing[0]["sas"].is_null());

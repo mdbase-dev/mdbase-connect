@@ -1,34 +1,17 @@
-# File upload attempts and caller-owned recovery
+# SDK file uploads and recovery
 
-`connection.files.upload()` and `uploadStream()` support two optional policies:
-
-- `maxAttempts`: a finite integer from **1 to 10**, counting the first attempt,
-  for each object upload part, framed upload chunk and commit. Set `1` to disable
-  automatic retries of those upload writes. When omitted, existing defaults stay
-  unchanged: **3** object part/commit attempts and **10** framed chunk attempts.
-  This does not change download retry policy or request timeouts/concurrency.
-- `noAutoAbort`: when `true`, do not automatically DELETE an incomplete transfer
-  after failure. Use an explicit `transferId` if the caller needs to track that
-  transfer for later recovery. When omitted or `false`, the existing policy stays
-  unchanged: automatically abort an incomplete SDK-generated transfer; an
-  explicitly caller-keyed transfer was already excluded from that cleanup.
+Pass a `Blob` (including a browser `File`), `Uint8Array` or `ArrayBuffer` to `connection.files.upload(path, source, options)`. The SDK hashes the source, opens a transfer and sends the chunks the replica still needs. A dropped link can resume the same transfer.
 
 ```ts
-const file = await connection.files.uploadStream(path, source, {
-  transferId, // caller-generated UUID, retained before starting
-  maxAttempts: 1,
-  noAutoAbort: true,
+const write = await connection.files.upload("figures/chart.png", image, {
+  signal,
+  onProgress: ({done, total}) => showProgress(done, total),
 });
+const file = await connection.files.settle(write, { signal });
 ```
 
-These options are local SDK behavior, not file permissions or authority, and are
-not sent as extra fields in file protocol requests. Existing approved add/replace
-capabilities, source size/digest validation and original commit receipt validation
-remain required. Successful calls return the actual accepted descriptor.
+`files.settle` returns the `FileView` for the original file ID at the confirmed mutation sequence. Its 30-second default starts after transfer and covers the receipt, local publication when applicable, and readback. Set `timeoutMs` to change the wait. If the deadline expires or another version has replaced the file, the error carries `outcome_unknown` and the original mutation ID. Call `files.settle(write)` again to check the same write.
 
-A rejected call without an original accepted descriptor can leave the remote
-outcome **unknown**, including a commit whose response was lost. Single attempt
-or suppressed cleanup does not prove no effect, rollback or receipt custody.
-The caller must preserve its original attribution and follow its own recovery
-policy; this option does not authorize replay or automatic adoption of later
-metadata. Cleanup/recovery is the caller's responsibility when suppressed.
+The returned `FileWrite` carries the replica's `fileId`. Its confirmation can stay pending while the device is offline. The SDK can generate both the transfer ID and the mutation ID. Pass a `transferId` to identify a resumable transfer, or a `mutationId` to identify the resulting write. For replacement, pass the existing `fileId` and optionally its last known digest as `ifRevision`.
+
+After a transfer error, the SDK attempts cleanup. If the replica accepted commit before its response was lost, the file can already exist. Use the original mutation ID to look up the receipt. [Write tracking and recovery](sdk-writes.md).

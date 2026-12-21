@@ -274,13 +274,14 @@ impl Document {
         self.parsed.as_ref()
     }
 
-    /// The source before the frontmatter block's YAML (byte-order mark and
-    /// opening delimiter).
-    pub(crate) fn prefix(&self) -> &str {
-        match &self.block {
-            Some(b) => &self.source[..b.yaml.start],
-            None => &self.source[..self.body.start],
-        }
+    pub(crate) fn bom_prefix(&self) -> &'static str {
+        if self.bom { BOM } else { "" }
+    }
+
+    pub(crate) fn opening_delimiter(&self) -> &str {
+        self.block
+            .as_ref()
+            .map_or("", |b| &self.source[b.open.clone()])
     }
 
     /// The source between the YAML and the body (the closing delimiter).
@@ -370,6 +371,11 @@ fn first_line_ending(s: &str) -> LineEnding {
         Some(i) if i > 0 && s.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
         _ => LineEnding::Lf,
     }
+}
+
+/// Would a bare Markdown body lose any of its bytes to document framing?
+pub(crate) fn body_needs_block(body: &str, bom_prefix: &str) -> bool {
+    (bom_prefix.is_empty() && body.starts_with(BOM)) || find_frontmatter(body, 0).is_some()
 }
 
 /// Locate Markdown frontmatter starting at `start` (after a byte-order mark).

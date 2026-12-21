@@ -241,6 +241,70 @@ describe("approval collection chooser",()=>{
     expect(screen.getByRole("button",{name:"Open Reader"})).toBeEnabled();
     expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
   });
+  it("opens directly on first-collection creation with a suggested name when an account has no collections", async () => {
+    let selected = false, attested = false, approved = false;
+    let created: { collection_id: string; display_name: string; completed: boolean } | null = null;
+    let available: Array<{ collection_id: string; display_name: string; role: string }> = [];
+    vi.mocked(api).mockReset().mockImplementation(async (path, options) => {
+      if (options?.method === "POST") {
+        if (path.endsWith("/select-account")) { selected = true; attested = true; return {}; }
+        if (path.endsWith("/collections")) {
+          const { display_name } = JSON.parse(String(options.body));
+          created = { collection_id: "col-1", display_name, completed: true };
+          available = [{ collection_id: "col-1", display_name, role: "owner" }];
+          return { collection_id: "col-1" };
+        }
+        if (path.endsWith("/approve")) { approved = true; return {}; }
+        throw new Error(`Unexpected mutation: ${path}`);
+      }
+      return {
+        pairing: {
+          connector_name: "TaskNotes", approved_at: approved ? "2026-12-06T00:00:00Z" : null,
+          installation_device: true, kind: "app-runtime", account_selection_confirmed: selected,
+          attested, fingerprint: attested ? "1234-5678" : null,
+          signed_in_account_email: "new@example.test", account_email: selected ? "new@example.test" : null,
+          app_origin: "https://app.tasknotes.dev", can_create_collection: true,
+          creation: created, selected_collection_id: created?.collection_id ?? null, collections: available
+        }
+      };
+    });
+    render(<Pairing pairingId="first" />);
+    expect(await screen.findByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Open in TaskNotes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("listbox", { name: "Open in TaskNotes" })).not.toBeInTheDocument();
+    expect(screen.queryByText("No collections are available.")).not.toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: "Collection name" });
+    expect(input).toHaveValue("Tasks");
+    const submit = screen.getByRole("button", { name: "Create and open TaskNotes" });
+    expect(submit).toBeEnabled();
+    expect(vi.mocked(api).mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(input, { target: { value: "Tasks" } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "TaskNotes can now use Tasks" })).toBeInTheDocument();
+    expect(vi.mocked(api).mock.calls.filter(([, options]) => options?.method === "POST").map(([path]) => path.split("/").at(-1)))
+      .toEqual(["select-account", "collections", "approve"]);
+  });
+  it("switches to the manual picker without preselecting if a collection is synced while on first-collection setup", async () => {
+    let available: Array<{ collection_id: string; display_name: string; role: string }> = [];
+    vi.mocked(api).mockReset().mockImplementation(async () => ({
+      pairing: {
+        connector_name: "TaskNotes", approved_at: null, installation_device: true, kind: "app-runtime",
+        account_selection_confirmed: false, signed_in_account_email: "new@example.test",
+        app_origin: "https://app.tasknotes.dev", can_create_collection: true, collections: available
+      }
+    }));
+    render(<Pairing pairingId="first" />);
+    expect(await screen.findByRole("heading", { name: "Create your first collection" })).toBeInTheDocument();
+    available = [{ collection_id: "synced-1", display_name: "Obsidian Vault", role: "owner" }];
+    fireEvent(window, new Event("focus"));
+    const option = await screen.findByRole("option", { name: "Obsidian Vault" });
+    expect(option).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("button", { name: "Open TaskNotes" })).toBeDisabled();
+    expect(vi.mocked(api).mock.calls.every(([, options]) => !options?.method)).toBe(true);
+  });
   it.each([["Australia/Melbourne", "Australia/Melbourne"], ["local", null]])("passes the browser time zone %s when creating in pairing", async (reported, expected) => {
     vi.mocked(api).mockReset().mockResolvedValue({ pairing: { ...preparedPairing(), can_create_collection: true } });
     render(<Pairing pairingId="pairing" />);
@@ -288,6 +352,38 @@ describe("approval collection chooser",()=>{
     render(<Pairing pairingId="pairing"/>);
     fireEvent.click(await screen.findByRole("option",{name:"[test] Original Private"}));
   }
+  it("lists the optional Private file actions before approving them", async () => {
+    await privateChoice("native-request", {private_file_actions:["add","move"]});
+    expect(screen.getByText("Add new files")).toBeVisible();
+    expect(screen.getByText("Move and rename files")).toBeVisible();
+    expect(screen.queryByText("Delete files")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    await waitFor(() => {
+      const call = vi.mocked(api).mock.calls.find(([path]) => String(path).endsWith("/approve"));
+      expect(JSON.parse(String(call?.[1]?.body ?? "{}")).private_file_actions).toEqual(["add","move"]);
+    });
+  });
+  it("requires a fresh click when preparation reveals optional Private file actions", async () => {
+    const choice={connector_name:"Reader",approved_at:null,installation_device:true,kind:"app-runtime",attested:true,
+      fingerprint:"1234-5678-1234-5678",account_email:"test@example.test",signed_in_account_email:"test@example.test",
+      return_url:"org.example.reader://signed-in",collections:[{collection_id:"original-private",display_name:"Private notes",role:"owner",kind:"private"}]};
+    let confirmed=false;
+    vi.mocked(api).mockClear();
+    vi.mocked(api).mockImplementation(async path=>{
+      if(String(path).endsWith("/select-account")){confirmed=true;return {ok:true};}
+      if(String(path).endsWith("/approve"))return {ok:true};
+      return {pairing:{...choice,account_selection_confirmed:confirmed,
+        ...(confirmed ? {native_authorization_id:"native-request",private_file_actions:["add"]} : {})}};
+    });
+    render(<Pairing pairingId="pairing"/>);
+    fireEvent.click(await screen.findByRole("option",{name:"Private notes"}));
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    expect(await screen.findByText("Add new files")).toBeVisible();
+    const approvals=()=>vi.mocked(api).mock.calls.filter(([path])=>String(path).endsWith("/approve"));
+    expect(approvals()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button",{name:"Open Reader"}));
+    await waitFor(()=>expect(approvals()).toHaveLength(1));
+  });
   it("uses the SAME chooser/confirm for Private without creating or granting Hosted scopes",async()=>{
     await privateChoice();
     expect(screen.getByRole("option",{name:"[test] Original Private"})).toHaveAttribute("aria-selected","true");

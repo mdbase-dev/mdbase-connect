@@ -21,6 +21,7 @@
  * browser storage can. Apps still need a strict CSP.
  */
 import { isInstallationOwner } from "../app-host/owner.js";
+import type { AppInstallationTimerChannel } from "../app-host/installation-sign-in.js";
 import { mdbaseError } from "../errors.js";
 
 /** The installation's signing identity: one per CP origin and application. */
@@ -51,6 +52,8 @@ export interface StoredAppGrant {
    * consent, which signs refresh requests. Absent in grants stored before it was
    * kept; Connect refuses their refresh, so the app asks for access again. */
   readonly signingPrivateKey?: CryptoKey;
+  /** This grant's push channel registration for timers, kept across token refresh. */
+  readonly timerChannel?: AppInstallationTimerChannel;
   /** The store's local owner, stamped by an owner-labelled store. */
   readonly owner?: string;
 }

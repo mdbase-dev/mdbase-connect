@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
-import { isMdbaseError } from "@mdbase-dev/sdk";
+import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { MdbaseConnectError, type QueryResult } from "./connect-types";
-import type { ConnectionSummary } from "./model";
+import type { CollectionFile, ConnectionSummary } from "./model";
 
 export const CORE_CAPABILITIES: readonly string[] = [
   "collection.inspect", "records.watch", "records.read", "records.query",
@@ -9,19 +9,9 @@ export const CORE_CAPABILITIES: readonly string[] = [
   "collection.read"
 ];
 
-export const TYPE_DEFINITION_CAPABILITIES: readonly string[] = [
-  "definitions.read", "definitions.create", "definitions.update"
-];
-
 export function missingCoreCapabilities(connection: ConnectionSummary | null): string[] {
   return connection?.missingCapabilities?.filter((capability) =>
     CORE_CAPABILITIES.includes(capability)
-  ) ?? [];
-}
-
-export function missingTypeCapabilities(connection: ConnectionSummary | null): string[] {
-  return connection?.missingCapabilities?.filter((capability) =>
-    TYPE_DEFINITION_CAPABILITIES.includes(capability)
   ) ?? [];
 }
 
@@ -38,7 +28,30 @@ export function editorPermissions(connection: ConnectionSummary | null) {
   };
 }
 
+/** Problems constructed by Editor already carry a translated, operation-specific message. */
+export class EditorGatewayError extends MdbaseError {}
+
+/** Only the create itself was refused for its filename. */
+export class OccupiedCreatePath extends MdbaseError {}
+
+/** The replica took the write, but its resulting source could not be established. */
+export class WriteResultUnavailable extends Error {}
+
+export function isSessionBudgetRefusal(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "invalid_request"
+    && "reason" in error && error.reason === "record_session_budget";
+}
+
+/** The foreground wait expired. The original operation can still confirm the exact file. */
+export class UnconfirmedFileUpload extends EditorGatewayError {
+  constructor(mutationId: string, cause: unknown, readonly confirmation: Promise<CollectionFile>) {
+    super({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
+      { mutationId, cause });
+  }
+}
+
 export function gatewayError(error: unknown): string {
+  if (isSessionBudgetRefusal(error)) return t`This note is too large or too many notes are open.`;
   if (error instanceof MdbaseConnectError) {
     if (error.problem.code === "connector_offline") return t`The computer holding this collection is offline.`;
     if (error.problem.recovery === "reauthorize") {
@@ -47,12 +60,31 @@ export function gatewayError(error: unknown): string {
     const diagnostics = formatDiagnosticIssues(connectDiagnostics(error.problem.details));
     if (diagnostics) return diagnostics;
   }
+  if (error instanceof EditorGatewayError) return error.message;
   if (isMdbaseError(error)) {
+    if (error.reason === "native_protection_resolution_required") return t`Resolve this note's protected edit before changing it.`;
     if (error.recovery === "reauthorize") {
       return t`This collection needs authorization again. Choose the collection to continue.`;
     }
     const issues = formatDiagnosticIssues(error.issues);
     if (issues) return issues;
+    switch (error.code) {
+      case "unavailable": return t`The collection could not be reached.`;
+      case "not_found": return t`This item no longer exists.`;
+      case "conflict": return t`This item changed elsewhere. Review the latest version before trying again.`;
+      case "outcome_unknown": return t`Check whether this change went through before trying again.`;
+      case "unauthenticated":
+      case "forbidden": return t`This application does not have permission to make that change.`;
+      case "invalid_record":
+      case "invalid_request": return t`Some information is invalid. Check it and try again.`;
+      case "rate_limited": return t`Wait a moment before trying again.`;
+      case "quota_exceeded": return t`The collection is out of storage space.`;
+      case "too_large": return t`This item exceeds the size limit.`;
+      case "upgrade_required": return t`Update mdbase before trying again.`;
+      case "collection_invalid": return t`The collection needs repair.`;
+      case "cancelled": return t`The operation was cancelled.`;
+      case "internal": return t`The operation could not be completed.`;
+    }
   }
   if (error instanceof Error && error.message.trim()) return error.message;
   return t`The collection could not be reached.`;

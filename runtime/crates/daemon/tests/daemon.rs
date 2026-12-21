@@ -242,6 +242,8 @@ async fn daemon_lifecycle() {
                 include: None,
                 wait: Some(WaitFor::Confirmed),
                 validation: None,
+                source: None,
+                room: None,
             };
             sess.send(&ClientFrame::Request(ClientRequest {
                 id: 1,

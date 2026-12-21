@@ -23,14 +23,27 @@ checks its archive length, SHA256, SHA512, facts, trust module, bundled dependen
 archives and runtime metadata, and verifies the frozen importer/resolution. It
 checks npm's integrity for that exact version and cryptographically verifies its
 npm provenance through the shared SDK publisher verifier, including repository,
-`publish-sdk-npm.yml`, source ref and producer commit. There is no unsigned or
+signer workflow, source ref and producer commit. There is no unsigned or
 off-CI authentication exception.
+
+The committed publication record names its signer, and only two are accepted:
+
+- `publish-sdk-npm.yml` signed every legacy original, from `refs/heads/main` or
+  `refs/tags/v<version>`. It stays valid for those archives after the cutover.
+- `publish-npm.yml`, the unified publisher, is accepted only from its exact
+  `refs/tags/v<version>` run. The npm entry must carry the release record the
+  publisher writes (`mdbaseRelease.commit` equal to the pinned source commit and
+  a `<version>-rc.N` candidate), and the archive must declare
+  `@mdbase-dev/connect-protocol` at the same version with no bundled
+  dependencies.
+
+Any other workflow, repository or ref is refused before a download.
 
 Staging downloads the **same version's** `sdk-v<version>/sdk-staging.tgz` and
 `.sigstore.json`. Both digests must match the release assets. `gh attestation
 verify` authenticates the archive with that bundle against
-`mdbase-dev/mdbase-connect`, `publish-sdk-npm.yml`, the committed publication ref
-and producer commit. A staging install is mechanically derived from the frozen
+`mdbase-dev/mdbase-connect`, the signer workflow named by the committed
+publication record, its ref and producer commit. A staging install is mechanically derived from the frozen
 production lock by substituting only that SDK archive, integrity and actual
 `@mdbase-dev/sdk-staging` file-alias/peer identity; application imports retain
 `@mdbase-dev/sdk`. No archive is rewritten. Production trust cannot be used on staging.
@@ -71,19 +84,30 @@ policy keys are generated or changed by this publisher.
 
 UI uses the exact npm version in `package.json` and SHA512 integrity in the
 ordinary frozen lock. The guard downloads that archive from npmjs, checks its
-identity and integrity, and inventories it. The direct protocol archive must be byte-identical to the
+identity and integrity, and inventories it. For a legacy original, the direct protocol archive must be byte-identical to the
 protocol archive bundled in the authenticated SDK, including the production
 metadata's `bundledDependencies` SHA256 and length. Staging must bundle the same
-protocol bytes. A self-consistent independent manifest/lock change is refused. There are no additional UI, SDK or protocol hash
+protocol bytes.
+
+For a unified original the protocol and UI are members of the same release:
+both are exact npm pins at the SDK version, and the guard checks each one's npm
+integrity against the frozen lock, its release record and its npm provenance,
+which must name the same `publish-npm.yml@refs/tags/v<version>` identity and
+producer commit as the SDK. The staging SDK must declare the same protocol
+version without a bundle. A self-consistent independent manifest/lock change is refused. There are no additional UI, SDK or protocol hash
 variables or duplicated target configs.
 
 The central ops SDK repin writes the production archive, matching versioned
-metadata/facts, manifest, Dockerfile references, byte-identical direct protocol
-archive and frozen lock. Those are the
+metadata/facts, manifest, the direct protocol (a byte-identical archive for a
+legacy original, the npm member for a unified one), the UI member for a unified
+original, and frozen lock. The server and MCP Docker recipes copy the whole
+`apps/editor/vendor/` directory, so a repin never edits them. Those are the
 inputs this guard reads; staging follows the same version automatically. The
 pin tests derive the version instead of asserting a historical SDK. The ops
 repin must not patch publisher test fixtures or preserve separate native
-approvals. UI repins change only the manifest and regenerated lock.
+approvals. UI repins change only the manifest and regenerated lock; once the
+Editor takes the unified publisher, the SDK repin is the only writer of its UI
+version.
 
 ## Build, upload and verification
 

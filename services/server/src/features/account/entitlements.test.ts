@@ -23,6 +23,7 @@ const FREE_LIMITS = {
   maxMirrorReplicasPerCollection: 10,
   maxApplicationReplicasPerCollection: 50,
   maxHostedCollections: 1,
+  collectionLimitPlan: FREE_ENTITLEMENT_PROFILE,
   maxFilesPerCollection: 10_000,
   maxCollectionMemberSeats: 1
 };
@@ -68,6 +69,7 @@ describe("account entitlements", () => {
       maxMirrorReplicasPerCollection: 10,
       maxApplicationReplicasPerCollection: 50,
       maxHostedCollections: 10,
+      collectionLimitPlan: BETA_ENTITLEMENT_PROFILE,
       maxFilesPerCollection: 10_000,
       maxCollectionMemberSeats: 10,
       trial: null

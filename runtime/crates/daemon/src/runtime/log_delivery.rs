@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Retire a log session. The daemon's ephemeral streams ride the same socket,
+/// so the replica's stream link ends with the session it was bound to.
+pub(super) fn retire<S: mdbn_replica::store::Store>(
+    rep: &mut Replica<S>,
+    session: &mdbn_replica::replica::AuthenticatedLogSession,
+) {
+    if rep.retire_authenticated_log(session) {
+        rep.set_stream_link(false);
+    }
+}
+
 /// Retire stale transport authority before any command/output after a wake.
 pub(super) fn retire_stale_log<S: mdbn_replica::store::Store>(
     rep: &mut Replica<S>,
@@ -10,7 +21,7 @@ pub(super) fn retire_stale_log<S: mdbn_replica::store::Store>(
     if active.as_ref().is_some_and(|s| s.check().is_err())
         && let Some(old) = active.take()
     {
-        rep.retire_authenticated_log(old.authenticated());
+        retire(rep, old.authenticated());
     }
 }
 
@@ -23,7 +34,7 @@ pub(super) fn deliver_log_reply<S: mdbn_replica::store::Store>(
 ) -> Result<(), mdbn_replica::replica::LogSessionError> {
     use mdbn_replica::{log::LogError, replica::LogSessionError};
     if session.check().is_err() {
-        rep.retire_authenticated_log(session.authenticated());
+        retire(rep, session.authenticated());
         return Err(LogSessionError::Stale);
     }
     let result = rep.on_authenticated_log_reply(scope, |id, method| {
@@ -37,7 +48,7 @@ pub(super) fn deliver_log_reply<S: mdbn_replica::store::Store>(
         decoded
     });
     if session.check().is_err() {
-        rep.retire_authenticated_log(session.authenticated());
+        retire(rep, session.authenticated());
     }
     result
 }
@@ -48,7 +59,7 @@ pub(super) fn deliver_log_push<S: mdbn_replica::store::Store>(
 ) -> Result<(), mdbn_replica::replica::LogSessionError> {
     use mdbn_replica::{log::LogError, replica::LogSessionError};
     if session.check().is_err() {
-        rep.retire_authenticated_log(session.authenticated());
+        retire(rep, session.authenticated());
         return Err(LogSessionError::Stale);
     }
     let result = rep.on_authenticated_log_push(session.authenticated(), |collection| {
@@ -62,7 +73,7 @@ pub(super) fn deliver_log_push<S: mdbn_replica::store::Store>(
         decoded
     });
     if session.check().is_err() {
-        rep.retire_authenticated_log(session.authenticated());
+        retire(rep, session.authenticated());
     }
     result
 }
@@ -90,18 +101,20 @@ pub(super) fn on_log_event<S: mdbn_replica::store::Store>(
             };
             let session = Session::bind(generation, authenticated);
             if session.check().is_err() {
-                rep.retire_authenticated_log(session.authenticated());
+                retire(rep, session.authenticated());
                 let _ = reply.send(None);
                 return;
             }
             *active = Some(session.clone());
             if reply.send(Some(session.clone())).is_err() {
-                rep.retire_authenticated_log(session.authenticated());
+                retire(rep, session.authenticated());
                 *active = None;
+            } else {
+                rep.set_stream_link(true);
             }
         }
         Event::Down(session) | Event::Lost { session, .. } => {
-            rep.retire_authenticated_log(session.authenticated());
+            retire(rep, session.authenticated());
             if active.as_ref().is_some_and(|s| s.same(&session)) {
                 *active = None;
             }
@@ -110,7 +123,7 @@ pub(super) fn on_log_event<S: mdbn_replica::store::Store>(
             if session.check().is_ok() {
                 let _ = rep.on_authenticated_log_reply(scope, |_, _| Err(LogError::Offline));
             } else {
-                rep.retire_authenticated_log(session.authenticated());
+                retire(rep, session.authenticated());
             }
         }
         Event::Reply {
@@ -192,7 +205,7 @@ pub(super) fn send_log_calls(
     };
     for (c, scope) in calls {
         if session.check().is_err() {
-            rep.retire_authenticated_log(session.authenticated());
+            retire(rep, session.authenticated());
             break;
         }
         let sent = match mdbn_replica::log_codec::request(&c) {
@@ -230,7 +243,7 @@ pub(super) fn send_log_calls(
             if session.check().is_ok() {
                 let _ = rep.on_authenticated_log_reply(scope, |_, _| Err(LogError::Offline));
             } else {
-                rep.retire_authenticated_log(session.authenticated());
+                retire(rep, session.authenticated());
                 break;
             }
         }

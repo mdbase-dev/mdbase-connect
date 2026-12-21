@@ -465,7 +465,7 @@ endorse-snapshot-result = { 0: bool }    ; endorsed
 
 ## 8. Ephemeral per-record streams
 
-Presence, and future live rooms, ride on **ephemeral streams**. They are separate from
+Presence and live rooms ride on **ephemeral streams**. They are separate from
 the canonical log and never replayed.
 
 ### 8.1 Stream identifiers
@@ -502,10 +502,17 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 - **No persistence, no history, no replay.** A session that joins late sees only later
   messages, plus `stream-event`s. It asks peers for current state through the stream
   itself, as Yjs awareness does.
-- **Leaving.** A session leaves when it says so, when its connection closes, or after
-  60 s without a message. Each departure pushes `left`.
+- **Leaving.** A session leaves when it says so or when its connection closes.
+  Each departure pushes `left`. There is no idle timeout: a member that only
+  listens stays joined, and nobody sends to keep a membership alive.
+- **Membership is reliable.** `stream-event`s are never dropped under
+  backpressure and a session's membership survives the service's own
+  hibernation or restart for as long as its connection does, so replicas track
+  who is joined from the join result and the events alone. Only `stream-msg`
+  is best-effort.
 - **Enforcement.** The service enforces membership (active devices only) and the
   limits below. It never reads messages, which are sealed (`sealed-envelope.md` §9).
+  A message may carry `sig`; the service does not verify it.
 
 **Limits** (initial values; the service may lower them under load and returns
 `rate_limited`):
@@ -513,12 +520,13 @@ stream-event = { 0: uuid, 1: bstr .size 16, 2: uuid, 3: &( joined: 0, left: 1 ) 
 | Limit | Value |
 |---|---|
 | Message size | 16 KiB (a future room profile may negotiate 64 KiB) |
-| Send rate per session per stream | 30 messages/s and 256 KiB/s |
+| Send rate per session per stream | 30 messages/s and 256 KiB/s; leaving and joining again does not reset it |
+| Joins per session | 4/s after a burst of 32 |
 | Sessions per stream | 64 |
-| Streams joined per connection | 512 |
+| Streams joined per connection | 32 |
 | Active streams per collection | 4,096 |
-| Idle timeout | 60 s |
 | Server buffer per receiving session | 256 KiB; beyond it, the oldest queued messages are dropped |
+| Membership events queued per session | 256 KiB (Durable Object: sent within one second); beyond it, the service closes the connection with 1013 rather than drop one |
 
 ## 9. Subscribe and push
 
@@ -570,6 +578,10 @@ error model (`replica-client-api.md` §9).
 | `quota_exceeded` | over the storage quota | surface to the user and retry at a slow interval; space can return without a push. Reads continue |
 | `unavailable` | the actor is restarting, moving or overloaded | wait `retry_after_ms`, with jitter |
 | `upgrade_required` | the API version is no longer supported | surface `upgrade_required` |
+
+For ordinary log catch-up reads, replicas wait up to five minutes after a
+`rate_limited` or `unavailable` hint before trying one read again. An omitted
+hint uses the configured retry interval.
 
 ## 11. Quotas and backpressure
 
@@ -640,7 +652,12 @@ Both candidates implement the same contract.
 - **Append.** Runs inside the object, single-threaded. Output gates hold the response
   until the storage write is durable, which gives I1 and the ack-after-durable rule.
 - **WebSockets** terminate at the object (hibernation API), so push and ephemeral
-  streams are local to the actor.
+  streams are local to the actor. Each socket's subscription and joined streams
+  are kept in its attachment and rebuilt after a hibernation.
+- **Browser sockets.** A socket opened with a single-use HTTP nonce takes only
+  `hello`, `subscribe`, `unsubscribe` and the three stream methods. Stream
+  membership belongs to a connection, so those cannot go over signed HTTPS like
+  a browser's other requests.
 - **Objects** live in R2 under `c/<collection>/<address>`, with pre-signed URLs for
   large transfers.
 - **Size.** Item storage per object is bounded by compaction. The tail since the older

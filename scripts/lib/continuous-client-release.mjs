@@ -15,14 +15,17 @@ export const pages = (path) => JSON.parse(gh("api", "--paginate", "--slurp", `re
 // 0.1.0. Any other form refuses for release-owner review.
 export const releaseVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 export const releaseTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
+export const candidateVersion = /^((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-rc\.([1-9][0-9]*)$/;
 const bootstrap = /^0\.0\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
 const legacyBeta = /^0\.1\.0-beta\.([1-9][0-9]*)$/;
 
 function versionKey(version) {
   const release = releaseVersion.exec(version);
   if (release) return [BigInt(release[1]), BigInt(release[2]), BigInt(release[3]), 1n, 0n];
+  const candidate = candidateVersion.exec(version);
+  if (candidate) return [...candidate[1].split(".").map(BigInt), 0n, BigInt(candidate[2])];
   const beta = legacyBeta.exec(version);
-  if (beta) return [0n, 1n, 0n, 0n, BigInt(beta[1])];
+  if (beta) return [0n, 1n, 0n, -1n, BigInt(beta[1])];
   if (bootstrap.test(version)) return [0n, 0n, 0n, 0n, 0n];
   throw new Error(`Cannot order published version ${version}; release-owner review required.`);
 }

@@ -59,7 +59,8 @@ import {
   message,
   neededProvisions,
   provisionNames,
-  relativeTime
+  relativeTime,
+  suggestedCollectionName
 } from "./portal-model";
 import { literal } from "./literal";
 export function DeviceAuthorization() {
@@ -577,11 +578,15 @@ function SupportedApprovalForm({
     ? selectedFileActions(request.requirements.files, savedReview?.fileActions)
     : new Set<string>()
   );
+  const directCreateCollection = compatible.length === 0 && canCreateCollection && !request.collection_id;
+  const firstCollection = directCreateCollection && unavailable.length === 0 && unavailableConnectors.length === 0;
+  const suggestedName = suggestedCollectionName(request.application_name);
   const [submitting, setSubmitting] = useState<"approved" | "denied" | "creating" | null>(null);
   useLayoutEffect(() => { if (submitting) reviewHeading.current?.focus(); }, [submitting]);
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [showAlternateCollections, setShowAlternateCollections] = useState(false);
-  const [collectionName, setCollectionName] = useState("");
+  const [collectionName, setCollectionName] = useState(() => (directCreateCollection ? suggestedName : ""));
+  const [creationIntent, setCreationIntent] = useState<CollectionCreationIntent | null>(null);
   const [error, setError] = useState("");
   const [lostCollection, setLostCollection] = useState("");
   const collectionChoicesRef = useRef<HTMLDivElement>(null);
@@ -796,8 +801,23 @@ function SupportedApprovalForm({
     }
   }
 
-  async function createCollection(event: React.FormEvent) {
-    event.preventDefault();
+  function cancelCollectionCreation() {
+    if (creationIntent) {
+      try { finishCollectionCreation(creationIntent); }
+      catch (cancelError) { setError(message(cancelError)); return; }
+      setCreationIntent(null);
+    }
+    if (!directCreateCollection) {
+      focusCreateTriggerOnCancel.current = true;
+      setCreatingCollection(false);
+    }
+    setCollectionName(directCreateCollection ? suggestedName : "");
+    setError("");
+  }
+
+  async function createCollection(event?: React.FormEvent) {
+    event?.preventDefault();
+    if (submitting !== null) return;
     const displayName = collectionName.trim();
     if (!displayName) return;
     setSubmitting("creating");
@@ -805,14 +825,19 @@ function SupportedApprovalForm({
     try {
       const { user } = await api<{ user: { id: string } }>("/v1/me");
       // Add collection's retry-safe intent: a lost response retries the original request.
-      const original: CollectionCreationIntent = readCollectionCreation(user.id)
+      const saved = creationIntent?.accountId === user.id ? creationIntent : readCollectionCreation(user.id);
+      const original = saved
         ?? { accountId: user.id, requestId: crypto.randomUUID(), displayName, timezone: browserCollectionTimezone() };
-      keepCollectionCreation(original);
+      if (!saved) keepCollectionCreation(original);
+      setCreationIntent(original);
+      setCollectionName(original.displayName);
+      if (displayName !== original.displayName) return;
       const { collection: created } = await api<{ collection: { id: string; display_name: string } }>("/v1/account/collections", {
         method: "POST",
         body: JSON.stringify({ account_id: original.accountId, request_id: original.requestId, display_name: original.displayName, timezone: original.timezone })
       });
       finishCollectionCreation(original);
+      setCreationIntent(null);
       const collection: AvailableCollection = { ...created, connector_name: t(i18n)({ message: "Cloud copy", context: "Collection storage mode" }),
         spec_version: "0.3.0", contracts: [], types: [], kind: request.account_backend === "next" ? "cloud_copy" : "hosted" };
       setCreatedCollections((current) => [...current, collection]);
@@ -839,7 +864,13 @@ function SupportedApprovalForm({
       </section>}
       <div key={reviewing ? "review" : "choose"} className={reviewing ? "consent-step" : undefined}>
       <section className="approval-section" aria-labelledby={`collection-${request.id}`}>
-        <h2 className="approval-section-title" id={`collection-${request.id}`} tabIndex={-1} ref={reviewHeading}>{reviewing ? t(i18n)({ message: "Collection", context: "Application access approval" }) : t(i18n)({ message: "Choose a collection", context: "Application access approval" })}</h2>
+        <h2 className="approval-section-title" id={`collection-${request.id}`} tabIndex={-1} ref={reviewHeading}>{reviewing
+          ? t(i18n)({ message: "Collection", context: "Application access approval" })
+          : firstCollection
+            ? t(i18n)({ message: "Create your first collection" })
+            : directCreateCollection
+              ? t(i18n)({ message: "Create a collection" })
+              : t(i18n)({ message: "Choose a collection", context: "Application access approval" })}</h2>
         {lostCollection && <p className="mdbase-message is-error compact" role="alert">{lostCollection}</p>}
         {reviewing && selected ? <div className="selected-collection-summary">
           <div>
@@ -850,7 +881,84 @@ function SupportedApprovalForm({
             focusCollectionOnReturn.current = true;
             setReviewing(false);
           }}><Trans>Change</Trans></button>}
-        </div> : <>
+        </div> : directCreateCollection ? <>
+          <p className="approval-section-note">
+            <Trans>Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next.</Trans>
+          </p>
+          <form
+            className="authorization-collection-create is-primary-step"
+            id={`create-collection-${request.id}`}
+            onSubmit={(event) => void createCollection(event)}
+          >
+            <label>
+              <span><Trans>Collection name</Trans></span>
+              <input className="mdbase-field"
+                maxLength={200}
+                value={collectionName}
+                readOnly={creationIntent !== null}
+                disabled={submitting !== null}
+                placeholder={suggestedName}
+                onChange={(event) => setCollectionName(event.target.value)}
+              />
+            </label>
+            {creationIntent && <div className="creation-retry-row">
+              <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>
+              <button
+                className="mdbase-button is-tertiary"
+                type="button"
+                disabled={submitting !== null}
+                onClick={cancelCollectionCreation}
+              ><Trans>Cancel</Trans></button>
+            </div>}
+          </form>
+          {unavailable.length > 0 && <div className="collection-compatibility">
+            <strong>{plural(unavailable.length, { one: "# collection is unavailable", other: "# collections are unavailable" })}</strong>
+            <ul>{unavailable.map(({ collection, compatibility }) => <li key={collection.id}><span>{collection.display_name}</span><small>{compatibility.compatible ? "" : compatibility.detail}</small></li>)}</ul>
+          </div>}
+          {unavailableConnectors.length > 0 && <p className="field-note" role="status"><Trans>
+            {literal(unavailableConnectors.map((connector) => connector.reason === "paused"
+              ? t(i18n)`${connector.connector_name} has remote access paused.`
+              : t(i18n)`${connector.connector_name} is offline.`).join(" "))} Those local collections cannot be selected until their computer is available.
+          </Trans></p>}
+          {request.account_backend !== "next"
+            && request.requirements.collection_kind !== "hosted"
+            && <div className="alternate-collection-row">
+              <div>
+                <strong><Trans>Use a folder on this computer</Trans></strong>
+                <small><Trans>Open the desktop app to connect this computer, add a folder, and continue this same request.</Trans></small>
+              </div>
+              <a
+                className="mdbase-button"
+                href={`mdbase-connect://authorize?request_id=${encodeURIComponent(request.id)}`}
+                onClick={onContinueInDesktop}
+              ><Trans>Use a local folder</Trans></a>
+            </div>}
+          {request.account_backend === "next"
+            && request.requirements.collection_kind !== "hosted"
+            && <p className="field-note first-collection-desktop-note">
+              <Trans>Already have a folder or Obsidian vault? Sync it in <a href="https://mdbase.dev/downloads/" target="_blank" rel="noreferrer">mdbase Desktop</a>, then return to this page.</Trans>
+            </p>}
+          {error && <div className="mdbase-message is-error compact" role="alert">{error}</div>}
+          <footer className="approval-footer">
+            <p className="approval-receipt" id={`collection-selection-help-${request.id}`}>
+              {t(i18n)({ message: "Nothing is allowed until you review access." })}
+            </p>
+            <div className="approval-actions">
+              {denyButton}
+              <button
+                className="mdbase-button is-primary"
+                type="button"
+                aria-describedby={`collection-selection-help-${request.id}`}
+                disabled={submitting !== null || !collectionName.trim()}
+                onClick={() => void createCollection()}
+              >{submitting === "creating"
+                ? t(i18n)({ message: "Creating…", context: "Application access approval" })
+                : creationIntent
+                  ? t(i18n)({ message: "Retry creation", context: "Connect interface" })
+                  : t(i18n)({ message: "Create and review access", context: "Application access approval" })}</button>
+            </div>
+          </footer>
+        </> : <>
           {compatible.length > 0 && <div ref={collectionChoicesRef}>
             <CollectionPicker label={t(i18n)({ message: "Choose a collection", context: "Application access approval" })} labelledBy={`collection-${request.id}`} value={collectionId} onChoose={chooseCollection} disabled={submitting !== null}
               collections={compatible.map(({ collection }) => ({ id: collection.id, name: collection.display_name,
@@ -912,26 +1020,23 @@ function SupportedApprovalForm({
                       autoFocus
                       maxLength={200}
                       value={collectionName}
+                      readOnly={creationIntent !== null}
                       disabled={submitting !== null}
-                      placeholder={t(i18n)`Workouts`}
+                      placeholder={suggestedName}
                       onChange={(event) => setCollectionName(event.target.value)}
                     />
                   </label>
+                  {creationIntent && <p role="status"><Trans>Your collection may already exist. Retry to finish setting up the same collection.</Trans></p>}
                   <small><Trans>Creates a plain mdbase collection with a cloud copy. App access is still approved separately.</Trans></small>
                   <div>
                     <button
                       className="mdbase-button is-tertiary"
                       type="button"
                       disabled={submitting !== null}
-                      onClick={() => {
-                        focusCreateTriggerOnCancel.current = true;
-                        setCreatingCollection(false);
-                        setCollectionName("");
-                        setError("");
-                      }}
+                      onClick={cancelCollectionCreation}
                     ><Trans>Cancel</Trans></button>
                     <button className="mdbase-button" disabled={submitting !== null || !collectionName.trim()}>
-                      {submitting === "creating" ? t(i18n)({ message: "Creating…", context: "Application access approval" }) : t(i18n)({ message: "Create collection", context: "Application access approval" })}
+                      {submitting === "creating" ? t(i18n)({ message: "Creating…", context: "Application access approval" }) : creationIntent ? t(i18n)({ message: "Retry creation", context: "Connect interface" }) : t(i18n)({ message: "Create collection", context: "Application access approval" })}
                     </button>
                   </div>
                 </form>

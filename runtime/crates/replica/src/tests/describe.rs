@@ -206,6 +206,8 @@ fn pending_resources(a: &mut Node, resources: Vec<(&str, String)>) {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();
@@ -673,6 +675,8 @@ fn contract_records_read_and_map_writes_through_the_local_catalog() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();
@@ -894,6 +898,8 @@ fn contract_query_orders_by_file_mtime_and_omits_feature_without_query_index() {
             include: None,
             wait: None,
             validation: None,
+            source: None,
+            room: None,
         },
     )
     .expect("submit tie pair");
@@ -1066,6 +1072,8 @@ fn in_file_mtime_predicate_preserves_confirmed_mtime_across_pending_edit() {
             include: None,
             wait: None,
             validation: None,
+            source: None,
+            room: None,
         },
     )
     .expect("submit pending edit and create");

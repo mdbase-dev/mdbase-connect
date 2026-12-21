@@ -26,7 +26,7 @@ impl CloudFixture {
         }
     }
 
-    async fn download(&self, folder: &std::path::Path, recover_removed: bool) -> String {
+    pub(super) async fn download(&self, folder: &std::path::Path, recover_removed: bool) -> String {
         self.d
             .join(Self::join_request(folder, recover_removed))
             .await

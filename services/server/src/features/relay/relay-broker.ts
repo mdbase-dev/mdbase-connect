@@ -2,6 +2,7 @@ import {
   connect,
   type Msg,
   type NatsConnection,
+  type Status,
   type Subscription
 } from "@nats-io/transport-node";
 import {
@@ -82,6 +83,8 @@ export interface RelayBroker {
   /** Byte-stream fan-out for mdbase-next Noise pipes (`pipeSubject`); at-most-once, ordered per publisher. */
   subscribePipe(subject: string, handle: (data: Uint8Array) => void): Promise<RelayBrokerBinding>;
   publishPipe(subject: string, data: Uint8Array): Promise<void>;
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number>;
   ready(): Promise<void>;
   close(): Promise<void>;
 }
@@ -176,6 +179,10 @@ export class LocalRelayBroker implements RelayBroker {
     for (const handle of this.pipes.get(subject) ?? []) handle(data);
   }
 
+  stats(): Record<string, number> {
+    return { bindings: this.bindings.size, pipe_subjects: this.pipes.size };
+  }
+
   async ready(): Promise<void> {
     this.assertOpen();
   }
@@ -247,6 +254,10 @@ export class NatsRelayBroker implements RelayBroker {
   async publishPipe(subject: string, data: Uint8Array): Promise<void> {
     this.assertAvailable();
     this.connection.publish(subject, data);
+  }
+
+  stats(): Record<string, number> {
+    return this.framed.stats();
   }
 
   async bind(input: {
@@ -369,6 +380,7 @@ export class NatsRelayBroker implements RelayBroker {
 
   private async monitorConnection(): Promise<void> {
     for await (const status of this.connection.status()) {
+      logBrokerStatus(status);
       if (status.type === "reconnect") this.available = true;
       if (status.type === "disconnect"
           || status.type === "reconnecting"
@@ -435,6 +447,23 @@ export class NatsRelayBroker implements RelayBroker {
       ))
     );
   }
+}
+
+const LOGGED_BROKER_STATUS: Partial<Record<Status["type"], string>> = {
+  disconnect: "disconnect",
+  reconnect: "reconnect",
+  staleConnection: "stale_connection"
+};
+
+/**
+ * Broker transitions, to line up with heap_usage samples. The server address is
+ * never logged. NATS reports slow consumers only for iterator subscriptions with
+ * a `slow` option, and every subscription here uses a callback, so there is none.
+ */
+function logBrokerStatus(status: Status): void {
+  const transition = LOGGED_BROKER_STATUS[status.type];
+  if (!transition) return;
+  console.warn("privacy-safe Connect metric", { metric: "relay_broker_status", status: transition });
 }
 
 class NatsRelayBinding implements RelayBrokerBinding {

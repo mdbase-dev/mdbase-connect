@@ -76,8 +76,9 @@ use install_chunk::alias_path_ok;
 use rows::*;
 
 pub use blocked::{MAX_REQUEST_NODES, SnapshotBlocked, snapshot_refs_fit};
+pub(super) use digest::DigestIndex;
 pub use digest::state_digest;
-use digest::{DigestIndex, state_digest_within};
+use digest::state_digest_within;
 use install::{ChunkError, chunk_queue};
 pub(crate) use install_chunk::ChunkRows;
 
@@ -106,6 +107,16 @@ pub(super) fn ceil_log2(x: u64) -> u64 {
     } else {
         u64::from(64 - (x - 1).leading_zeros())
     }
+}
+
+/// A bootstrap install (`snapshot.md` §8) is optional: the log it would replace
+/// is still readable. Its control read-ahead is therefore kept in memory and
+/// committed with the swap, and a refused install restores the authority state
+/// captured when it began, so the replica replays under the policy at its head.
+pub(crate) struct BootstrapInstall {
+    pub(crate) before: super::apply_checkpoint::Checkpoint,
+    /// The read-ahead's policy, keyring, account-key and genesis meta, in order.
+    pub(crate) meta: Vec<(String, Option<Vec<u8>>)>,
 }
 
 /// An object to upload.

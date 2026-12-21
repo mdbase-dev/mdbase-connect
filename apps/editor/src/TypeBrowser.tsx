@@ -112,7 +112,7 @@ import {
   type VisualTypeDefinition
 } from "./type-schema";
 
-export function TypeList({ types, selectedName, packsSelected = false, leadingActions, trailingActions, onSelect, onPacks, onCreate, onCollections }: {
+export function TypeList({ types, selectedName, packsSelected = false, leadingActions, trailingActions, onSelect, onPacks, onCreate, onRequestAccess, onCollections }: {
   types: CollectionTypeDescriptor[];
   selectedName?: string;
   packsSelected?: boolean;
@@ -121,6 +121,7 @@ export function TypeList({ types, selectedName, packsSelected = false, leadingAc
   onSelect: (name: string) => void;
   onPacks: () => void;
   onCreate?: () => void;
+  onRequestAccess?: () => void;
   onCollections: () => void;
 }) {
   useLingui();
@@ -131,6 +132,7 @@ export function TypeList({ types, selectedName, packsSelected = false, leadingAc
       <button className="mobile-collections icon-button" aria-label={t`Collections`} onClick={onCollections}><PanelLeft aria-hidden="true" /></button>
       {leadingActions}
       <div><h1><Trans>Types</Trans></h1><p>{plural(types.length, { one: "# definition", other: "# definitions" })}</p></div>
+      {onRequestAccess && <button className="mdbase-button" onClick={onRequestAccess}><Trans>Update access</Trans></button>}
       {trailingActions}
     </header>
     <label className="search-field">

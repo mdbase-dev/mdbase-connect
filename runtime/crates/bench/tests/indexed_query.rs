@@ -245,6 +245,8 @@ fn submit(node: &mut Node, ops: Vec<Op>) {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .expect("submit");
@@ -3349,4 +3351,194 @@ fn query_contract_mtime_benchmark_10k_phases_and_v3_rebuild() {
             .ready
     );
     println!("BENCH v3_to_v4_rebuild_10k: rebuild_ms={rebuild_ms:.2} st_rec_reads={rec_reads}");
+}
+
+// Each 100-note submission shares a capture time, so both directions also
+// exercise ascending path ties. Refuse any index backfill on reopen.
+fn large_notes(svc: &FakeLogService, name: &str) -> Node {
+    let mut node = open(svc, store(name));
+    let clock = node.clock.clone();
+    seed_notes(&mut node, 1500, |i| {
+        clock.set(clock.get() + 1000);
+        let cohort = if i % 2 == 0 { "even" } else { "odd" };
+        let mut doc = format!("---\ntitle: Note {i}\ncohort: {cohort}\nordinal: {i}\n---\n");
+        doc.push_str(&"x".repeat(1528 - doc.len()));
+        (format!("notes/{i:04}.md"), doc)
+    });
+    let index = node.r.store().index();
+    index.borrow_mut().hosted_transport = true;
+    index.borrow_mut().backfill_pages_left = Some(0);
+    node
+}
+
+#[test]
+fn large_notes_unmaterialized_filter() {
+    check_large_notes("notes_filter", true, false);
+}
+
+#[test]
+fn large_notes_selection() {
+    check_large_notes("notes_select", false, true);
+}
+
+#[test]
+fn large_notes_filtered_selection() {
+    check_large_notes("notes_filtered_select", true, true);
+}
+
+fn check_large_notes(name: &str, filter: bool, select: bool) {
+    let svc = FakeLogService::new();
+    let mut node = large_notes(&svc, name);
+    for reopened in [false, true] {
+        if reopened {
+            node = open(&svc, node.r.into_store());
+            node.pump();
+        }
+        node.r
+            .set_query_execution_profile(mdbn_replica::QueryExecutionProfile::MemoryConstrained);
+        for (dir, base) in [("asc", 0), ("desc", 1400)] {
+            let mut query = vec![
+                ("order_by", order("file.mtime", dir)),
+                ("limit", Value::Int(3)),
+            ];
+            let (plain, _) = counted(&mut node, q(&query));
+            assert_eq!(plain.records[0].id, id(base + 1));
+            assert!(plain.columns.is_none());
+            if filter {
+                query.push(("where", Value::Text("cohort == 'even'".into())));
+            }
+            if select {
+                query.push((
+                    "select",
+                    Value::List(vec![
+                        Value::Text("title".into()),
+                        Value::Text("file.mtime".into()),
+                    ]),
+                ));
+            }
+            let request = q(&query);
+            let (first, log) = counted(&mut node, request.clone());
+            assert_eq!(ran(&log, SCAN).0, 0);
+            let hydrated = ran(&log, BY_ID).1;
+            if filter {
+                assert!((6..=32).contains(&hydrated));
+            } else {
+                assert_eq!(hydrated, 3);
+            }
+            let (second, _) = counted(
+                &mut node,
+                with_cursor(&request, first.cursor.as_ref().unwrap()),
+            );
+            for (page, offset) in [(&first, 0), (&second, 3)] {
+                assert_eq!(page.has_more, Some(true));
+                assert_eq!(page.records.len(), 3);
+                for (i, row) in page.records.iter().enumerate() {
+                    let n = base + (offset + i as u32 + 1) * if filter { 2 } else { 1 };
+                    assert_eq!(row.id, id(n));
+                    if select {
+                        assert_eq!(page.columns.as_ref().unwrap(), &["title", "mtime"]);
+                        assert!(page.diagnostics.as_ref().unwrap().is_empty());
+                        let values = &row.values.as_ref().unwrap().0;
+                        assert!(
+                            values.contains(&("title".into(), Value::Text(format!("Note {n}"))))
+                        );
+                        let timestamp =
+                            mdbn_core::cel::time::Timestamp::from_millis(row.mtime.unwrap())
+                                .unwrap();
+                        assert!(
+                            values.contains(&("mtime".into(), Value::Text(timestamp.to_rfc3339())))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn large_notes_sparse_selection_advances_through_empty_pages() {
+    let svc = FakeLogService::new();
+    let mut node = large_notes(&svc, "notes_sparse");
+    node.r
+        .set_query_execution_profile(mdbn_replica::QueryExecutionProfile::MemoryConstrained);
+    let pages = all_pages(
+        &mut node,
+        &[
+            ("where", Value::Text("ordinal == 1499".into())),
+            ("order_by", order("file.mtime", "asc")),
+            ("select", Value::List(vec![Value::Text("title".into())])),
+            ("limit", Value::Int(3)),
+        ],
+    );
+    assert!(pages[0].records.is_empty());
+    assert_eq!(paths(&pages), ["notes/1499.md"]);
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.columns.as_ref().unwrap() == &["title"])
+    );
+    let row = &pages.last().unwrap().records[0];
+    assert_eq!(
+        row.values.as_ref().unwrap().0,
+        [("title".into(), Value::Text("Note 1499".into()))]
+    );
+}
+
+#[test]
+fn selected_pages_keep_defaults_and_decline_diagnostic_predicates() {
+    let svc = FakeLogService::new();
+    let mut node = open(&svc, store("query_selection_defaults"));
+    submit(
+        &mut node,
+        vec![Op::ResourcePut(ResourcePut {
+            path: "_types/task.md".into(),
+            doc: Text::Inline(TASK.replace(
+                "\n---\n",
+                "\ncollection:\n  read_defaults: {status: open}\n---\n",
+            )),
+            base_revision: None,
+            must_not_exist: None,
+        })],
+    );
+    node.pump();
+    submit(
+        &mut node,
+        vec![
+            create(1, "tasks/a.md", "---\npriority: 1\n---\n".into()),
+            create(2, "tasks/b.md", "---\npriority: 2\n---\n".into()),
+            create(3, "tasks/c.md", "---\npriority: low\n---\n".into()),
+        ],
+    );
+    node.pump();
+    let select = ("select", Value::List(vec![Value::Text("status".into())]));
+    let limit = ("limit", Value::Int(1));
+    let pages = all_pages(
+        &mut node,
+        &[select.clone(), limit.clone(), ("offset", Value::Int(1))],
+    );
+    assert_eq!(paths(&pages), ["tasks/b.md", "tasks/c.md"]);
+    for page in pages {
+        let row = &page.records[0];
+        assert_eq!(
+            row.values.as_ref().unwrap().0,
+            [("status".into(), Value::Text("open".into()))]
+        );
+        assert!(row.effective.is_none());
+        assert!(!row.frontmatter.0.iter().any(|(k, _)| k == "status"));
+    }
+    // A diagnostic beyond the first page must survive the limit.
+    let result = node
+        .r
+        .query(
+            node.s,
+            q(&[select, limit, ("where", Value::Text("priority > 0".into()))]),
+            none(),
+        )
+        .unwrap();
+    assert_eq!(result.records.len(), 1);
+    assert!(result.cursor.is_none());
+    assert_eq!(
+        result.diagnostics.unwrap()[0].code,
+        "expression_evaluation_error"
+    );
 }

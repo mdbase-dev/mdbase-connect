@@ -532,6 +532,8 @@ fn create(id: u8, path: &str, mutation: Option<Uuid>) -> SubmitParams {
         include: None,
         wait: None,
         validation: None,
+        source: None,
+        room: None,
     }
 }
 
@@ -1163,24 +1165,9 @@ fn open_hosted_refuses_a_store_with_durable_pending_rows() {
     );
 }
 
-/// Another replica (the owner's desktop, serving grant G2) logs a mutation ID that
-/// the hosted replica holds pending for G1. The log names G2: G1's write is refused
-/// as in use, and G1 never receives G2's result.
-#[test]
-fn foreign_grant_entry_never_confirms_a_pending_row() {
-    let svc = world();
-    let mut h = open(&svc, MemStore::new());
-    h.pump();
-    let s1 = h.session(G1);
-    h.log.faults.offline = true;
-    let t =
-        h.r.submit_logged(s1, create(1, "a.md", Some(mid(0x71))))
-            .unwrap();
-    h.pump();
-    assert!(h.r.take_acks().is_empty());
-
+fn owner_replica(h: &Hosted) -> Replica<MemStore> {
     let clock = Rc::new(Cell::new(1_700_000_000_000));
-    let mut d = Replica::open(
+    Replica::open(
         ReplicaConfig {
             replica_id: B16([1; 16]),
             device_id: OWNER_DEV,
@@ -1199,7 +1186,88 @@ fn foreign_grant_entry_never_confirms_a_pending_row() {
             kem_sk: [1; 32],
         },
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// Exercises a real adoption and a fresh hosted join with the 256-bucket layout.
+#[test]
+fn hosted_reader_installs_a_large_direct_folder_base() {
+    use crate::{AdoptRecords, AdoptSource, AdoptStatus};
+    use mdbn_wire::envelope::Item;
+
+    struct Folder;
+    impl AdoptSource for Folder {
+        fn records(&mut self) -> Result<AdoptRecords, String> {
+            Ok(AdoptRecords {
+                records: (0..4097u128)
+                    .map(|n| (B16(n.to_be_bytes()), format!("{n}.md")))
+                    .collect(),
+                ..Default::default()
+            })
+        }
+
+        fn read(&mut self, path: &str) -> Result<Option<String>, String> {
+            // This ID's seven-bit prefix contains 38 other 32 KiB notes.
+            // Its combined bucket would exceed 2 MiB, so keep the 256-bucket
+            // fixture that exercises a hosted join with 775 direct references.
+            let kib = if path == "5.md" { 896 } else { 32 };
+            Ok(Some("a".repeat(kib << 10)))
+        }
+    }
+
+    let svc = world();
+    let mut owner = owner_replica(&open(&svc, MemStore::new()));
+    owner.begin_adopt(Box::new(Folder));
+    let mut log = svc.client(OWNER_DEV);
+    for _ in 0..40 {
+        pump(&mut owner, &mut log, 100);
+        owner.tick();
+        if owner.adopt_status() == Some(AdoptStatus::Done) {
+            break;
+        }
+    }
+    assert_eq!(owner.adopt_status(), Some(AdoptStatus::Done));
+    let digest = crate::replica::state_digest(owner.store()).unwrap();
+    drop(owner);
+    let base = svc
+        .items(&COL)
+        .into_iter()
+        .map(|b| Item::from_bytes(&b).unwrap())
+        .find(|item| item.kind == ItemKind::Base)
+        .unwrap();
+    assert_eq!(base.refs.unwrap().len(), 775);
+    let mut reader = open(&svc, MemStore::new());
+    for _ in 0..10 {
+        reader.pump();
+        if reader.r.head().seq == base.seq.unwrap() {
+            break;
+        }
+    }
+    assert_eq!(reader.r.head().seq, base.seq.unwrap());
+    assert_eq!(reader.r.store().record_count().unwrap(), 4097);
+    assert_eq!(
+        crate::replica::state_digest(reader.r.store()).unwrap(),
+        digest
+    );
+}
+
+/// Another replica (the owner's desktop, serving grant G2) logs a mutation ID that
+/// the hosted replica holds pending for G1. The log names G2: G1's write is refused
+/// as in use, and G1 never receives G2's result.
+#[test]
+fn foreign_grant_entry_never_confirms_a_pending_row() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let s1 = h.session(G1);
+    h.log.faults.offline = true;
+    let t =
+        h.r.submit_logged(s1, create(1, "a.md", Some(mid(0x71))))
+            .unwrap();
+    h.pump();
+    assert!(h.r.take_acks().is_empty());
+
+    let mut d = owner_replica(&h);
     let mut dlog = svc.client(OWNER_DEV);
     pump(&mut d, &mut dlog, 100);
     let (ds, _) = d.hello(grant_auth(G2), hello()).unwrap();
@@ -2724,4 +2792,109 @@ fn hosted_replicas_answer_no_history() {
     };
     let e = h.r.record_version(s, params).unwrap_err();
     assert_eq!(e.problem().reason.as_deref(), Some("history_unsupported"));
+}
+
+#[test]
+fn hosted_replicas_refuse_external_source_submit() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let (host_s, host_hello) =
+        h.r.hello(
+            SessionAuth::Host,
+            HelloParams {
+                versions: vec![Version { major: 1, minor: 4 }],
+                client_name: "hosted-test".into(),
+                client_version: "1".into(),
+                features: Some(vec!["submit-external-source-v1".into()]),
+                timezone: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        !host_hello
+            .features
+            .iter()
+            .any(|f| f == "submit-external-source-v1")
+    );
+    let err =
+        h.r.submit_logged(
+            host_s,
+            SubmitParams {
+                ops: vec![Op::Document(mdbn_wire::intent::Document {
+                    id: B16([1; 16]),
+                    base: None,
+                    new: Some(mdbn_wire::intent::DocVersion {
+                        path: "a.md".into(),
+                        doc: Text::Inline("blocked".into()),
+                    }),
+                    if_revision: None,
+                })],
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                source: Some(mdbn_wire::intent::Source::External),
+                room: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), Some(ErrorCode::Forbidden));
+    assert_eq!(
+        err.problem().reason.as_deref(),
+        Some("external_source_forbidden")
+    );
+}
+
+/// The hosted replica has no stream connection (`replica-client-api.md` §11):
+/// it neither admits the marker nor serves presence between only its own
+/// sessions.
+#[test]
+fn hosted_replica_does_not_serve_presence_yet() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let mut ask = hello();
+    ask.features = Some(vec!["presence-v1".into()]);
+    let (s, granted) = h.r.hello(grant_auth(G1), ask).unwrap();
+    assert!(granted.features.is_empty());
+    let record = B16([7; 16]);
+    for refused in [
+        h.r.presence_join(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_update(s, record, mdbn_wire::common::Value::Null),
+        h.r.presence_leave(s, record),
+        h.r.subscribe_presence(s, record),
+        h.r.unsubscribe_presence(s, record),
+    ] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.problem().reason.as_deref(), Some("not_implemented"));
+    }
+}
+
+/// Nor rooms (`replica-client-api.md` §15), for the same reason.
+#[test]
+fn hosted_replica_does_not_serve_rooms_yet() {
+    let svc = world();
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let mut ask = hello();
+    ask.features = Some(vec!["room-v1".into()]);
+    let (s, granted) = h.r.hello(grant_auth(G1), ask).unwrap();
+    assert!(granted.features.is_empty());
+    let record = B16([7; 16]);
+    let reasons = [
+        h.r.room_join(s, record).map(|_| ()),
+        h.r.room_send(s, record, vec![1]),
+        h.r.room_leave(s, record),
+    ]
+    .map(|refused| refused.unwrap_err().problem().reason.clone());
+    assert_eq!(
+        reasons,
+        [(); 3].map(|()| Some("not_implemented".to_string()))
+    );
 }

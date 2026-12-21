@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeRecordSource, parseRecordSource, replaceDocumentFrontmatter } from "./record-source";
+import { parseRecordSource, replaceDocumentFrontmatter } from "./record-source";
 
 describe("record source", () => {
   it("preserves document framing, comments, CRLF, body whitespace, and explicit nulls", () => {
@@ -22,9 +22,8 @@ describe("record source", () => {
     expect(replaceDocumentFrontmatter("Body\n", { title: "Note" })).toBe("---\ntitle: Note\n---\nBody\n");
   });
 
-  it("keeps empty-frontmatter composition and edits body-only", () => {
+  it("keeps a body-only record intact when its frontmatter stays empty", () => {
     for (const source of ["", "Body", "Body\n", "---\nHorizontal rule without a closing fence"]) {
-      expect(composeRecordSource({}, source)).toBe(source);
       expect(replaceDocumentFrontmatter(source, {})).toBe(source);
       expect(parseRecordSource(source)).toEqual({ frontmatter: {}, body: source });
     }

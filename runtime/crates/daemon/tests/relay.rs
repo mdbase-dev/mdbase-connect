@@ -106,7 +106,7 @@ impl RelayHost for Host {
             (!self.live.load(Ordering::SeqCst)).then(|| "grant_inactive".into())
         })
     }
-    fn set_online(&self, online: bool) {
+    fn set_online(&self, online: bool, _: Option<&str>) {
         self.online.store(online, Ordering::SeqCst);
     }
     fn serving_collections(&self) -> BoxFuture<'_, Option<Vec<String>>> {

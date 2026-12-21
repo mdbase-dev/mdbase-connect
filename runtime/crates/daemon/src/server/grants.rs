@@ -282,6 +282,11 @@ impl Daemon {
                     ));
                 }
                 if s.approved_capabilities.is_some() {
+                    self.spawn_grant_approval_report(
+                        &expected.grant.collection,
+                        &expected.grant.grant,
+                        &s,
+                    );
                     return self.activate_native_entry(expected).await;
                 }
             }
@@ -292,6 +297,54 @@ impl Daemon {
             "grant_approval_pending",
             "the approval is still being saved; the app can connect once it lands",
         ))
+    }
+
+    /// Report this computer's approval of a Private grant to the control plane
+    /// in the background, so the app's reminders can be scheduled. Once per
+    /// approval while the daemon runs; a failed report is tried again after the
+    /// next account feed. Another computer's approval is that computer's to report.
+    fn spawn_grant_approval_report(
+        &self,
+        collection: &str,
+        grant: &str,
+        state: &mdbn_replica::api::GrantApprovalState,
+    ) {
+        let Ok((ctx, inc, identity)) = self.account_parts() else {
+            return;
+        };
+        let (Some(report), Some(d)) = (
+            crate::cloud::GrantApprovalReport::approved_by_device(
+                collection,
+                grant,
+                state,
+                &identity.device_id,
+            ),
+            self.arc(),
+        ) else {
+            return;
+        };
+        let key = (grant.to_string(), report.seq);
+        if !self
+            .grant_reports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key.clone())
+        {
+            return;
+        }
+        self.spawn(async move {
+            let reported = ctx
+                .cloud
+                .report_grant_approval(&report, &identity, &d.current_account(inc))
+                .await;
+            if let Err(error) = reported {
+                tracing::debug!(grant = %key.0, %error, "grant approval not reported");
+                d.grant_reports
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
+            }
+        });
     }
 
     /// Retry automatic Private grant materialization while account consent is
@@ -351,7 +404,7 @@ impl Daemon {
     }
 
     /// After a fresh account feed, automatically publish missing sealed scope,
-    /// including after restart. Already materialized grants need no report. A
+    /// including after restart, and report approvals already in the log. A
     /// collection that does not answer within [`crate::collections::ACTOR_WAIT`]
     /// is asked again after the next feed, rather than holding this one up.
     async fn publish_account_grants(&self) {
@@ -382,7 +435,9 @@ impl Daemon {
             .await
             {
                 Err(_) => continue,
-                Ok(Some(state)) if state.approved_capabilities.is_some() => continue,
+                Ok(Some(state)) if state.approved_capabilities.is_some() => {
+                    self.spawn_grant_approval_report(&collection, &grant, &state)
+                }
                 Ok(_) => self.spawn_native_grant_publisher(grant),
             }
         }

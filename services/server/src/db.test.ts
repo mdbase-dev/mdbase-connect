@@ -153,7 +153,7 @@ describe("database migrations", () => {
     expect(repeated.rows).toEqual(applied.rows);
   });
 
-  it("backfills legacy user emails with canonical normalization", async () => {
+  it("backfills each legacy user email only once with canonical normalization", async () => {
     const db = await createDatabase("memory");
     resources.push(() => db.end());
     const userId = randomUUID();
@@ -178,6 +178,11 @@ describe("database migrations", () => {
       user_id: userId,
       source: "legacy_user"
     }]);
+    await db.query("DELETE FROM account_creation_email_claims WHERE user_id = $1", [userId]);
+    await runControlPlaneMigrations(db);
+    expect((await db.query("SELECT legacy_email_key FROM users WHERE id = $1", [userId])).rows)
+      .toEqual([{ legacy_email_key: "user@xn--bcher-kva.de" }]);
+    expect((await db.query("SELECT user_id FROM account_creation_email_claims WHERE user_id = $1", [userId])).rows).toEqual([]);
   });
 
   it("preserves v2 local grants as revoked reauthorization records during the v3 break", async () => {

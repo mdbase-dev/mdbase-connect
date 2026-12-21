@@ -42,6 +42,7 @@ export interface CloudSetting {
   /** Signed in to an mdbase account. */
   configured: boolean;
   serverUrl: string | null;
+  syncVersions?: { daemon: string; minimum: string };
   online: boolean;
   /** A sign-in waiting for browser approval: the page to open. */
   pairing: string | null;
@@ -51,11 +52,12 @@ export interface CloudSetting {
 }
 
 /** The account part of the daemon's `status`, as sign-in and Settings show it. */
-export function cloudSetting(status: { account: StatusLike["account"] & { server?: string; computer_name?: string } }): CloudSetting {
+export function cloudSetting(status: { readiness?: { binary_version: string }; account: StatusLike["account"] & { server?: string; computer_name?: string; sync_minimum_version?: string } }): CloudSetting {
   const account = status.account;
   return {
     configured: account.signed_in,
     serverUrl: account.server ?? null,
+    ...(status.readiness && account.sync_minimum_version && { syncVersions: { daemon: status.readiness.binary_version, minimum: account.sync_minimum_version } }),
     online: account.online,
     pairing: account.pairing ?? null,
     lastError: account.last_error ?? null,
@@ -129,6 +131,7 @@ const REASONS: Record<string, string> = {
   get joining_sync() { return t(i18n)({ message: "Joining this collection…", context: "Local connection status" }); },
   get detached_sync() { return t(i18n)({ message: "This copy stopped following the collection. Join it again to keep it in sync." }); },
   get adopt_failed() { return t(i18n)({ message: "Turning on sync did not finish. Choose Turn on sync again to continue." }); },
+  get sync_upgrade_required() { return t(i18n)`Update mdbase to resume sync.`; },
   get adopting() { return t(i18n)({ message: "Turning on sync: uploading the files in the folder…" }); },
   get private_sync_pending() { return t(i18n)({ message: "Turning on Private sync so apps that used this collection keep working. mdbase finishes this on its own; your files are untouched." }); }
 };
@@ -172,7 +175,7 @@ export function presentCollection(collection: CollectionLike): CollectionPresent
     case "failed": {
       // The daemon owns the recovery instructions, including the manual rejoin
       // boundary. Keep its notice intact through the existing status projection.
-      const recovery = collection.reason === "sync_revoked" || collection.reason === "storage_fault"
+      const recovery = collection.reason === "adopt_failed" || collection.reason === "sync_revoked" || collection.reason === "storage_fault"
         ? collection.notices?.find((notice) => notice.code === collection.reason)?.message
         : undefined;
       return { ...base, status: t(i18n)`Stopped`, detail: t(i18n)`${recovery ?? reasonText(collection.reason) ?? missingOpenReason()} Your files are untouched.` };

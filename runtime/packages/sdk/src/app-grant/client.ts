@@ -20,10 +20,12 @@ import {
   authorizationSigningMessage,
   type ApplicationAuthorizationBinding,
 } from "@mdbase-dev/connect-protocol";
+import { FILE_ACTIONS } from "../application/file-access.js";
+import type { FileAction } from "../files.js";
 import { mobileGrantReturnUrl } from "../application/return-url.js";
 import { urlOrigin } from "../app-host/app-origin.js";
 import { selectAppEnvironment } from "../app-host/app-environment.js";
-import type { AppInstallationCollection } from "../app-host/installation-sign-in.js";
+import type { AppInstallationCollection, AppInstallationTimerChannel } from "../app-host/installation-sign-in.js";
 import { applicationDeclaration, type MdbaseApplicationDeclaration } from "../application/declaration.js";
 import { applicationStorageNamespace, applicationStorageOwner } from "../application/storage-scope.js";
 import { compileApplicationManifest } from "../application/manifest.js";
@@ -35,15 +37,18 @@ import {
   parseCollectionAvailability,
   type CollectionAvailability,
 } from "../collection-availability.js";
-import { isMdbaseError, mdbaseError } from "../errors.js";
+import { isMdbaseError, mdbaseError, type MdbaseError } from "../errors.js";
 import { fieldOf } from "../plain.js";
 import { attemptTargets, isRetryableTargetError, orderTargets, type NextRouteResponse } from "../transport/next-relay.js";
 import { clientPrologue, type StaticKey } from "../transport/noise.js";
-import { noiseConnector, type WebSocketFactory } from "../transport/noise-session.js";
+import { noiseConnector, type MessageCarrier, type WebSocketFactory } from "../transport/noise-session.js";
 import type { Connector } from "../transport/port.js";
 import { registerNextRelayFence } from "../transport/read-fence-policy.js";
 import { relayPipeCarrier } from "../transport/relay-pipe.js";
 import { MdbasePeopleClient } from "../people.js";
+import { TimersApi } from "../timers.js";
+import { appTimerPortClient, attachAppTimerReceiver } from "../app-host/timer-port.js";
+import type { AppReplicaScope } from "../app-host/owner.js";
 import type { MdbaseClient } from "../client.js";
 import { appGrantPeopleAuthority } from "./people.js";
 import { privateCollectionSetup, type MdbasePrivateSetup } from "./setup.js";
@@ -115,6 +120,8 @@ export interface MdbasePrivateCollection {
   readonly collectionId: string;
   readonly displayName: string;
   readonly operations: readonly string[];
+  /** Optional actions shown at approval of this exact Private grant. */
+  readonly fileActions?: readonly FileAction[];
   /** Display and UI gating only (e.g. owner actions); Connect checks every action. */
   readonly role: MdbaseCollectionRole | null;
   readonly availability: CollectionAvailability;
@@ -581,9 +588,11 @@ export class MdbaseAppGrants {
     await this.withLock(id, "commit", async () => {
       const store = await this.store();
       if (epoch !== this.epoch) throw grantChanged();
-      if (from.previous && !sameRevision(from.previous, await store.getGrant(id))) throw grantChanged();
+      const stored = await store.getGrant(id);
+      if (from.previous && !sameRevision(from.previous, stored)) throw grantChanged();
       from.check?.();
-      await store.putGrant(next);
+      // A refresh keeps the grant's push channel; a new consent starts without one.
+      await store.putGrant(from.previous && stored?.timerChannel ? { ...next, timerChannel: stored.timerChannel } : next);
       const written = await store.getGrant(id);
       if (!written || !equalBytes(next.noisePublicKey, written.noisePublicKey) || !equalBytes(next.refresh, written.refresh)) throw grantChanged();
       // Commit and cache publication share the writer lock. The cache's original
@@ -683,12 +692,17 @@ export class MdbaseAppGrants {
     return res.body!.access_token as string;
   }
 
+  private invalidateCachedToken(collection: string, grant: StoredAppGrant, token: string): void {
+    const cached = this.tokens.get(collection);
+    if (cached?.access === token && sameGrant(grant, cached)) this.tokens.delete(collection);
+  }
+
   /** Fetch the route; one forced refresh on 401. */
-  private async route(collection: string, signal?: AbortSignal): Promise<{ token: string; route: NextRouteResponse; availability: CollectionAvailability }> {
+  private async route(collection: string, signal?: AbortSignal, forceRefresh = false): Promise<{ token: string; route: NextRouteResponse; availability: CollectionAvailability }> {
     for (let attempt = 0; ; attempt++) {
-      const token = await this.accessToken(collection, attempt > 0);
+      const token = await this.accessToken(collection, forceRefresh || attempt > 0);
       const res = await this.request(`/v1/next/collections/${encodeURIComponent(collection)}/route`, { headers: { authorization: `Bearer ${token}` } }, signal);
-      if (res.status === 401 && attempt === 0) continue;
+      if (res.status === 401 && !forceRefresh && attempt === 0) continue;
       if (res.status === 401) throw mdbaseError("unauthenticated", "the control plane refused the access token");
       if (res.status === 409) throw mdbaseError("unauthenticated", "this app's key is not registered with its grant", "client_key_required");
       if (res.status !== 200 || !res.body) throw mdbaseError("unavailable", `control plane answered ${res.status}`, "control_error");
@@ -757,7 +771,13 @@ export class MdbaseAppGrants {
         const availability: CollectionAvailability = !held.has(id)
           ? { state: "unavailable", reason: "sync_required" } // no key in this browser
           : parsed ?? { state: "opening" }; // the grant is still being published to the collection
+        const grantId = raw.authorization_grant ?? raw.grant;
+        const record = local.find(g => g.collection === id);
+        const reviewed = raw.reviewed_file_actions;
+        const matches = record && options.bindings?.some(b => b.collection_id === id && b.grant_id === grantId
+          && b.application_origin === this.declaration.origin && b.client_noise_public_key === b64u(record.noisePublicKey));
         out.push(Object.freeze({
+          ...(matches && Array.isArray(reviewed) ? {fileActions:Object.freeze(FILE_ACTIONS.filter(action => reviewed.includes(action)))} : {}),
           collectionId: id,
           displayName: typeof raw.name === "string" ? raw.name : "Collection",
           operations: Object.freeze(Array.isArray(raw.operations) ? raw.operations.filter((x): x is string => typeof x === "string") : []),
@@ -838,54 +858,72 @@ export class MdbaseAppGrants {
         const grant = await (original ??= this.heldGrant(id));
         await this.assertCurrent(grant);
         if (signal?.aborted) throw mdbaseError("cancelled", "connect aborted");
-        const { token, route, availability } = primed && !primed.signal?.aborted && performance.now() < primed.until &&
-          primed.credentials === this.tokens.get(id) && sameGrant(grant, primed.credentials) && primed.credentials.expiresAt > Date.now()
-          ? { token: primed.credentials.access, route: primed.route, availability: { state: "available" } as const }
-          : await this.route(id, signal);
-        await this.assertCurrent(grant);
-        if (signal?.aborted) throw mdbaseError("cancelled", "connect aborted");
-        if (availability.state === "unavailable") throw collectionUnavailableError(availability.reason);
-        if (!UUID.test(route.grant)) throw mdbaseError("unauthenticated", "the route names no grant", "route_mismatch");
-        const targets = attemptTargets(route, sticky);
-        if (!targets.length) throw collectionUnavailableError("device_offline");
-        let firstError: unknown;
-        for (const target of targets) {
+        for (let tokenAttempt = 0; tokenAttempt < 2; tokenAttempt++) {
+          const { token, route, availability } = tokenAttempt === 0 && primed && !primed.signal?.aborted && performance.now() < primed.until &&
+            primed.credentials === this.tokens.get(id) && sameGrant(grant, primed.credentials) && primed.credentials.expiresAt - Date.now() > 60_000
+            ? { token: primed.credentials.access, route: primed.route, availability: { state: "available" } as const }
+            : await this.route(id, signal, tokenAttempt > 0);
           await this.assertCurrent(grant);
-          const remoteStatic = new Uint8Array(32);
-          for (let i = 0; i < 32; i++) remoteStatic[i] = parseInt(target.noise_pk.slice(2 * i, 2 * i + 2), 16);
-          const connector = noiseConnector({
-            description: `app-grant:${id}`,
-            staticKey: staticKeyOf(grant),
-            target: async () => ({
-              prologue: clientPrologue(uuidToBytes(target.relay_collection!), uuidToBytes(route.grant), uuidToBytes(target.device)),
-              remoteStatic,
-              device: target.device,
-              openCarrier: async (carrierSignal) => {
-                await this.assertCurrent(grant);
-                const carrier = await relayPipeCarrier(target.url, {
-                  accessToken: token, collection: target.relay_collection!, grant: route.grant, device: target.device, devicePublicKey: remoteStatic,
-                }, webSocket, carrierSignal);
-                try { await this.assertCurrent(grant); return carrier; }
-                catch (e) { carrier.close(); throw e; }
-              },
-            }),
-          });
-          let opened;
-          try {
-            opened = await connector.open(hello, signal);
-          } catch (error) {
-            if (!isRetryableTargetError(error, signal)) throw error;
-            if (sticky === target.device) sticky = null;
-            firstError ??= error;
-            continue;
+          if (signal?.aborted) throw mdbaseError("cancelled", "connect aborted");
+          if (availability.state === "unavailable") throw collectionUnavailableError(availability.reason);
+          if (!UUID.test(route.grant)) throw mdbaseError("unauthenticated", "the route names no grant", "route_mismatch");
+          const targets = attemptTargets(route, sticky);
+          if (!targets.length) throw collectionUnavailableError("device_offline");
+          let firstError: unknown;
+          let retryWithFreshToken = false;
+          for (const target of targets) {
+            await this.assertCurrent(grant);
+            const remoteStatic = new Uint8Array(32);
+            for (let i = 0; i < 32; i++) remoteStatic[i] = parseInt(target.noise_pk.slice(2 * i, 2 * i + 2), 16);
+            const connector = noiseConnector({
+              description: `app-grant:${id}`,
+              staticKey: staticKeyOf(grant),
+              target: async () => ({
+                prologue: clientPrologue(uuidToBytes(target.relay_collection!), uuidToBytes(route.grant), uuidToBytes(target.device)),
+                remoteStatic,
+                device: target.device,
+                openCarrier: async (carrierSignal) => {
+                  await this.assertCurrent(grant);
+                  const carrier = await relayPipeCarrier(target.url, {
+                    accessToken: token, collection: target.relay_collection!, grant: route.grant, device: target.device, devicePublicKey: remoteStatic,
+                  }, webSocket, carrierSignal);
+                  try { await this.assertCurrent(grant); }
+                  catch (e) { carrier.close(); throw e; }
+                  return onCarrierClose(carrier, (e) => {
+                    if (isMdbaseError(e, "unavailable") && e.reason === "token_expired") {
+                      this.invalidateCachedToken(id, grant, token);
+                    }
+                  });
+                },
+              }),
+            });
+            let opened;
+            try {
+              opened = await connector.open(hello, signal);
+            } catch (error) {
+              if (isMdbaseError(error, "unavailable") && error.reason === "token_expired") {
+                this.invalidateCachedToken(id, grant, token);
+                if (tokenAttempt === 0 && !signal?.aborted) {
+                  retryWithFreshToken = true;
+                  break;
+                }
+                throw error;
+              }
+              if (!isRetryableTargetError(error, signal)) throw error;
+              if (sticky === target.device) sticky = null;
+              firstError ??= error;
+              continue;
+            }
+            try { await this.assertCurrent(grant); }
+            catch (e) { opened.port.close(); throw e; }
+            bindOriginalAppGrant(opened.port, grant);
+            sticky = opened.device ?? null;
+            return opened;
           }
-          try { await this.assertCurrent(grant); }
-          catch (e) { opened.port.close(); throw e; }
-          bindOriginalAppGrant(opened.port, grant);
-          sticky = opened.device ?? null;
-          return opened;
+          if (retryWithFreshToken) continue;
+          throw firstError;
         }
-        throw firstError;
+        throw mdbaseError("unavailable", "relay access token expired", "token_expired");
       },
       get target() { return sticky; },
     });
@@ -906,6 +944,39 @@ export class MdbaseAppGrants {
       accessToken: (c, force) => this.accessToken(c, force),
       holds: (c) => !this.forgotten.has(c),
     }));
+  }
+
+  /**
+   * Opaque timers for a Private collection, over `client` (opened with
+   * `connector(collection)`) and this grant's access token: the same `TimersApi`
+   * as a cloud copy's. Connect accepts them once a computer has reported
+   * approving the grant with `background.schedule` (policy.md §5.1). The push
+   * channel's registration is kept with the stored grant.
+   */
+  async timers(client: Pick<MdbaseClient, "collection" | "currentSession">, options: {
+    readonly scope: Readonly<AppReplicaScope>; readonly generation: string; readonly criteria: readonly string[];
+    readonly signal: AbortSignal; isCurrent(): boolean;
+  }): Promise<TimersApi> {
+    const session = client.currentSession(), original = session && originalAppGrant(session);
+    if (!original || original.collection !== client.collection || options.scope.collection !== client.collection) throw grantChanged();
+    let channel = (await this.assertCurrent(original)).timerChannel ?? null;
+    const journal = {
+      read: () => channel,
+      write: (value: AppInstallationTimerChannel | null) => this.withLock(original.collection, "commit", async () => {
+        const store = await this.store(), current = await this.assertCurrent(original);
+        const { timerChannel: _previous, ...rest } = current;
+        await store.putGrant(value === null ? rest : { ...rest, timerChannel: value });
+        channel = value;
+      }),
+    };
+    const port = new MessageChannel();
+    attachAppTimerReceiver(port.port1, {
+      scope: options.scope, generation: options.generation, grantId: original.collection, route: "grant", cpOrigin: this.cpOrigin,
+      signal: options.signal, isCurrent: () => options.isCurrent(), fetch: this.fetcher, journal,
+      bearer: async () => { await this.assertCurrent(original); return this.accessToken(original.collection); },
+    });
+    return new TimersApi(appTimerPortClient(port.port2, { scope: options.scope, generation: options.generation },
+      { signal: options.signal, onClose: () => {} }), { criteria: options.criteria });
   }
 
   /**
@@ -980,4 +1051,21 @@ export class MdbaseAppGrants {
     });
     this.tokens.clear();
   }
+}
+
+function onCarrierClose(carrier: MessageCarrier, onClose: (e?: MdbaseError) => void): MessageCarrier {
+  let handler: MessageCarrier["onclose"] = null;
+  let notified = false;
+  const fire = (e?: MdbaseError) => {
+    if (!notified) { notified = true; onClose(e); }
+    handler?.(e);
+  };
+  return {
+    get onmessage() { return carrier.onmessage; },
+    set onmessage(f) { carrier.onmessage = f; },
+    get onclose() { return handler; },
+    set onclose(f) { handler = f; carrier.onclose = f ? fire : null; },
+    send(m) { carrier.send(m); },
+    close() { carrier.close(); },
+  };
 }

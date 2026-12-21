@@ -1,4 +1,5 @@
 import { t } from "@lingui/core/macro";
+import { isMdbaseError } from "@mdbase-dev/sdk";
 import { i18n } from "@lingui/core";
 import { MdbaseConnectError, type PendingMutationSummary } from "./connect-types";
 import type { CollectionGateway } from "./model";
@@ -21,11 +22,15 @@ export interface PendingRenameRecovery {
 }
 
 export function pendingNoteRequestId(error: unknown): string | undefined {
+  if (isMdbaseError(error, "outcome_unknown")) return error.mutationId;
   return error instanceof MdbaseConnectError && error.problem.code === "operation_outcome_unknown"
     ? error.problem.details.request_id : undefined;
 }
 
-function pendingMessage(operation: PendingMutationSummary): string {
+type PendingNote = PendingMutationSummary | { requestId: string };
+
+function pendingMessage(operation: PendingNote): string {
+  if (!("createdAt" in operation)) return t`Check whether this change went through before trying again.`;
   const date = new Date(operation.createdAt).toLocaleString(i18n.locale);
   switch (operation.operation) {
     case "create": return t`Your new note from ${date} isn’t confirmed yet. Check again to finish saving it.`;
@@ -35,7 +40,7 @@ function pendingMessage(operation: PendingMutationSummary): string {
   }
 }
 
-export function pendingNoteToasts(pending: readonly PendingMutationSummary[], renameId: string | undefined, busy: boolean, recover: (id: string) => Promise<void>): ToastItem[] {
+export function pendingNoteToasts(pending: readonly PendingNote[], renameId: string | undefined, busy: boolean, recover: (id: string) => Promise<void>): ToastItem[] {
   return pending.filter((operation) => operation.requestId !== renameId).map((operation) => ({
     id: `pending-${operation.requestId}`,
     message: pendingMessage(operation),

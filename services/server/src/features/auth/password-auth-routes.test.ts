@@ -134,6 +134,28 @@ describe("password authentication HTTP boundary", () => {
     expect(rawLimits).not.toContain(invitation.token);
   });
 
+  it("sends beta invitees to normal collection setup with a usable session", async () => {
+    const { app, passwordAccounts } = await fixture({ newAccountBackend: "next" });
+    const invitation = await passwordAccounts.createInvitation({
+      email: "beta@example.com", actor: "operator:test", reason: "Beta signup", entitlementProfile: "beta_v1"
+    });
+    const signup = await app.inject({
+      method: "POST", url: "/v1/auth/password/signup", headers: { origin },
+      payload: {
+        invitation_token: invitation.token, name: "Beta invitee", password: "a durable private beta password",
+        terms_version: invitation.termsVersion, privacy_version: invitation.privacyVersion
+      }
+    });
+    expect(signup.statusCode).toBe(201);
+    expect(signup.json().onboarding).toBeNull();
+    const session = signup.cookies.find(cookie => cookie.name === "__Host-mdbase_session")!;
+    const me = await app.inject({
+      method: "GET", url: "/v1/me", cookies: { [session.name]: session.value }
+    });
+    expect(me.statusCode).toBe(200);
+    expect(me.json()).toMatchObject({ user: { email: "beta@example.com" }, collections: [], hosted_collections: [] });
+  });
+
   it("returns the same login failure for unknown, incorrect, and suspended accounts", async () => {
     const { app, db, invitation } = await fixture();
     const signup = await app.inject({

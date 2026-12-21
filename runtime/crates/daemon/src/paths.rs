@@ -280,6 +280,24 @@ fn home() -> Result<PathBuf, PathError> {
     env_dir("HOME").ok_or_else(|| PathError("HOME is not set".to_string()))
 }
 
+/// State directory used by Desktop beta.126's connector on this platform.
+pub(crate) fn legacy_connector_dir(profile: &Profile) -> Option<PathBuf> {
+    if profile.target != Target::InstalledService {
+        return None;
+    }
+    env_dir("MDBASE_CONNECT_HOME").or_else(|| {
+        if cfg!(target_os = "macos") {
+            env_dir("HOME").map(|p| p.join("Library/Application Support/dev.mdbase.connect"))
+        } else if cfg!(windows) {
+            env_dir("LOCALAPPDATA").map(|p| p.join("mdbase/connect/data"))
+        } else {
+            env_dir("XDG_DATA_HOME")
+                .or_else(|| env_dir("HOME").map(|p| p.join(".local/share")))
+                .map(|p| p.join("connect"))
+        }
+    })
+}
+
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|v| !v.is_empty())

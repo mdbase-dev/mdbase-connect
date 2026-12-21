@@ -38,29 +38,18 @@ synchronization or fix the underlying production invariant.
 `iterations` defaults to 20 and is validated as 1–1000. **Stress never retries**;
 all requested repetitions continue, and any failure makes the lane red. Each
 lane has a 90-minute wall-clock cap; choose large dispatch counts accordingly.
-Ignored tests requiring an owned PostgreSQL fixture are excluded explicitly;
-the registered destructive system suites retain their fail-on-first-error policy.
+The curated inventory in `scripts/ci/stress.mjs` runs two Vitest suites on
+Linux, macOS and Windows:
 
-The curated inventory in `scripts/ci/stress.mjs` covers:
-
-- hosted-provider Rust names containing stress, concurrent, claim_recovery, durability,
-  lifecycle, recovery, restart, cancellation or replay, on Linux only: the
-  provider ships only as a Linux container;
-- the CLI's full `unified_cli` lifecycle harness on Linux/macOS, including
-  `direct_watch_streams_one_portable_event_and_exits_at_the_requested_count`
-  under daemon/mirror startup contention (Unix-only; PR #559, run 37017183238),
-  plus 140 exact-revision CLI batches during background filesystem ingestion
-  (local-relay failure in PR #560, run 37062508709/job 111022335299);
-- client base64/crypto, request coordination, startup, session startup and leases;
-- editor lazy-mount focus, session lifecycle and type-definition lifecycle;
-- sync mirror fault injection and materialization;
-- server collection/capability lifecycle, relay timeout/broker and notifications.
+- Editor lazy-mount focus, session lifecycle and type-definition lifecycle.
+- Server collection membership lifecycle, relay timeout and broker, and
+  notifications.
 
 Linux uses inherited affinity to two allowed CPUs; Windows uses CPUs 0 and 1.
 Standard public GitHub macOS runners do not expose a two-core configuration or
 an affinity API: Homebrew `cpulimit` caps the whole test process tree to **200%
-aggregate CPU time**, not two physical cores. Rust build/test and Vitest worker
-budgets are two. Exact two-vCPU macOS testing would require a separately
+aggregate CPU time**, not two physical cores. Each Vitest invocation uses at most
+two workers. Exact two-vCPU macOS testing would require a separately
 provisioned runner and replacing `macos-15` with its label; no such runner or
 repository setting is configured by this change.
 
@@ -72,7 +61,8 @@ retained in issue edit history. Setup failures remain red with workflow logs;
 they are not classified as recovered test flakes. No new secrets are required.
 
 ```sh
-# Already-built dependencies and the normal adjacent mdbase-rs checkout required.
+pnpm install --frozen-lockfile
+pnpm build:packages
 node scripts/ci/two-cpus.mjs scripts/ci/stress.mjs 20
 # Preview an issue payload without contacting GitHub.
 node scripts/ci/track-flakes.mjs .ci-flakes --dry-run
@@ -140,4 +130,4 @@ No merge-queue settings changes are needed. Re-running a failed GitHub job does
 not restore a PR already removed from the queue or re-enable auto-merge; the
 bounded in-job policy prevents *recorded, recovered test failures* from reaching
 that boundary. Persistent failures must still stop qualification and require a
-fix/requeue. Re-pin Connect's engine only after the Rust fix lands on main.
+fix/requeue.

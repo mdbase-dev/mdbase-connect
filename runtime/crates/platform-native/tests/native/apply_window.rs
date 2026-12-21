@@ -215,6 +215,8 @@ pub(super) fn note(n: u16) -> SubmitParams {
         include: None,
         wait: None,
         validation: None,
+        source: None,
+        room: None,
     }
 }
 
@@ -592,6 +594,8 @@ fn failed_internal_barrier_during_attachment_delete_fences_replica_and_refuses_r
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();

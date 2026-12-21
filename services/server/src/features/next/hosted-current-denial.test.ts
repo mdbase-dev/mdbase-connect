@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import Fastify from "fastify";
+import rateLimit from "@fastify/rate-limit";
 import { describe, expect, it } from "vitest";
 import type { DatabasePool } from "../../database-types.js";
 import { registerErrorHandler } from "../../platform/error-handler.js";
@@ -36,6 +37,7 @@ async function fixture(failure?: "lock" | "denial" | "revocation") {
   log.mintToken = claims => { minted++; return mint(claims); };
   const app = Fastify();
   registerErrorHandler(app);
+  await app.register(rateLimit, { global: false });
   registerNextHostedRoutes(app, { db, tokens: { hosted: token }, log });
   const request = (authorization = `Bearer ${token}`) => app.inject({method: "POST", url: `/internal/v1/next/service-devices/${device}/log-token`, headers: {authorization}, payload: {collection}});
   return { app, request, queries, counts: () => ({minted, released}) };

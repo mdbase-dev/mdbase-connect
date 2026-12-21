@@ -79,6 +79,46 @@ fn only_exact_static_cause_is_allowlisted() {
         f.generation, None,
         "a sticky Done status cannot prove the current generation"
     );
+    for (message, expected_cause) in [
+        (
+            mdbn_replica::RESOURCE_INGEST_OPS_LIMIT,
+            Cause::ResourceIngestOpsLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT,
+            Cause::ResourceIngestInventoryLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_BYTES_LIMIT,
+            Cause::ResourceIngestBytesLimit,
+        ),
+        (
+            mdbn_replica::RESOURCE_INGEST_DOCUMENT_LIMIT,
+            Cause::ResourceIngestDocumentLimit,
+        ),
+    ] {
+        let f = Failure::project(
+            &status(IncidentKind::Integrity, Some(Value::Text(message.into()))),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(f.cause, Some(expected_cause));
+        assert_eq!(f.stage, Stage::ResourceIngestion);
+        assert!(expected_cause.is_resource_ingest());
+        assert_eq!(
+            expected_cause.resource_ingest_limit_message(),
+            Some(message)
+        );
+        let trailing = Failure::project(
+            &status(
+                IncidentKind::Integrity,
+                Some(Value::Text(format!("{message} extra"))),
+            ),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(trailing.cause, None);
+    }
     for details in [
         Value::Text(format!("{RESOURCE_DEFERRED} user content")),
         Value::Map(vec![(
@@ -114,6 +154,35 @@ fn waiting_is_not_fatal_and_adopt_error_text_is_discarded() {
             .unwrap()
             .contains("private-document")
     );
+}
+
+#[tokio::test]
+async fn adoption_ref_limit_survives_reopen() {
+    let s = status(IncidentKind::WaitingForKey, None);
+    for (message, cause) in [
+        (mdbn_replica::ADOPTION_REF_LIMIT, Cause::AdoptionRefLimit),
+        (
+            mdbn_replica::ADOPTION_BUCKET_LIMIT,
+            Cause::AdoptionBucketLimit,
+        ),
+    ] {
+        let failed = mdbn_replica::AdoptStatus::Failed(message.into());
+        let failure = Failure::project(&s, &Some(failed)).unwrap();
+        let dir = crate::testutil::TestDir::new("adoption-limit");
+        crate::fsutil::ensure_private_dir(dir.path()).unwrap();
+        retain_and_stop(
+            &Shared::default(),
+            dir.path(),
+            failure,
+            || {},
+            async { Vec::new() },
+            async {},
+        )
+        .await;
+        let recovered = Failure::load(dir.path()).unwrap().unwrap();
+        assert_eq!(recovered.cause, Some(cause));
+        assert_eq!(recovered.generation, Some(0));
+    }
 }
 
 #[tokio::test]

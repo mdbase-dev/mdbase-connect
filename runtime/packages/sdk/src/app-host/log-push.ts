@@ -1,7 +1,11 @@
 /** The log's push socket, owned by the Worker that owns the replica. One socket
  * per open collection: `hello` over a single-use HTTP nonce (`n`), `subscribe`,
- * then `items`/`head`/`closed` pushes go straight to the native replica. Requests
- * never use this socket (the server refuses them); they stay on signed HTTPS.
+ * then `items`/`head`/`closed` pushes go straight to the native replica. Log
+ * requests never use this socket (the server refuses them); they stay on signed
+ * HTTPS. The one exception is the ephemeral stream calls (`stream_join`,
+ * `stream_leave`, `stream_send`): a stream membership belongs to a connection,
+ * so those travel here (`request`) and their `stream_msg`/`stream_event` pushes
+ * arrive here. Nothing is sent on the socket unless the replica asked for it.
  *
  * No timers poll the log. The socket keeps itself alive with text pings that the
  * Durable Object answers without waking. A lost socket reconnects with backoff
@@ -27,6 +31,12 @@ const OPEN_MS = 15_000;
  * unavailable; a later focus, visibility or `online` tries again. */
 const UNSIGNED_ATTEMPTS = 4;
 const INLINE_BYTES = 64 * 1024, MAX_FRAME = 1024 * 1024;
+/** The only requests the socket carries after `subscribe`. */
+const STREAM_METHODS = new Set(["stream_join", "stream_leave", "stream_send"]);
+/** A stream call unanswered this long has an unknown outcome; the replica decides. */
+const STREAM_REPLY_MS = 10_000;
+const MAX_STREAM_CALLS = 64, MAX_STREAM_FRAME = 32 * 1024;
+interface StreamCall { resolve(reply: Uint8Array): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; stop(): void }
 
 /** `forbidden`: removed from the collection (or the device by policy);
  * `revoked`: this device's sign-in was revoked; `gone`: the collection is deleted. */
@@ -70,6 +80,11 @@ const hex = (b: Uint8Array) => [...b].map(v => v.toString(16).padStart(2, "0")).
 type MapValue = Map<CborValue, CborValue>;
 const request = (id: number, method: string, params: Map<number, CborValue>) =>
   encode(new Map<number, CborValue>([[0, 0], [1, id], [2, method], [3, params]]));
+/** A call ID as the service echoes it: an unsigned 64-bit integer. */
+function callKey(id: unknown): string {
+  if (typeof id === "bigint" ? id < 0n : typeof id !== "number" || !Number.isSafeInteger(id) || id < 0) throw new Error("app log push: id");
+  return BigInt(id as number | bigint).toString();
+}
 function errorOf(m: MapValue): { code: string; reason: string } | null {
   const e = m.get(3);
   if (!(e instanceof Map)) return null;
@@ -99,6 +114,11 @@ export class AppLogPushChannel {
   private unsigned = 0;
   private life = new AbortController();
   private token: string | null = null;
+  /** Which response the current socket owes next: its `hello` (id 1), its
+   * `subscribe` (id 2), and after that only answers to stream calls, whose IDs
+   * are the replica's own and may be any number. */
+  private phase: "hello" | "subscribe" | "live" = "hello";
+  private readonly calls = new Map<string, StreamCall>();
 
   constructor(private readonly source: AppLogPushSource, private readonly events: AppLogPushEvents, options: AppLogPushOptions = {}) {
     this.base = wsOrigin(source.origin, options.allowLoopbackHttp === true);
@@ -134,6 +154,38 @@ export class AppLogPushChannel {
     if (this.closed) return;
     this.closed = true; this.life.abort(); this.clearRetry(); this.drop(1000, "closed");
   }
+  /** Send one replica-made stream call and resolve with the service's response
+   * frame, unread: the replica checks it against its own original call. Rejects
+   * when the socket is not live, is lost before the answer, or the answer does
+   * not come; all three are an unknown outcome to the replica, never a retry here. */
+  request(frame: Uint8Array, options: { signal: AbortSignal }): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      // Plain errors: every one is an unanswered call to the replica, never a problem code.
+      const no = (why: string) => reject(new Error(`app log push: ${why}`));
+      const s = this.socket;
+      if (!s || !this.isLive) { no("not live"); return; }
+      if (!(frame instanceof Uint8Array) || frame.length > MAX_STREAM_FRAME || this.calls.size >= MAX_STREAM_CALLS) { no("call"); return; }
+      let key: string;
+      try {
+        const v = decode(frame);
+        if (!(v instanceof Map)) throw new Error();
+        const m = v as MapValue;
+        if (m.get(0) !== 0 || !STREAM_METHODS.has(m.get(2) as string)) throw new Error();
+        key = callKey(m.get(1));
+      } catch { no("call"); return; }
+      if (this.calls.has(key) || options.signal.aborted) { no("call"); return; }
+      const settle = () => { clearTimeout(call.timer); options.signal.removeEventListener("abort", call.stop); this.calls.delete(key); };
+      const call: StreamCall = {
+        resolve: reply => { settle(); resolve(reply); },
+        reject: error => { settle(); reject(error); },
+        timer: setTimeout(() => call.reject(new Error("app log push: no reply")), STREAM_REPLY_MS),
+        stop: () => call.reject(new Error("app log push: aborted")),
+      };
+      options.signal.addEventListener("abort", call.stop, { once: true });
+      this.calls.set(key, call);
+      try { s.send(frame); } catch { call.reject(new Error("app log push: send")); this.lost(s, 1006); }
+    });
+  }
 
   private clearRetry(): void { if (this.retry !== null) clearTimeout(this.retry); this.retry = null; }
   private clearPing(): void {
@@ -155,6 +207,8 @@ export class AppLogPushChannel {
     this.clearPing();
     const s = this.socket; this.socket = null;
     if (s) { s.onopen = s.onmessage = s.onclose = s.onerror = null; try { s.close(code, why); } catch { /* already closed */ } }
+    // Stream calls in flight died with the socket, and so did its memberships.
+    for (const call of [...this.calls.values()]) call.reject(new Error("app log push: lost"));
     this.setLive(false);
   }
   /** Full-jitter backoff, 1 s → 60 s; reset after a minute of a healthy socket. */
@@ -187,7 +241,7 @@ export class AppLogPushChannel {
     try { s = new this.Ws(`${this.base}/v1/ws?c=${this.source.collection}&n=${hex(nonce)}`); }
     catch { this.schedule(); return; }
     s.binaryType = "arraybuffer";
-    this.socket = s;
+    this.socket = s; this.phase = "hello";
     const hello = request(1, "hello", new Map<number, CborValue>([[0, [1, 0]], [1, token], [2, uuidToBytes(this.source.deviceId)], [3, sig]]));
     sig.fill(0); nonce.fill(0);
     s.onopen = () => { try { s.send(hello); } catch { this.lost(s, 1006); } };
@@ -218,8 +272,16 @@ export class AppLogPushChannel {
     }
     if (m.get(0) !== 1) return;
     const id = m.get(1), error = errorOf(m);
-    if (id === 1) {
+    if (this.phase === "live") {
+      // The answer to a stream call. The replica reads it, not this channel.
+      let key: string; try { key = callKey(id); } catch { return; }
+      this.calls.get(key)?.resolve(bytes.slice());
+      return;
+    }
+    if (this.phase === "hello") {
+      if (id !== 1) return;
       if (error) { this.refused(s, error); return; }
+      this.phase = "subscribe";
       try { s.send(request(2, "subscribe", new Map<number, CborValue>([[0, this.collectionBytes], [1, 0], [2, INLINE_BYTES]]))); }
       catch { this.lost(s, 1006); }
       return;
@@ -229,6 +291,7 @@ export class AppLogPushChannel {
       const result = m.get(2);
       if (!(result instanceof Map)) { this.lost(s, 1007); return; }
       const head = (result as MapValue).get(0), chain = (result as MapValue).get(1);
+      this.phase = "live";
       this.startPing(s);
       this.setLive(true);
       // Catch-up: the subscription's head, as the replica's own `head` push.

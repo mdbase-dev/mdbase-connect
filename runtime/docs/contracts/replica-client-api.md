@@ -44,7 +44,7 @@ hello-params = {
   0: [+ version],        ; api versions the client supports
   1: tstr,               ; client name (app ID)
   2: tstr,               ; client version
-  ? 3: [* tstr],         ; features the client wants: "fence", "presence", "attachment-v1", ...
+  ? 3: [* tstr],         ; features the client wants: "fence", "presence-v1", "attachment-v1", ...
   ? 4: tstr,             ; timezone: IANA zone used for this session's writes and queries
 }
 hello-result = {
@@ -93,7 +93,8 @@ and **negotiated**. A failed hello or an unavailable current session is an error
 not a negative feature result. Absence of an unrequested marker says nothing about
 support. Do not use a prior session's hello to certify a new session.
 
-The current Replica producer's marker list is `presence`, `validate-page-v1`
+The current Replica producer admits `fence` (§14), `room-v1` (§15),
+and `room-file-v1` on a host serving both. Its other markers include `presence-v1` (§11), `validate-page-v1`
 (`validate` pages, §4), `file-stream-failure-v1`, `bases-discovery-unreadable-v1`
 (app Bases discovery request version 2, which skips and names records it cannot
 classify instead of refusing), `bases-row-properties-v1` (app Bases execute
@@ -103,7 +104,9 @@ page sizes up to 1000, §4.1.1), `contract-query-order-mtime-v1` (indexed
 `file.mtime` ordering and `has(file.mtime)` / `!has(file.mtime)` index
 qualification in `query_contract_v1`, plus `file.mtime` exposure in queries,
 §3.1, §4.1.1; granted only by replicas whose store maintains the query index,
-not the hosted replica's `LogCache`) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
+not the hosted replica's `LogCache`), `submit-external-source-v1` (`submit`
+key 10 `source = external` for mirroring observed on-disk files without running
+`api` lifecycle, §5; granted only to non-hosted `Host` sessions) and `attachment-v1` (bare codec support), plus qualified `attachment-v1.read` and
 `attachment-v1.materialize` directions when that replica admits them.
 `attachment-v1.write` is not granted by this producer. Directions are not implied
 by the bare codec marker. This source list is not a qualification of a deployed
@@ -370,6 +373,13 @@ From API 1.2 every change names its entity, except a removal the producer cannot
 classify (it left no tombstone, so its path is empty too). A client that
 follows one entity treats an unclassified removal as possibly its own and an
 unclassified put as a reason to re-read.
+
+An explicit query `timezone` must resolve in the runtime’s timezone database or
+the request returns `invalid_timezone`. When omitted, calendar expressions use
+the first recognized zone from the collection’s `settings.timezone`, the session,
+and the host, with UTC as the final default. Cursor pages retain the first page’s
+instant and timezone. `now()` denotes that same
+instant in every zone.
 
 **Query metadata** follows canonical Core/spec 11 semantics. Counts, grouping and
 summaries describe the complete filtered match set before offset/limit, including
@@ -799,6 +809,8 @@ submit-params = {
   ? 7: include,          ; what to return in the optimistic record views
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
+  ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
+  ? 11: bstr,            ; room: checkpoint data of a live room (§15; requires room-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 ```
@@ -807,9 +819,19 @@ submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
    (`policy.md` §5), then captures the mutation (`intent.md` §1):
    - the mutation ID, if the client sent none;
    - `origin`, the clock with the session or request time zone, and the seed;
-   - `on_behalf`, the session's grant.
+   - `on_behalf`, the session's grant;
+   - `source`, `api` by default, or `external` when key 10 requests `external` on a
+     non-hosted `Host` session. Granted (`on_behalf`), local web, and hosted sessions
+     are refused with `forbidden` / `external_source_forbidden` (policy V6 voids
+     `external` entries carrying `on_behalf`). Only external-allowed ops
+     (`document`, `file_put`, `file_delete`, `file_move`) are valid with
+     `source = external`; API-only ops such as `create` or `update` are rejected
+     with `invalid_request` / `external_op`. Replicas that support key 10 advertise
+     the `submit-external-source-v1` `hello` feature on eligible sessions; clients
+     fail closed (`upgrade_required` / `external_source_unsupported`) rather than
+     falling back to `api` when it is absent.
 
-   Clients never set those fields.
+   Clients never set `origin`, `clock`, `seed`, or `on_behalf`.
 2. **Optimistic plan.** The replica plans the mutation at its local view, applying the
    submit-time checks (`intent.md` §6) at the write's `validation` level, or else the
    collection's `settings.validation`. Only `error` rejects a single-record issue.
@@ -830,6 +852,9 @@ replica may publish the optimistic view before log confirmation. It does not imp
 confirmation at the log. A deferred publication wait is capped at five minutes; if
 still unresolved then, it becomes `not_published`, and a later batch result cannot
 change that final receipt. Transport holds have the same five-minute ceiling.
+
+**Room checkpoints.** Key 11 makes the mutation a room checkpoint (§15,
+`intent.md` §7). Capture sets the mutation's `room` from it.
 
 **Idempotent resubmission.** Submitting a mutation ID the replica already knows returns
 its current receipt and does nothing else. If the client never got the first response,
@@ -910,6 +935,13 @@ acknowledge a capture or push a receipt before its preceding commits are durable
 
 The replica keeps receipts for at least 24 hours after they leave `pending`, and
 confirmed ones for the receipts horizon.
+
+`receipt` and `await` answer `not_found` when this replica retains no receipt
+for that mutation ID that the calling session may see: the replica never took a
+mutation with that ID, another grant submitted it, or its receipt is past the
+retention above. A client that still holds the exact operation may submit it
+again under the same ID: while the replica retains a receipt for an ID it does
+not apply that ID a second time, and it refuses the ID to another grant.
 
 ### 6.1. Pending-write inventory
 
@@ -1048,9 +1080,9 @@ hold = {
 | Method | Params | Result |
 |---|---|---|
 | `list_holds` | — | `[* hold]` (pushed as `holds` on change to subscribers via `subscribe_holds`) |
-| `resolve_hold` | `{0: uuid, 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` for a record is a three-way merge preferring mine; for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes it. `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
+| `resolve_hold` | `{0: uuid, 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` deletes the record for a held local unlink. For a present record it is a three-way merge preferring mine, and for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes it. `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
 
-`resolve_hold` requires `records.edit`, or `records.delete` for `delete`. With
+`resolve_hold` requires `records.edit`, or `records.delete` for `delete`. Keeping a local unlink also requires `records.delete`. With
 `records.edit`, the resolving mutation also dismisses the record's conflicts (§8.2),
 so no replica lists a conflict the hold decision settled. `<device>` in a `keep_both`
 path is the host's computer name when it sets one, else the device ID's first eight
@@ -1236,6 +1268,13 @@ file-state = &(
 |---|---|---|---|
 | `list_files` | `{? 0: path folder, ? 1: [media-class], ? 2: cursor, ? 3: limit}` | `{0: [file-view], ? 1: cursor, 2: complete}` | `collection.read` (within `file_folders`) |
 | `get_file` | `{0: uuid / path}` | `file-view` | `collection.read` |
+
+File lists are ordered by path after applying the grant, folder and media filters.
+When a positive limit is reached, the replica returns `complete: false` and a
+session-bound cursor. Repeat the same selection with that cursor until a short
+(possibly empty) terminal page returns `complete: true` without a cursor.
+Earlier runtimes could mark a full page complete without a cursor. Clients
+should stop and flag that the inventory may be truncated in this case.
 
 File changes appear in the change feed (§4) like record changes. Move and delete go
 through `submit` (`file_move` with optional `update_refs`, `file_delete`), with the
@@ -1517,38 +1556,109 @@ eviction does not introduce a persistent on-demand policy.
 
 ## 11. Presence
 
-**Current implementation:** the native Replica's join/update/leave/subscribe
-methods below return `not_yet("presence")`. An admitted hello `presence` marker
-is not proof that these RPCs are implemented. Writer's local editor lease flow
-does not require presence; presence is never an exclusive editing/write permit.
-The following describes the intended protocol, not a deployed qualification.
+Presence says who has a record open and what they are doing there. It is never
+an exclusive editing or write permit, and it never touches the log or the
+local store. Writer's local editor lease flow does not require it.
+
+A producer that implements this section admits the hello marker `presence-v1`.
+The earlier marker `presence` named a producer whose methods returned
+`not_yet("presence")`; no producer admits it any more.
+
+The hosted replica does not implement this section yet. It reaches the log
+service by unary requests and has no connection for a stream membership to
+belong to, so it could show its clients only each other. It does not admit the
+marker, and the five methods return `unavailable` with reason `not_implemented`.
 
 Presence uses the ephemeral per-record streams of the log service
-(`log-service-api.md` §8). Thin clients have no keys, so the replica relays for them.
+(`log-service-api.md` §8, purpose 1). Thin clients have no keys, so the replica
+relays for them.
 
 | Method | Params | Notes |
 |---|---|---|
-| `presence_join` | `{0: uuid record, 1: value state}` | `state` ≤ 4 KiB: cursor, selection, "editing" |
-| `presence_update` | `{0: uuid, 1: value}` | at most 10 per second per session per record; extra updates coalesce |
+| `presence_join` | `{0: uuid record, 1: value state}` | `state` ≤ 4 KiB: "viewing", "editing", a cursor. Joining again replaces the state |
+| `presence_update` | `{0: uuid, 1: value}` | the session must have joined. Updates faster than 10 per second per record coalesce to the latest |
 | `presence_leave` | `{0: uuid}` | also on session close |
-| `subscribe_presence` | `{0: uuid record}` | pushes `presence {0: record, 1: [* peer]}` on change |
+| `subscribe_presence` | `{0: uuid record}` | pushes `presence {0: record, 1: [* peer]}` now and on every change |
+| `unsubscribe_presence` | `{0: uuid record}` | also on session close |
 
 ```cddl
 peer = {
-  0: bstr .size 16,      ; session: an opaque, per-session pseudonym
+  0: bstr .size 16,      ; session: an opaque pseudonym, new for every join
   ? 1: uuid,             ; account (display names come from the control plane)
-  ? 2: tstr,             ; app ID
+  ? 2: tstr,             ; app ID: a label, not an authority
   3: value,              ; state
   4: time-ms,            ; last_seen (the receiving replica's clock)
 }
 ```
 
-Requires `collection.read`. The replica seals each session's state into the record's
-presence stream as an ephemeral message `{session, account, app, state}`, and merges
-what it receives with its own local sessions. Peers disappear 30 s after their last
-update or on `left`. Presence never touches the log or the local store. Selections
-SHOULD use positions relative to text, for example Yjs relative positions once rooms
-exist, not absolute offsets (ADR 0014).
+All five methods require `collection.read`. A session's own entry is not in the
+list it is pushed. One replica serves at most 16 records with presence at a time
+and at most 16 joined sessions per record; past either, the call fails with
+`rate_limited`.
+
+**Liveness is the transport's, not a timer's.** Nothing in presence is sent
+periodically, and no peer expires on a clock. A peer is present from the message
+that announces it until one of:
+
+- its replica says it left (a later message without it);
+- its device leaves the stream, which the log service reports when the device
+  says so or its connection closes (`log-service-api.md` §8.2);
+- this replica's own stream connection ends, which empties every list until it
+  has rejoined.
+
+A hidden app that suspends its log connection therefore drops out, and comes
+back when it is shown again.
+
+**Between replicas.** The replica keeps one stream joined for each record that
+has a joined or subscribed session, and seals what it sends under the current
+epoch key (`sealed-envelope.md` §9):
+
+```cddl
+presence-msg = {
+  0: 1,                      ; format version; a receiver ignores any other
+  1: [* bstr .size 16],      ; roster: every session of the sending replica joined on this record
+  2: [* presence-entry],     ; the state of some of them
+}
+presence-entry = {
+  0: bstr .size 16,          ; session pseudonym, one of the roster
+  ? 1: uuid,                 ; grant, when the session is a granted client
+  ? 2: tstr,                 ; app ID
+  3: value,                  ; state
+}
+```
+
+- A replica sends a message when one of its sessions joins, updates or leaves,
+  and sends every entry again when another device joins the stream. It sends at
+  most one message per record per 100 ms; entries that do not fit one message
+  follow in the next.
+- A replica that is the only member of a stream sends nothing. It knows the
+  members from the join reply and the `joined` and `left` events, which the
+  service never drops. Someone working alone costs the service one join.
+- Stream calls travel on the connection the membership belongs to. The host
+  tells the replica when that connection comes and goes; the replica joins its
+  streams again each time it comes back.
+- A host may hand the replica the answer to a call after pushes that followed
+  it on the connection. From the moment it asks to join, the replica keeps
+  the stream's membership events and messages, and applies the events on top
+  of the join's answer. A message from a device it had not counted as joined
+  counts that device in.
+- A join the service refuses for what the device is (`forbidden`, or any error
+  that is not `rate_limited` or `unavailable`) is not repeated on that
+  connection. A join that is rate limited, or gets no answer, is repeated after
+  the service's delay or 5 s, doubling to at most 5 minutes.
+- A receiver replaces what it holds for the sending device: sessions missing
+  from the roster are gone, and each entry replaces that session's state. The
+  roster makes every message a correction, so a lost message is repaired by the
+  next one from that device.
+- The receiver, not the sender, names the account: the grant's granting member
+  when the entry carries a grant it knows, else the sending device's account,
+  both from its own confirmed policy. The app ID of a granted session likewise
+  comes from the grant.
+- After a rekey the stream ID changes; the replica joins the new stream and
+  announces its sessions there.
+
+Selections SHOULD use positions relative to text, for example Yjs relative
+positions once rooms exist, not absolute offsets (ADR 0015).
 
 ## 12. Transports
 
@@ -1607,8 +1717,11 @@ policy item.
   sessions with `unavailable`, reason `grant_lease_expired`, recovery `retry`, and
   `retry_after_ms: 1000`. It is not revoked consent. Pending approval, local denial,
   unknown grants and account/key mismatches retain their precise terminal reasons.
-  Relay pipes carry the same lapse reason with existing close code 4000; terminal
-  local consent refusals use existing 4403. N-1 SDK (beta.151) decodes the ordinary
+  Relay pipes carry the same lapse reason with existing close code 4000, and
+  likewise close with `4000 / token_expired` when an unrevoked access token
+  expires while its grant and device remain active (so the client refreshes its
+  access token and reconnects); terminal local consent refusals and inactive or
+  revoked grants use existing 4403. N-1 SDK (beta.151) decodes the ordinary
   Problem as retryable; it treats an unknown 4000 reason as `unavailable` /
   `pipe_closed` and reconnects, while 4403 remains terminal `forbidden`.
   The native daemon acknowledges a control-plane feed snapshot as `policy_applied`
@@ -1733,19 +1846,355 @@ runtime that is present, attaches as a client instead of hosting.
 
 ## 14. Editor fence callbacks
 
-A plugin with an in-process view of open editors (Obsidian) can offer the `fence`
-feature. The replica then publishes changes to open files **through the editor buffer**
-instead of the file. That is the only safe route
-while Obsidian's editor saves blindly every 2 seconds.
+A synced, file-backed replica whose store publishes immediately can negotiate `fence` with the session of its
+hosting app, including the daemon's approved localhost link. A report replaces
+that session's set of open record paths. Other files in a mixed report, including
+type definitions, keep their ordinary publication and ingest behavior. If another
+session holds any reported record path, the replica refuses the entire report and
+preserves the previous claims. A failed report also preserves outstanding callbacks. Closing the session releases its claims.
 
 | Direction | Message | Meaning |
 |---|---|---|
 | client → replica | `fence_report {0: [* {0: path, 1: bool dirty, 2: hash buffer}]}` | the files open in editors, sent on open, close, dirty change, and after each editor save |
 | replica → client | request `fence_apply {0: path, 1: hash base, 2: [+ [uint, uint, tstr]] edits, 3: hash expected}` | apply these edits (Unicode scalar offsets, as `body_edits`, over the whole document) to the buffer whose content hashes to `base`, giving `expected` |
-| client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, so the replica can re-plan or hold |
+| client → replica | result `{0: &(applied: 0, not_open: 1, buffer_changed: 2), ? 1: tstr buffer}` | `buffer_changed` returns the current buffer, for a merge and retry, or a wait for the editor to save |
 
-The replica treats a publish through the fence as confirmed on disk only when ingest
-later observes the expected bytes.
+A report claims only record paths the store mirrors. If inclusion changes to
+exclude a held path, the claim ends and ordinary publication decides its receipts.
+Every report that names a path revokes any earlier `not_open` for it. It offers
+a failed or timed-out request again. An unanswered request stays in flight,
+and an overlap continues to wait for the file.
 
-**File-platform boundary.** When to route through the fence, and the fallbacks without the
-plugin, are `FilePlatform` and file-layer rules. This contract fixes only the messages.
+A change from text to text at a held record path goes to its editor, one
+request at a time. A removal or move uses the ordinary conditional file
+operation against the last verified file. A verified move of a bound file carries
+its claim (§14.1). Other moves and removals end the source claim. A move
+destination follows its own claim. Each delivery starts from the verified file.
+An editor whose buffer already hashes to `expected` answers `applied` without editing, even when its
+buffer differs from `base`. After `applied`, further targets queue until a live
+read shows the acknowledged buffer or a save built on the delivered change,
+the owner confirms it holds the verified file, or the path is released.
+The next delivery starts from the file and covers the outstanding changes.
+After a restart the replica verifies its stored file text with a live read
+before using it as a base or as proof. A settling file waits for that read.
+
+The owning session's latest report with `dirty = false` ends the acknowledgement
+when its buffer hash matches the verified file. The report may arrive before
+the live read of that save or after it. A newer dirty report withdraws the
+clean report. A clean report can confirm only an acknowledgement already in
+force when the report arrived because `applied` supersedes earlier reports. When a path changes owners, a save still
+in flight from the previous owner is ordinary outside input and merges like
+any other edit from outside, with the attribution described below for a change
+it shares with an outstanding delivery. Only a live read or verified file write advances
+the known file state. On `buffer_changed`, if the returned buffer is the target with one contiguous
+run of text added and the target retained the base text in order, the replica
+acknowledges the logical target with the returned buffer's hash without asking
+again. Otherwise the replica merges the returned text with the request's base and target using Core's
+record merge. It asks again against the returned buffer when the changes merge.
+An overlap waits for an actual file read and goes through ordinary external-edit
+ingest against the pre-write base, including its conflict hold (§8.1). Only an
+explicit `not_open` for the current request from the holder permits ordinary file
+publication. A failed answer is a response carrying a problem. The three result values are listed above. Failed, unreadable and stale answers confer no permission to write.
+
+The replica durably tracks the outstanding editor write separately from its last
+observation of the file. Publication (§6) requires a read showing the expected
+bytes or the source pieces it changed. Core divides the document into the exact
+text before the body (including a BOM and frontmatter delimiters) and the body.
+Each changed piece must match the expected text. A piece the write left alone
+may hold anything. For successive writes to one record, a read publishes the
+longest prefix whose last target matches the file on every piece changed in
+that prefix. While an acknowledgement is outstanding, its delivery and the verified file
+determine the base of the person’s edit. An earlier matching target proves its
+receipt independently. A read can also include an intervening edit from outside. Core
+merges that edit using its ordinary record merge. When the file holds exactly
+the resulting document, it has reached the replica’s document at or after the
+write and the write is published. Deleting the record ends its path claim and
+invalidates its callback. A verified outside unlink also ends the claim, including when the unlink produces a conflict hold.
+Choosing the peer's version of that hold restores the file conditionally on
+the path still being absent. Keeping the local deletion deletes the record on all
+replicas. Keeping a present zero-byte note preserves it as an empty note. The replica removes the file conditionally against
+its last known revision. Verified absence at the former path publishes all
+earlier outstanding writes and the delete in order. A save that wins the
+conditional removal goes through ordinary external-edit ingest (§8.1). A save
+that lands after removal goes through ordinary ingest for a new file.
+
+The path row retains the last acknowledged logical target and the hash of the
+buffer the editor accepted, across receipt expiry and restart. While that acknowledgement is outstanding,
+the replica chooses the base of the person's edit from a live read in this order.
+
+1. A save hashing to the acknowledged buffer uses the delivered logical target.
+   This captures typing carried in a merged retry once.
+2. A read equal to the last verified file adds no edit.
+3. A save that extends the logical target by one contiguous run takes that target
+   as its base when the target retained the verified file's text in order.
+   Otherwise Core merges the logical target and the save against the last verified file.
+   If that merge is clean and equals the save, the save is read as the
+   editor's buffer saved with the delivered change in it. The logical target
+   is the edit base, including when the person edited another property or
+   body region in the same source piece.
+4. Otherwise the replica compares the changed source pieces. If one shows the
+   delivered text and another still shows the old file text, the save proves
+   only what it shows, adds no edit, and leaves the acknowledgement outstanding.
+   A shown piece with no other changed piece still at its old text gives the
+   logical target as base. With no shown piece the base is the verified file.
+
+A live save that extends a still-current unanswered request by one run also uses
+its logical target as the base when the target retained the verified file's
+text in order. The read supplies file evidence and leaves acknowledgement of the
+buffer to the editor.
+
+Publication still requires file evidence. A delivered change, or a piece of it, that
+the person reverts before the editor has saved it is offered again.
+
+Rule 3 is an attribution, not a proof. The same bytes are written by an editor
+that took the delivered change and by a writer that made the same change by
+itself on the old file: another program, or a previous holder of the path whose
+save was still on its way. The replica reads both as the first, because the
+holder's editor has the delivered change in its buffer and saves it. For the
+second writer the change it shares with the delivery is then the delivery's and
+not its own edit: when a later write has changed that value again, the later
+value stands and no conflict is recorded for it. What that writer changed
+besides is captured as its edit.
+
+After the file shows a newer target, a later save of older text is an ordinary
+external edit. A live read can prove an ordered prefix even when its text equals
+the previous disk text. Evidence from a file the store replaced at that path
+goes through ordinary ingest and cannot prove publication on the live path.
+All saves must pass the ordinary provenance checks (§8.1).
+
+Each mutation keeps its own five-minute deadline. If any file fails to publish
+or the deadline passes, its receipt becomes `not_published` and stays so across
+restart. Up to 16 targets wait per path. Adding a seventeenth ends the oldest
+receipt as `not_published`. When a receipt expires, is pruned, or reaches a
+final outcome on another path, its successor inherits the source pieces it
+still had to show. Later writes can still publish. The obligation to bring the file to
+the wanted state survives expiry and handoff to ordinary publication. After a
+disconnect or restart an editor has five seconds on the host clock to reclaim
+the path. The replica then reconciles it by ordinary conditional publication.
+An obligation ends when the live file reaches the wanted state and either
+the file has shown the acknowledged buffer or the holder has released the path. If ordinary
+conditional publication fails, the next live read drives the obligation again,
+even when the receipt has already failed. While the
+live file is settling and its indexed text cannot be recovered, the obligation
+and receipts are durable. An oversized indexed record or a live read of non-text bytes also leaves the path
+guarded with an unverified base. Ordinary ingest keeps its evidence, and receipt
+deadlines continue to run. The replica waits for verified text before asking
+the editor or publishing to the path.
+
+### 14.1 File held by a room member
+
+When the same session holds a note's file and joins its room, the editor owns
+the body in that file. Headers still use the ordinary editor fence. Each note
+can bind one file at its current confirmed name. A join that would bind a
+missing file, a different note's file, or a file or note with an open choice
+is refused. The editor can join again when the file and note are available.
+
+When a peer moves the same note to a free path, the replica conditionally moves
+the receiver's verified file bytes and carries the binding and editor claim to
+that path. When the watcher verifies a move made by the holder, the replica
+submits the path change with the record’s current text and carries the binding
+to the moved file. The editor can report the new name before or after the watcher
+pairs the move. A report naming the former path still holds the moved file until
+the session reports the new path or another record occupies the former path.
+A deletion, missing file, open choice, or move that cannot be verified ends
+the binding. A move that also changes the header or meets another claim or
+an occupied destination uses ordinary conditional publication. A released
+holder receives `room-end` with reason `file_released`. A verified draft
+observed before release is offered on the original note. If the source changes
+after verification and the conditional move fails, the changed file is offered
+as a separate local copy and the confirmed note is published at its destination.
+
+When the holder leaves or releases the file, a saved body equal to the
+confirmed body, the last agreed body, or one of the last 32 remembered
+confirmed bodies takes the confirmed body immediately. So does a saved body
+that the confirmed body extends by one run of text, when the file removed
+nothing from the agreement: someone went on typing after the save. Otherwise
+the replica decides once, 15 seconds after exit. If no body change was confirmed since
+agreement, it submits the file body. Concurrent changes use the ordinary
+three-way merge from the agreement, with both sides offered on conflict.
+The ordinary external-edit path handles a refused submission.
+If the editor still claims the path, delivery of the confirmed text goes through the fence (§14).
+
+A lost local session has 15 seconds to reclaim the file and rejoin, including
+after a replica restart. Losing the link to the log service leaves an active
+local binding intact. Files outside a room retain ordinary editor behavior.
+
+## 15. Rooms
+
+A room lets the app sessions that have one record open see each other's typing
+in its body (ADR 0015). The replica's part is small: it moves the room's frames
+between sessions, tells each session exactly what the log does to the record,
+and accepts the room's checkpoints. It never reads a frame or a checkpoint's
+`data`. What those hold, and what a session does with them, is
+`room-profile.md`.
+
+A file-backed editor can request `room-file-v1` at hello. A session that
+both joins the room and holds its record path uses the file rule in §14.1.
+
+A producer that implements this section admits the hello marker `room-v1`. The
+replica does, in the daemon and in the browser. The hosted replica does not
+yet, for the reason it does not serve presence (§11): it has no connection for
+a stream membership to belong to. Its room methods fail with `unavailable`,
+reason `not_implemented`. A local web session is not offered the marker
+and its `room_join` is `forbidden`, reason `local_web_scope`.
+
+Rooms use the ephemeral per-record streams of the log service
+(`log-service-api.md` §8, purpose 2).
+
+| Method | Params | Result |
+|---|---|---|
+| `room_join` | `{0: uuid record}` | `room-join-result`. Joining again returns the current state |
+| `room_send` | `{0: uuid record, 1: bstr frame}` | — . The session must have joined. `frame` is at most 12 KiB |
+| `room_leave` | `{0: uuid record}` | — . Also on session close |
+
+| Push | Meaning |
+|---|---|
+| `room-frame {0: uuid record, 1: bstr from, 2: bool writer, 3: bstr frame}` | a frame from another member, and whether its sender may write the record |
+| `room-members {0: uuid record, 1: [* room-member], 2: bool link, 3: bool writer}` | who else is reachable, whether the stream is, and whether this session may write the record; on every change |
+| `room-entry {0: uuid record, 1: seq, 2: hash, ? 3: tstr body, ? 4: bstr data, ? 5: bool reset}` | the log changed the record |
+| `room-end {0: uuid record, 1: tstr reason}` | the session is no longer joined: `removed` (the record was deleted, is no longer an indexed record, or its body passed 1 MiB), `forbidden` (the session may no longer read), or `file_released` (the replica released this session’s last bound file for this note) |
+
+```cddl
+; ---- rooms (replica-client-api.md §15) ----
+room-join-result = {
+  0: bstr,               ; this session's member ID
+  1: bool,               ; writer: whether this session may write the record
+  2: room-head,
+  3: [* room-member],    ; the other members reachable now
+  4: bool,               ; link: whether the room's stream is joined
+}
+room-head = {
+  0: seq,                ; the last log position that changed the record (record-state confirmed_seq)
+  1: hash,               ; the record's confirmed revision
+  2: tstr,               ; its confirmed body
+}
+room-member = {
+  0: bstr,               ; member ID
+  1: bool,               ; writer
+}
+room-msg = {
+  0: 1,                  ; format version; a receiver ignores any other
+  1: bool,               ; writer: whether the sending session may write the record
+  2: bstr,               ; frame
+}
+```
+
+`room_join` and `room_send` require `collection.read`: a viewer takes part and
+is shown the room. A record whose body is over 1 MiB, or that is not an indexed
+record, is refused with `too_large`. One replica serves at most 16 records with
+rooms at a time and at most 16 joined sessions per record; past either,
+`room_join` fails with `rate_limited`, reason `room_records` or
+`room_sessions`. `room_send` before `room_join` is `invalid_request`.
+
+A session that can no longer read is put out of the room: it is pushed
+`room-end` with `forbidden` and nothing after it. The replica checks this
+before each thing it delivers to the room, as it does for each update of a live
+query (§4).
+
+**The confirmed record, entry by entry.** A room is built from confirmed state
+only, never from the local view (§3).
+
+- `room-head` is the record as confirmed at the replica's applied position. A
+  record with no confirmed version, such as one whose create is still pending,
+  has no room: `room_join` is `not_found`.
+- From then on the replica pushes one `room-entry` for every confirmed entry
+  that writes the record, in log order, none merged with another and none left
+  out. It carries the entry's position and the revision the entry left, which
+  are the record's `confirmed_seq` and revision after it (§3). `body` is
+  present when the entry changed the body. `data` is present when the entry's
+  mutation is one `update` of this record and carries `room` with `data`.
+- An entry that writes the record without changing its bytes is pushed too,
+  without `body`. A rename alone is one. A session's position is therefore
+  always the record's `confirmed_seq`, which is also what a session that joins
+  later is given in `room-head`. An entry that does not write the record is
+  not pushed.
+- A push is sent only once the entry is durably applied, like every other push.
+- `reset`: the replica's confirmed record changed without the entries between.
+  It installed a snapshot or a base (`snapshot.md`), or the log lost its tail
+  (`log-entry.md` §3.3). The push then carries the record's new position,
+  revision and body, the position may be lower than the last one pushed, and
+  later entries continue from it. A replica that comes out of such a change
+  with the record at the position and revision it last pushed sends nothing.
+- While a replica replays a log that lost its tail it pushes nothing for the
+  room, and pushes one `reset` when the replay is over if the record moved.
+  `room_join` in that time is `unavailable`, reason `resyncing`.
+- `reset` is also how a replica tells a session what it could not tell entry
+  by entry. A replica that answers `unavailable` to every request while its
+  apply recovers delivers nothing to a room and keeps its sessions in it; when
+  it serves again it pushes each session `room-members` and one `reset`. A replica that catches up on more than 8 MiB of a room's entries
+  before its host delivers them drops those and pushes one `reset` instead, so
+  a device that wakes far behind is not handed the body once per entry.
+
+**Members.** A member is another session on this replica that has joined the
+record, or another device on the record's room stream. One device is one
+member to other devices, however many of its sessions have joined.
+
+- A member ID is a device ID (16 bytes) for another device, and this device's
+  ID followed by the session's pseudonym (32 bytes) for a session of this
+  replica. IDs order as byte strings, a prefix first.
+- `writer` for a session of this replica is whether its grant and role allow
+  `records.edit`. For another device it is whether that device may write under
+  this replica's confirmed policy (`policy.md`). A device whose joined sessions
+  are all read-only is still listed as a writer; the profile tolerates a writer
+  that does nothing.
+- `room-members` is pushed when a member comes or goes, when a member's
+  `writer` changes, when the link comes or goes, and when this session's own
+  `writer` changes.
+
+**Frames.** `room_send` delivers the frame to the replica's other sessions
+joined on the record and, when the stream is joined and has another member,
+sends it on the stream sealed as a `room-msg` under the current epoch key and
+signed by the device (`sealed-envelope.md` §9).
+
+- `room-msg.writer` is the sending session's own `writer`. The sending replica
+  is the authority on what its apps may do.
+- A receiving replica verifies the signature, then pushes `room-frame` to every
+  joined session with `from` set to the sending device and `writer` true only
+  when both `room-msg.writer` is true and the signing device may write under
+  the receiver's confirmed policy.
+- Delivery is at most once and in order per sender. A replica sends at most 25
+  frames and 256 KiB per second on one stream, which is within what the log
+  service allows one sender (`log-service-api.md` §8.2), and queues up to 64
+  frames for it. A
+  frame that does not fit fails `room_send` with `rate_limited`, reason
+  `room_frames`, and reaches nobody, the replica's other sessions included.
+- The queue is dropped when the replica leaves the stream (the link went, or a
+  rekey moved the room) and when no other member is left on it. A frame the
+  service refuses is dropped too. The profile repairs a lost frame like any
+  other loss.
+- A replica that is the only member of the stream sends nothing on it.
+
+**The stream.** Joining, refusal, backoff, the link coming and going, and
+rejoining under a new stream ID after a rekey are as for presence (§11), with
+the same rules for events that overtake a join's answer. For both, a replica
+counts at most 64 other devices on a stream, the service's own limit
+(`log-service-api.md` §8.2), and waits at most five minutes before it asks
+again, whatever delay the service names. `link` is true while
+the stream is joined. After a rekey the members push shows the link gone and
+then back; sessions keep their documents across it.
+
+**Checkpoints.** A session saves the room's text with `submit` key 11 (§5):
+
+- the request is exactly one `update` op for a record whose room the session
+  has joined, with `body_edits` and `if_revision`, without `allow_partial` and
+  with `source` `api`; anything else is `invalid_request`, reason
+  `room_checkpoint`;
+- capture sets the mutation's `room` to the record's room stream ID, the
+  SHA-256 of the bytes, and the bytes as `data` (`intent.md` §7);
+- `data` over 1 MiB is `too_large`;
+- it is a write like any other: a session that may not edit is `forbidden`.
+
+A checkpoint's entry carries the edits, `data` and the record's document after
+it, and an entry is at most 1 MiB sealed (`log-service-api.md` §4). A
+checkpoint that does not fit gets a `rejected` receipt with `too_large`;
+saving it again unchanged cannot succeed.
+
+The receipt tells the room what happened. `rejected` with `conflict`, reason
+`revision`, means the record had changed first: the room applies the newer
+entries and saves again. Submit checks `if_revision` against the local view, so
+a session with another pending write to the record is refused at once, and
+saves again after that write's entry.
+
+A replica with no log service (local-only) serves rooms the same way: `link`
+is false, there are no other devices, and entries come from its own log.
+

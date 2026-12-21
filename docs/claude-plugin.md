@@ -1,13 +1,13 @@
 # Claude plugin
 
 `plugins/mdbase` is also the mdbase plugin for Claude (chat, Cowork and Claude
-Code). It shares its skills and icons with the
+Code). It shares its skills with the
 [ChatGPT and Codex package](./chatgpt-plugin.md) and adds three files Claude
 reads:
 
 | Path | Purpose |
 | --- | --- |
-| `.claude-plugin/plugin.json` | Claude manifest, plus the directory listing icon and URLs |
+| `.claude-plugin/plugin.json` | Claude manifest, plus the directory listing URLs |
 | `.mcp.json` | Points at the managed gateway with Claude's `http` transport name |
 | `README.md` | Shown as the listing description in Anthropic's directory |
 
@@ -44,10 +44,29 @@ a repository holds that listing.
 
 The directory cannot download this repository: its archive is far over the
 50 MiB validation limit. It follows the `claude-plugin` branch instead, whose
-tree is exactly `plugins/mdbase` on `main`. The **Claude plugin branch**
-workflow (`.github/workflows/claude-plugin-branch.yml`) adds a commit to that
-branch whenever a push to `main` changes `plugins/mdbase`. Never commit to the
-branch by hand.
+tree holds only the files Claude reads from `plugins/mdbase` on `main`:
+`.claude-plugin/`, `.mcp.json`, `README.md` and `skills/`. The **Claude plugin
+branch** workflow (`.github/workflows/claude-plugin-branch.yml`) adds a commit
+to that branch whenever a push to `main` changes `plugins/mdbase`. Never commit
+to the branch by hand.
+
+The branch carries no images. The directory's automated policy review refuses a
+version with images or fonts it can't check (`AUTO_REFUSED`, "Images or fonts
+that can't be checked"), as it did for 0.1.2 on 4 December 2026. The listing
+icon is uploaded under **Listing > Icon** in the portal instead, and the Claude
+manifest has no `icon` field. An uploaded icon that no reviewer approves within
+about three days is deleted and shows **Expired**; upload
+`plugins/mdbase/assets/logo.png` again.
+
+The same review matches words in every file. Outside the top-level README and
+the manifests' link fields, the plugin must not mention downloads, install or
+shell commands, package managers, environment variables, settings files such
+as `.mcp.json`, web addresses, or links other than plain `[text](target)`
+(wikilink syntax counts). It refused 0.1.3 on 9 December 2026 for
+"downloading" and a `[[path]]` example in the skills, and 0.1.4 on
+10 December for text still in `mdbase-frontends`; 0.1.5 removed the dotted
+names (such as `file.path`) that read like web addresses. 0.1.5 went live on 10 December 2026. `plugin.test.ts`
+checks the skills for the patterns that have been refused so far.
 
 Submitting needs a paid Claude plan; on Team and Enterprise, an Owner. The
 plugin submission also needs a GitHub account connected to that Claude

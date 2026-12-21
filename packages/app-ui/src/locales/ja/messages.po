@@ -361,6 +361,11 @@ msgctxt "Collection access interface"
 msgid "Can view"
 msgstr "閲覧可能"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Can't confirm this change was saved yet. Keep your copy."
+msgstr "この変更が保存されたかまだ確認できません。手元のコピーを保管してください。"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Can't continue"
@@ -408,6 +413,11 @@ msgstr "CEL 式"
 msgctxt "Filter builder"
 msgid "Change operator"
 msgstr "演算子を変更"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Changes haven't reached the server"
+msgstr "変更がサーバーに届いていません"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
@@ -1181,6 +1191,11 @@ msgstr "判断が必要"
 msgid "Needs attention"
 msgstr "要確認"
 
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Needs attention"
+msgstr "確認が必要です"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Needs manual update"
@@ -1292,6 +1307,11 @@ msgstr "解決済みのものはまだありません。"
 msgctxt "Filter builder"
 msgid "Number"
 msgstr "数値"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Offline"
+msgstr "オフライン"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1407,6 +1427,11 @@ msgstr "1 つ以上選択"
 msgid "Plan tasks and projects"
 msgstr "タスクとプロジェクトを計画"
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Preparing “{name}”…"
+msgstr "「{name}」を準備しています…"
+
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
 msgid "Preparing secure access…"
@@ -1453,6 +1478,11 @@ msgstr "出典の閲覧と注釈"
 #: src/CommentsPanel.tsx
 msgid "Reason for the suggestion"
 msgstr "提案の理由"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Reconnecting"
+msgstr "再接続中"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -1620,6 +1650,11 @@ msgstr "行のオプション"
 #: src/SaveNotice.tsx
 msgid "Saved"
 msgstr "保存済み"
+
+#: src/connection-notice.ts
+msgctxt "Collection sync status"
+msgid "Saved on this device"
+msgstr "この端末に保存済み"
 
 #: src/collections/copy.ts
 msgctxt "Collection access interface"
@@ -1846,6 +1881,16 @@ msgstr "この切り替えを停止"
 msgctxt "Collection storage mode"
 msgid "Stop this switch to Private?"
 msgstr "プライベートへの切り替えを停止しますか？"
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop upload"
+msgstr "アップロードを停止"
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Stop waiting"
+msgstr "待機を終了"
 
 #: src/CollectionModeControl.tsx
 msgctxt "Collection storage mode"
@@ -2191,6 +2236,11 @@ msgctxt "Collection storage mode"
 msgid "Update mdbase on these devices or remove them before trying again:"
 msgstr "再試行する前に、これらのデバイスで mdbase を更新するかデバイスを削除してください："
 
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Uploading “{name}”…"
+msgstr "「{name}」をアップロードしています…"
+
 #: src/properties/labels.ts
 msgctxt "Before typed text, to take it as the value"
 msgid "Use"
@@ -2238,6 +2288,11 @@ msgstr "確認を完了できませんでした。再試行してください。
 #: src/FeedbackVerification.tsx
 msgid "Verification could not be loaded. Check your connection and try again."
 msgstr "確認画面を読み込めませんでした。接続を確認して再試行してください。"
+
+#: src/UploadProgress.tsx
+msgctxt "File upload progress"
+msgid "Waiting for confirmation of “{name}”…"
+msgstr "「{name}」の確認を待っています…"
 
 #: src/live-preview/blocks.ts
 msgctxt "callout type"

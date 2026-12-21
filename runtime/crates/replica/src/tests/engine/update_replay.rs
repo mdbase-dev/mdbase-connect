@@ -18,6 +18,8 @@ fn queue(node: &mut Node, op: Op) -> B16 {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();

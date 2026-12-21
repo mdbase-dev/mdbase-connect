@@ -1,4 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import type {MdbaseApplicationConnection} from "../src/application/entry.js";
+import {DEADLINE_MS} from "../src/request-deadline.js";
 import {IDBFactory} from "fake-indexeddb";
 import {APPLICATION_WORKER_PROTOCOL as schema} from "../src/application/worker-protocol.js";
 
@@ -13,10 +15,11 @@ vi.mock("../src/app-host/app-origin.js",async original=>{
   const actual=await original<typeof import("../src/app-host/app-origin.js")>();
   return {...actual,urlOrigin:(url:URL)=>url.protocol==="file:"?"https://app.test":actual.urlOrigin(url)};
 });
+const {MdbaseEntry}=await import("../src/application/entry.js");
 const {createMdbase}=await import("../src/application/front-door.js");
 // start() loads this module lazily. Cold, that takes longer than vi.waitFor's
 // one second, so the first test would time out on a busy machine.
-await import("../src/application/runtime.js");
+const {ApplicationRuntime}=await import("../src/application/runtime.js");
 
 const origin="https://app.test";
 const declaration={id:"org.example.app",name:"Example",origin,environment:"lab" as const,manifest:{manifest_version:1,id:"org.example.app",name:"Example",homepage:origin,
@@ -55,6 +58,118 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllGlobals();});
 
 describe("application entry across the back/forward cache",()=>{
+  it("bounds a silent Worker and fences expired and cancelled requests waiting for its slot",async()=>{
+    const app=createMdbase(declaration);
+    await app.start();
+    const worker=FakeWorker.all[0]!;
+    worker.autoReply=false;
+    vi.useFakeTimers();
+    try{
+      const expired=expect(app.refreshCollectionList()).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+      await vi.waitFor(()=>expect(actions(worker)).toEqual(["start","refreshCollections"]));
+      const caller=new AbortController();
+      const cancelled=expect(app.refreshCollectionList({signal:caller.signal})).rejects.toMatchObject({code:"cancelled"});
+      await vi.advanceTimersByTimeAsync(0);
+      caller.abort();
+      await cancelled;
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS.read);
+      await expired;
+      const queued=expect(app.refreshCollectionList()).rejects.toMatchObject({reason:"request_deadline"});
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS.read);
+      await queued;
+      expect(actions(worker)).toEqual(["start","refreshCollections"]);
+      expect(worker.terminate).not.toHaveBeenCalled();
+      vi.useRealTimers();
+      worker.reply(worker.requests[1]![2] as number,{...unselected,status:"signed_out"});
+      worker.autoReply=true;
+      await app.refreshCollectionList();
+      expect(actions(worker)).toEqual(["start","refreshCollections","refreshCollections"]);
+      expect(app.getSnapshot().status).toBe("unselected");
+    }finally{
+      vi.useRealTimers();
+      transition("pagehide",false);
+    }
+  });
+
+  it("reports a silent terminal wait while retaining the original cleanup for a late ACK",async()=>{
+    const app=createMdbase(declaration);
+    await app.start();
+    const worker=FakeWorker.all[0]!;
+    worker.autoReply=false;
+    vi.useFakeTimers();
+    try{
+      const closing=app.close(),expired=expect(closing).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+      await vi.waitFor(()=>expect(actions(worker)).toEqual(["start","close"]));
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS.control);
+      await expired;
+      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(app.getSnapshot().status).not.toBe("closed");
+      vi.useRealTimers();
+      worker.reply(worker.requests[1]![2] as number,{...unselected,status:"closed"});
+      await vi.waitFor(()=>expect(worker.terminate).toHaveBeenCalledOnce());
+      expect(app.getSnapshot().status).toBe("closed");
+      expect(actions(worker)).toEqual(["start","close"]);
+    }finally{vi.useRealTimers();}
+  });
+
+  it.each(["deadline","abort","close"] as const)("closes the reserved consent window on %s during a silent receipt read",async stop=>{
+    const collection="11111111-1111-4111-8111-111111111111",receipt="22222222-2222-4222-8222-222222222222";
+    const entry=new MdbaseEntry({...declaration,manifest:{...declaration.manifest,requirements:{...declaration.manifest.requirements,
+      capabilities:{contract_version:2,required:["collection.read","records.edit"]},files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}}});
+    const app=entry.mdbase;
+    await app.start();
+    const worker=FakeWorker.all[0]!;
+    const native={...unselected,status:"ready",selectedCollectionId:collection,collections:[{collectionId:collection,displayName:"Example",role:"owner"}]};
+    worker.port!.postMessage([schema,worker.binding,"nativeSnapshot",0,native]);
+    await vi.waitFor(()=>expect(app.getSnapshot().selectedCollectionId).toBe(collection));
+    // Only the already-open file connection is a stand-in. The entry reserves
+    // the window, sends both RPCs and owns its deadline and receipt signal.
+    const runtime=(entry as unknown as {runtime:{connection(id:string):unknown}}).runtime;
+    vi.spyOn(runtime,"connection").mockReturnValue({files:{grant:null}});
+    const popup={closed:false,close:vi.fn(()=>{popup.closed=true;})},open=vi.fn(()=>popup);
+    Object.assign(page,{open});
+    const caller=new AbortController();
+    worker.autoReply=false;
+    vi.useFakeTimers();
+    try{
+      const access=app.requestAccess({files:["add"]},{reason:"Add a photo",signal:caller.signal});
+      expect(open).toHaveBeenCalledOnce();
+      await vi.waitFor(()=>expect(actions(worker)).toContain("requestFileAccess"));
+      worker.reply(2,{...native,fileAccess:{collectionId:collection,requestId:receipt,actions:["add"],state:"pending"}});
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(()=>expect(actions(worker)).toContain("pollFileAccess"));
+      if(stop==="abort"){
+        caller.abort();
+        await expect(access).resolves.toEqual({status:"cancelled",reason:"aborted"});
+      }else if(stop==="close"){
+        const closing=app.close();
+        await expect(access).resolves.toEqual({status:"outcome_unknown",requestId:receipt});
+        expect(popup.close).toHaveBeenCalledOnce();
+        vi.useRealTimers();
+        worker.reply(3,native);
+        await vi.waitFor(()=>expect(actions(worker)).toContain("close"));
+        worker.reply(worker.requests.at(-1)![2] as number,{...unselected,status:"closed"});
+        await closing;
+        return;
+      }else{
+        const expired=expect(access).rejects.toMatchObject({code:"outcome_unknown",reason:"request_deadline"});
+        await vi.advanceTimersByTimeAsync(DEADLINE_MS.consent);
+        await expired;
+      }
+      expect(popup.close).toHaveBeenCalledOnce();
+      expect(worker.terminate).not.toHaveBeenCalled();
+      vi.useRealTimers();
+      worker.port!.postMessage([schema,worker.binding,"portal",2,{action:"navigate",uri:"https://cp.test/approve"}]);
+      worker.reply(3,native);
+      worker.autoReply=true;
+      await app.refreshCollectionList();
+      expect(actions(worker).filter(action=>action==="pollFileAccess")).toHaveLength(1);
+    }finally{
+      vi.useRealTimers();
+      transition("pagehide",false);
+    }
+  });
+
   it("a persisted pagehide terminates the Worker at once and fences every request",async()=>{
     const app=createMdbase(declaration);
     FakeWorker.replies=false;const starting=app.start();
@@ -186,6 +301,30 @@ describe("application entry in a browser below the feature floor",()=>{
 });
 
 describe("application entry starting with work before connecting",()=>{
+  it("reports optional files unavailable until connected in the open unsynced collection",async()=>{
+    const id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const manifest={...declaration.manifest,requirements:{...declaration.manifest.requirements,
+      capabilities:{contract_version:2,required:["collection.read","records.create"]},
+      files:{required:["list","read"],optional:["add"],scope:{kind:"collection"}}}};
+    const app=createMdbase({...declaration,manifest},{unsynced:true});
+    FakeWorker.replies=false;
+    const starting=app.start();
+    await vi.waitFor(()=>expect(FakeWorker.all[0]?.requests).toHaveLength(1));
+    const worker=FakeWorker.all[0]!;
+    worker.reply(worker.requests[0]![2] as number,{...unselected,status:"signed_out"});
+    await vi.waitFor(()=>expect(actions(worker)).toEqual(["start","openUnsynced"]));
+    worker.reply(worker.requests[1]![2] as number,{...unselected,status:"ready",selectedCollectionId:id,
+      unsynced:{collectionId:id,sessionStatus:"signed_out"}});
+    await starting;
+    // Stand in for the unsynced replica's transferred data port only.
+    const connection=vi.spyOn(ApplicationRuntime.prototype,"connection").mockImplementation(collectionId=>
+      collectionId===id?{id,files:{grant:{actions:["list","read"]}}} as unknown as MdbaseApplicationConnection:null);
+    try {
+      await expect(app.requestAccess({files:["add"]},{reason:"Insert an image"})).resolves.toEqual({status:"unavailable",reason:"until_connected"});
+      await expect(app.requestAccess({files:["read"]},{reason:"Read a file"})).resolves.toMatchObject({status:"granted"});
+      expect(actions(worker)).toEqual(["start","openUnsynced"]);
+    } finally {connection.mockRestore();transition("pagehide",false);await app.close();}
+  });
   it("stays on starting, not the sign-in screen, until the unsynced open settles",async()=>{
     const signedOut={...unselected,status:"signed_out"};
     const app=createMdbase(declaration,{unsynced:true});

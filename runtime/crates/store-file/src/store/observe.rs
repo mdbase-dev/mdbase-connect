@@ -3,6 +3,36 @@
 use super::check::Found;
 use super::*;
 
+/// Keep failures from the user's filesystem distinct until the caller decides
+/// whether it can continue without the file. Index failures always propagate.
+pub(super) enum ReadError {
+    File(FsError),
+    Store(StoreError),
+}
+
+pub(super) type ReadResult<T> = Result<T, ReadError>;
+
+impl From<StoreError> for ReadError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl ReadError {
+    pub(super) fn ordinary(self) -> StoreError {
+        match self {
+            Self::File(e) => fs_err(e),
+            Self::Store(e) => e,
+        }
+    }
+    pub(super) fn room<T>(read: ReadResult<T>) -> mdbn_replica::store::RoomRead<T> {
+        match read {
+            Ok(value) => Ok(Ok(value)),
+            Err(Self::File(e)) => Ok(Err(e.to_string())),
+            Err(Self::Store(e)) => Err(e),
+        }
+    }
+}
+
 /// How a path came to be checked in one pass.
 enum Source {
     /// The store's own state or the watcher named it: inclusion is tested first.
@@ -18,13 +48,15 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
     pub fn start_observe(&mut self, paths: Option<&[String]>) -> crate::observing::Observing<'_> {
         let paths = paths.map(<[String]>::to_vec);
         let timers = self.timers.clone();
-        crate::observing::Observing::new(timers, self.observe_task(paths))
+        crate::observing::Observing::new(timers, async move {
+            self.observe_task(paths).await.map_err(ReadError::ordinary)
+        })
     }
 
     pub(super) async fn observe_task(
         &mut self,
         paths: Option<Vec<String>>,
-    ) -> StoreResult<Vec<Observation>> {
+    ) -> ReadResult<Vec<Observation>> {
         self.ensure_commit_available()?;
         self.ensure_queue_drained()?;
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
@@ -35,7 +67,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         let scanned = self
             .observe_batch(paths.as_deref(), &mut changes, &mut out)
             .await
-            .and_then(|()| mdbn_replica::mirror_admission::ensure_open(&self.inner));
+            .and_then(|()| {
+                mdbn_replica::mirror_admission::ensure_open(&self.inner).map_err(ReadError::Store)
+            });
         let persisted = self.db.apply(changes).map_err(db_err);
         if scanned.is_err() || persisted.is_err() {
             self.rescan = true;
@@ -53,12 +87,40 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         Ok(out)
     }
 
+    pub(super) async fn editor_observation_task(
+        &mut self,
+        path: &str,
+        quiet_recheck: bool,
+    ) -> ReadResult<Vec<Observation>> {
+        self.ensure_commit_available()?;
+        self.ensure_queue_drained()?;
+        mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
+        self.end_deferral()?;
+        let settings = self.inner.settings()?;
+        let mut out = Vec::new();
+        let mut changes = Vec::new();
+        if !self.excluded(&Self::rel(path)?, &settings) {
+            self.check_path(
+                path,
+                &settings,
+                &mut changes,
+                &mut out,
+                quiet_recheck,
+                None,
+                true,
+            )
+            .await?;
+        }
+        self.db.apply(changes).map_err(db_err)?;
+        Ok(out)
+    }
+
     async fn observe_batch(
         &mut self,
         paths: Option<&[String]>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let now_ms = self.now();
         self.settle_retained(changes).await?;
         self.deliver_evidence(out).await?;
@@ -125,7 +187,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             self.check_folder(&dir, found, &settings, now_ms, &mut checked, changes, out)
                 .await?;
         }
-        self.settle_moves(changes, out).await?;
+        self.settle_moves(&settings, changes, out).await?;
         self.reoffer_outstanding(out).await?;
         Ok(())
     }
@@ -139,7 +201,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         now_ms: u64,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<Option<Found>> {
+    ) -> ReadResult<Option<Found>> {
         // Preserve the completed quiet window before retiring its marker.
         let quiet_recheck = self.dirty.get(p).is_some_and(|due| *due <= now_ms);
         if quiet_recheck {
@@ -157,7 +219,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                 None
             }
         };
-        self.check_path(p, settings, changes, out, quiet_recheck, listed)
+        self.check_path(p, settings, changes, out, quiet_recheck, listed, false)
             .await
             .map(Some)
     }
@@ -180,7 +242,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         checked: &mut BTreeSet<String>,
         changes: &mut Vec<Change>,
         out: &mut Vec<Observation>,
-    ) -> StoreResult<()> {
+    ) -> ReadResult<()> {
         let prefix = format!("{dir}/");
         let beneath = |m: &BTreeMap<String, DiskState>| {
             m.range(prefix.clone()..)
@@ -194,7 +256,20 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .collect();
         let mut todo: BTreeMap<String, Source> = BTreeMap::new();
         match found {
-            Found::Gone => todo.extend(known.into_iter().map(|p| (p, Source::Known))),
+            Found::Gone => {
+                let beneath_outstanding: Vec<String> = self
+                    .outstanding_at
+                    .range(prefix.clone()..)
+                    .take_while(|(p, _)| p.starts_with(&prefix))
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                todo.extend(
+                    known
+                        .into_iter()
+                        .chain(beneath_outstanding)
+                        .map(|p| (p, Source::Known)),
+                );
+            }
             Found::Folder if known.is_empty() => {
                 let Ok(rp) = RelPath::new(dir.to_string()) else {
                     return Ok(());
@@ -222,7 +297,9 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         observations: &[Observation],
     ) -> StoreResult<bool> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if observations.len() > 64 || self.refused_resource_sets.len() >= 64 {
+        if observations.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
+            || self.refused_resource_sets.len() >= 64
+        {
             return Ok(false);
         }
         let mut tokens = observations.iter().map(|o| o.token.0).collect::<Vec<_>>();
@@ -238,25 +315,27 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             .iter()
             .map(|o| o.path.as_str())
             .collect::<BTreeSet<_>>();
-        let mut requested = 0usize;
-        for (work, original) in self.outstanding.values().enumerate() {
-            if work >= 65536 {
-                return Ok(false);
-            }
-            if !original.resource_requested {
+        let mut missing_checked = 0usize;
+        for original in self.outstanding.values() {
+            if !original.resource_requested || paths.contains(original.path.as_str()) {
                 continue;
             }
-            requested += 1;
-            if requested > 1024 {
+            missing_checked += 1;
+            if missing_checked > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
                 return Ok(false);
-            }
-            if paths.contains(original.path.as_str()) {
-                continue;
             }
             let path = Self::rel(&original.path)?;
-            match self.observe_io(|| self.p.stat(&path)).await? {
-                Err(e) if e.is_not_found() => continue,
-                _ => return Ok(false),
+            let live = match (
+                &original.known_after,
+                self.observe_io(|| self.p.stat(&path)).await?,
+            ) {
+                (Some(_), Err(e)) if e.is_not_found() => false,
+                (None, Err(e)) if e.is_not_found() => true,
+                (None, Ok(_)) => false,
+                _ => true,
+            };
+            if live {
+                return Ok(false);
             }
         }
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;

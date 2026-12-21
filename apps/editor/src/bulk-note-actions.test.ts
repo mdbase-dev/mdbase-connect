@@ -1,7 +1,8 @@
+import type { NoteDocument } from "./model";
 import { describe, expect, it } from "vitest";
 import { MdbaseConnectError, type CollectionTypeDescriptor } from "./connect-types";
 import { connectProblem } from "./connect-types";
-import { bulkFields, runNoteBatch } from "./bulk-note-actions";
+import { bulkFields, runNoteBatch, runPropertyBatch } from "./bulk-note-actions";
 
 const types: CollectionTypeDescriptor[] = [
   { name: "one", definition: {}, extensions: {}, schema: { properties: { status: { type: "string" }, onlyOne: { type: "number" } } } },
@@ -42,4 +43,22 @@ it("runs each note once, reports partial failures, and continues the remainder",
   expect(seen).toEqual(["a", "b", "c", "d"]);
   expect(result.succeeded).toEqual([{ path: "a", value: "undo:a" }, { path: "c", value: "undo:c" }]);
   expect(result.failed.map(({ path }) => path)).toEqual(["b"]);
+});
+
+it("submits selected properties in bounded groups and stops after an uncertain receipt", async () => {
+  const paths = Array.from({ length: 500 }, (_, i) => i + ".md");
+  const submits: string[][] = [];
+  let pending = false;
+  const result = await runPropertyBatch(paths, (path, replace) => replace({ path, revision: path, document: "new" }),
+    async changes => {
+      submits.push(changes.map(change => change.path));
+      if (submits.length === 2) {
+        pending = true;
+        throw new Error("Receipt unknown");
+      }
+      return changes.map(change => ({ path: change.path } as NoteDocument));
+    }, () => pending);
+  expect(submits).toHaveLength(2);
+  expect(result.succeeded.map(item => item.path)).toEqual(submits[0]);
+  expect(result.failed.map(item => item.path)).toEqual(paths.slice(submits[0].length));
 });

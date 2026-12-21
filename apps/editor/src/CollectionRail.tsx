@@ -4,6 +4,7 @@ import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { CollectionTypeDescriptor } from "./connect-types";
+import { connectionNoticeLabels } from "@mdbase-dev/ui/connection-notice";
 import { defaultCollectionCopy } from "@mdbase-dev/ui/collections";
 import {
   CaretDownIcon as ChevronDown,
@@ -46,7 +47,7 @@ export function CollectionRail({ collectionId, name, count, types, activeFilter,
   onCopyFacet: (value: string, label: string) => void;
   onTypes: () => void;
   onSettings: () => void;
-  onReconnect: () => void;
+  onReconnect?: (() => void) | undefined;
   onRequestDirectAccess: () => void;
   switcher?: ReactNode;
   onCollapse: () => void;
@@ -323,34 +324,27 @@ export function connectWorkspaceUrl(collectionId: string): string {
 }
 
 /** The collection link state and its retry; the rail shows it always, the mobile note bar only when not connected. */
-export function ConnectionStatus({ state, issue, onReconnect }: { state: ShownConnectionState; issue?: string | undefined; onReconnect: () => void }) {
+export function ConnectionStatus({ state, issue, onReconnect }: { state: ShownConnectionState; issue?: string | undefined; onReconnect?: (() => void) | undefined }) {
   useLingui();
-  const label = connectionLabels[state];
+  const label = state === "connected" ? t`Connected` : state === "stopped" ? t`Sync stopped`
+    : state === "unsynced" ? defaultCollectionCopy.unsyncedSavedBrowser : connectionNoticeLabels[state];
   const ariaLabel = {
     connected: t`Collection connected`,
     reconnecting: t`Collection reconnecting`,
     stopped: t`Collection stopped`,
     offline: t`Collection offline`,
     saved_on_device: t`Collection changes are saved on this device and will sync automatically when the connection returns`,
-    rejected: label,
+    sync_delayed: label,
+    attention: label,
+    outcome_unknown: label,
     unsynced: label
   }[state];
   const title = issue ?? (state === "saved_on_device" ? t`Changes are saved on this device and will sync automatically when the connection returns.` : label);
   return <>
     <p role="status" aria-label={ariaLabel} title={title}><span className={`status-dot ${state === "connected" || state === "unsynced" ? state : state === "stopped" ? "stopped" : "reconnecting"}`} aria-hidden="true" /><span>{label}</span></p>
-    {(state === "reconnecting" || state === "stopped") && <button className="reconnect-action" aria-label={t`Retry connection`} onClick={onReconnect}><Trans>Retry</Trans></button>}
+    {onReconnect && <button className="reconnect-action" aria-label={t`Retry connection`} onClick={onReconnect}><Trans>Retry</Trans></button>}
   </>;
 }
 
 /** The link state, or what the SDK says about syncing while the link is up. */
 export type ShownConnectionState = ConnectionState | Exclude<EditorSyncState, "synced">;
-const connectionLabels: Record<ShownConnectionState, string> = {
-  get connected() { return t`Connected`; },
-  get reconnecting() { return t`Reconnecting`; },
-  get rejected() { return t`The note change was rejected.`; },
-  get stopped() { return t`Sync stopped`; },
-  get offline() { return t`Offline`; },
-  get saved_on_device() { return t`Saved on this device · syncs automatically when online`; },
-  // Work before connecting: the shared wording, never "Connected" or "Saved".
-  get unsynced() { return defaultCollectionCopy.unsyncedSavedBrowser; }
-};

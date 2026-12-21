@@ -79,6 +79,12 @@ pub(super) fn print_status(s: &DaemonStatus) {
             r.safe_reason, r.binary_version, s.pid
         );
     }
+    if let Some(minimum) = &s.account.sync_minimum_version {
+        println!(
+            "Sync requires daemon {minimum} or later (installed {}).",
+            r.binary_version
+        );
+    }
     if let Some(d) = &s.device {
         println!("Device: {}", d.device_id);
     }
@@ -90,15 +96,11 @@ pub(super) fn print_status(s: &DaemonStatus) {
     }
     println!(
         "Account: {}",
-        if s.account.signed_in {
-            if s.account.online {
-                "signed in"
-            } else {
-                "signed in, offline"
-            }
-        } else {
-            "not signed in"
-        }
+        account_status(
+            s.account.signed_in,
+            s.account.online,
+            s.account.last_error.as_deref()
+        )
     );
     if s.collections.is_empty() {
         println!("No collections.");
@@ -106,6 +108,29 @@ pub(super) fn print_status(s: &DaemonStatus) {
     for c in &s.collections {
         print_collection(c);
     }
+}
+
+fn account_status(signed_in: bool, online: bool, last_error: Option<&str>) -> &'static str {
+    match (signed_in, online, last_error) {
+        (false, _, _) => "not signed in",
+        (true, _, Some("authentication_required")) => "sign-in rejected",
+        (true, true, _) => "signed in",
+        (true, false, _) => "signed in, offline",
+    }
+}
+
+#[test]
+fn account_status_distinguishes_rejected_sign_in_from_an_offline_computer() {
+    assert_eq!(
+        account_status(true, false, Some("authentication_required")),
+        "sign-in rejected"
+    );
+    assert_eq!(
+        account_status(true, false, Some("device_registration_failed")),
+        "signed in, offline"
+    );
+    assert_eq!(account_status(true, true, None), "signed in");
+    assert_eq!(account_status(false, false, None), "not signed in");
 }
 
 pub(super) fn display_code(code: &str) -> String {
@@ -123,10 +148,23 @@ fn approval_status(c: &CollectionStatus) -> Option<String> {
             display_code(code)
         ));
     }
+    if c.approval_paused {
+        return Some(format!(
+            "Automatic requests paused. Run mdbase device ask-again {} to ask again.",
+            c.id
+        ));
+    }
     (c.mode == SyncMode::SyncedE2e
         && c.state == crate::control::CollectionState::Opening
-        && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key"))
-    .then(|| "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into())
+        && c.sync.as_ref()?.last_error.as_deref() == Some("waiting_for_key")
+        && !c.notices.iter().any(|notice| notice.code == crate::control::APPROVAL_REQUEST_MISSING))
+    .then(|| {
+        if c.approval_loading {
+            "Checking approval status…".into()
+        } else {
+            "Waiting for a verification code. Keep both computers open and run mdbase status again shortly.".into()
+        }
+    })
 }
 
 #[test]
@@ -147,6 +185,19 @@ fn joining_status_guides_comparison_across_code_renewal() {
         }
     }
     c.approval_code = None;
+    c.approval_loading = true;
+    assert_eq!(
+        approval_status(&c).as_deref(),
+        Some("Checking approval status…")
+    );
+    c.approval_loading = false;
+    c.approval_paused = true;
+    assert!(
+        approval_status(&c)
+            .unwrap()
+            .contains("mdbase device ask-again c")
+    );
+    c.approval_paused = false;
     c.sync.as_mut().unwrap().last_error = None;
     assert_eq!(approval_status(&c), None);
 }

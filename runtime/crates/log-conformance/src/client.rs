@@ -132,9 +132,13 @@ impl Client {
             req.headers_mut()
                 .insert("origin", o.parse().map_err(transport)?);
         }
-        let (ws, resp) = tokio_tungstenite::connect_async(req)
-            .await
-            .map_err(transport)?;
+        let (ws, resp) = tokio_tungstenite::connect_async(req).await.map_err(|e| {
+            if matches!(&e, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401) {
+                ServiceError::new(Code::Unauthenticated)
+            } else {
+                transport(e)
+            }
+        })?;
         let header_nonce = resp
             .headers()
             .get("x-mdbase-nonce")

@@ -214,9 +214,19 @@ impl<S: Store> Replica<S> {
                 "the folder is being adopted; retry once sync is on",
             ));
         }
+        let source = p.source.unwrap_or(Source::Api);
+        if source == Source::External
+            && (!matches!(s.auth, crate::api::SessionAuth::Host) || self.is_hosted())
+        {
+            return Err(ErrorCode::Forbidden.err_with_reason(
+                "external_source_forbidden",
+                "only a local host session may submit external mutations",
+            ));
+        }
         if matches!(s.auth, crate::api::SessionAuth::Host) {
             self.require(session, crate::policy::capability::EDIT)?;
         }
+        let room = self.room_checkpoint(session, &p)?;
         // Capabilities per operation, against the grant in the confirmed policy
         // (`policy.md` §7.2). The writer re-checks at head and replicas at replay (V6).
         if !matches!(s.auth, crate::api::SessionAuth::Host) {
@@ -331,6 +341,7 @@ impl<S: Store> Replica<S> {
             match self.submit_one(
                 session,
                 s.grant(),
+                source,
                 ops,
                 id,
                 p.conflict_mode,
@@ -339,6 +350,7 @@ impl<S: Store> Replica<S> {
                 &include,
                 level,
                 None,
+                room.clone(),
             ) {
                 Ok(receipt) => out.push(receipt),
                 Err(error)
@@ -392,6 +404,7 @@ impl<S: Store> Replica<S> {
         &mut self,
         session: SessionId,
         grant: Option<Uuid>,
+        source: Source,
         ops: Vec<Op>,
         id: Option<Uuid>,
         conflict_mode: Option<mdbn_wire::intent::ConflictMode>,
@@ -400,6 +413,7 @@ impl<S: Store> Replica<S> {
         include: &Include,
         level: Level,
         local_blob: Option<(Hash, Vec<u8>)>,
+        room: Option<mdbn_wire::intent::RoomCheckpoint>,
     ) -> ApiResult<Receipt> {
         let local_owner = self.session(session)?.auth.local_web_owner();
         if let Some(id) = id {
@@ -435,12 +449,16 @@ impl<S: Store> Replica<S> {
                 local_date,
             },
             seed: B32(seed),
-            source: Source::Api,
+            source,
             ops,
             on_behalf: if local_owner.is_some() { None } else { grant },
             conflict_mode,
-            validated_at: Some(level),
-            room: None,
+            validated_at: Some(if source == Source::External {
+                Level::Off
+            } else {
+                level
+            }),
+            room,
         };
         let planned = {
             let cm = convert::mutation(&m, &convert::inline_only)
@@ -526,9 +544,7 @@ impl<S: Store> Replica<S> {
             // Show the result without capturing: plan on a scratch layer.
             let mut scratch = self.layer.clone();
             let view = StoreView::new(&self.store, self.catalog.clone());
-            for e in &planned.effects {
-                scratch.apply_effect(&view, e);
-            }
+            scratch.apply_effects(&view, &planned.effects);
             let lv = LayerView {
                 base: &view,
                 layer: &scratch,
@@ -574,13 +590,21 @@ impl<S: Store> Replica<S> {
         if local_owner.is_some() {
             self.session(session)?;
         }
-        self.store
-            .commit(Tx {
-                pending_put: vec![row],
-                meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
-                ..Tx::default()
-            })
+        let mut tx = Tx {
+            pending_put: vec![row],
+            meta: vec![(meta_keys::COUNTERS.into(), i64_meta(self.clock_floor))],
+            ..Tx::default()
+        };
+        self.stage_editor_writes(&mut tx, &effects_for_disk, id)
             .map_err(store_err)?;
+        let before = if local_owner.is_none() {
+            self.capture_effects(&effects_for_disk).map_err(store_err)?
+        } else {
+            Default::default()
+        };
+        let editor_writes = self.editor_changes(&mut tx).map_err(store_err)?;
+        self.store.commit(tx).map_err(store_err)?;
+        self.remember_editor_writes(editor_writes);
         if let Some(owner) = local_owner {
             if let Some((digest, bytes)) = local_blob {
                 self.local_web_store_body(owner, id, digest, bytes);
@@ -593,13 +617,11 @@ impl<S: Store> Replica<S> {
             self.stamp_published(&mut receipt);
             return Ok(receipt);
         }
-        self.capture_effects(&effects_for_disk);
+        self.before.extend(before);
         self.wait_published(id, &effects_for_disk);
         {
             let view = StoreView::new(&self.store, self.catalog.clone());
-            for e in &planned.effects {
-                self.layer.apply_effect(&view, e);
-            }
+            self.layer.apply_effects(&view, &planned.effects);
             for a in &planned.aliases {
                 self.layer.apply_alias(&a.path, a.id);
             }

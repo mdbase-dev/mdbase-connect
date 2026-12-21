@@ -498,3 +498,8 @@ async fn cloud_fixture(
 
 #[path = "server_rejoin_tests.rs"]
 mod rejoin_tests;
+
+// Shares the local-only link test's Noise client. The synced daemon's trust
+// pins and loopback control plane live in this private test fixture.
+#[path = "../tests/link/synced.rs"]
+mod synced_link;

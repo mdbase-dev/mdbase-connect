@@ -192,9 +192,11 @@ impl PolicyState {
         Ok(())
     }
 
-    /// Record an applied (valid) entry: semantics ratchet and log time.
+    /// Record an applied (valid) entry: semantics ratchet and log time. The
+    /// position never moves back: a snapshot install evaluates control items
+    /// ahead of the entries it then applies, and those must not apply twice.
     pub fn note_entry(&mut self, seq: u64, sem_major: u64, instant: i64) {
-        self.seq = seq;
+        self.seq = self.seq.max(seq);
         self.sem_ratchet = self.sem_ratchet.max(sem_major);
         self.log_time = self.log_time.max(instant);
         self.content_seen = true;
@@ -344,7 +346,7 @@ impl PolicyState {
         if let Some(c) = control_chain {
             self.advance_ctl(seq, c);
         }
-        self.seq = seq;
+        self.seq = self.seq.max(seq);
         self.voids += 1;
     }
 }

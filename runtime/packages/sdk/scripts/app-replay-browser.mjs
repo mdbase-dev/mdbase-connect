@@ -10,12 +10,18 @@
  * Usage:
  *   PLAYWRIGHT_MODULE=/abs/playwright/index.mjs node scripts/app-replay-browser.mjs \
  *     <fixture.json> <app-runtime.wasm> <report.json> [--kill-after <ms>] [--ephemeral] [--headed]
+ *     [--check-indexed-10k <source-digest>]
  *
  * `--kill-after` terminates the Worker that long into its first apply of a
  * read page (a reply of 64 KiB or more; the apply is synchronous, so the kill
  * lands inside it unless it has already returned), then opens the same profile
  * again and finishes. `--ephemeral` uses a context
  * without a profile directory, whose OPFS Chromium keeps in memory.
+ *
+ * For the indexed 10k hosted-folder fixture, --check-indexed-10k checks the
+ * 32 MiB combined WASM budget at the first read, the FTS and projection counts,
+ * and all document bytes. The source digest is SHA-256 of sorted lines of
+ * hex(UTF-8 path):hex(SHA-256(file bytes)), joined by LF without a final LF.
  *
  * It times, inside the Worker: every log reply handed to the runtime (the
  * synchronous apply of one read page), every SQL import call, every SQL batch
@@ -32,6 +38,7 @@ import { build } from "esbuild";
 const sdk = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const flag = name => { const i = args.indexOf(name); if (i < 0) return null; const v = args[i + 1]; args.splice(i, 2); return v; };
+const indexedDigest = flag("--check-indexed-10k");
 const killAfter = flag("--kill-after");
 const headed = args.includes("--headed") && args.splice(args.indexOf("--headed"), 1).length > 0;
 const ephemeral = args.includes("--ephemeral") && args.splice(args.indexOf("--ephemeral"), 1).length > 0;
@@ -40,6 +47,11 @@ assert(fixturePath && artifact && reportPath, "fixture, runtime and report paths
 assert(!(ephemeral && killAfter !== null), "a killed session reopens its profile: not with --ephemeral");
 const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
 assert.equal(fixture.publicConformanceFixture, true);
+if (indexedDigest !== null) {
+  assert.match(indexedDigest, /^[a-f0-9]{64}$/, "expected a SHA-256 source digest");
+  assert.equal(fixture.creates, 10_000);
+  assert(!ephemeral && killAfter === null, "indexed budget requires one fresh, uninterrupted on-disk open");
+}
 assert.match(fixture.log, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
 
 const pw = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : "@playwright/test");
@@ -73,7 +85,7 @@ async function workerProgram() {
   for (const name of ["flush", "write", "read", "truncate", "getSize"])
     timed(FileSystemSyncAccessHandle.prototype, name, stats.sah, () => name, name === "write" || name === "read" ? a => a[0]?.byteLength ?? 0 : null);
 
-  let rt, pump, state, client, current = true, f, start;
+  let rt, pump, state, client, runtimeExports, sqlite, current = true, f, start;
   const observe = () => {
     const o = rt.observations(), s = o.status;
     return { confirmed: Number(s.confirmedThrough), head: Number(s.headKnown), pending: Number(s.pending),
@@ -90,7 +102,7 @@ async function workerProgram() {
   const rpc = async m => {
     if (m.op === "open") {
       f = m.fixture;
-      const sqlite = await init({ print: () => {}, printErr: () => {} });
+      sqlite = await init({ print: () => {}, printErr: () => {} });
       const sqlText = new WeakMap();
       const prepare = sqlite.oo1.DB.prototype.prepare;
       sqlite.oo1.DB.prototype.prepare = function (sql) { const st = prepare.call(this, sql); sqlText.set(st, String(sql)); return st; };
@@ -107,7 +119,11 @@ async function workerProgram() {
       };
       const bridge = new AppBinaryIndexHost(state.index);
       const sql = {
-        import: x => { const call = appSqlHost(bridge, x); return (p, n) => { const t = now(); try { return call(p, n); } finally { stats.importMs += now() - t; stats.imports++; } }; },
+        import: exports => {
+          runtimeExports = exports;
+          const call = appSqlHost(bridge, exports);
+          return (p, n) => { const t = now(); try { return call(p, n); } finally { stats.importMs += now() - t; stats.imports++; } };
+        },
         fence: () => bridge.fence(), get needsRecovery() { return bridge.needsRecovery; },
       };
       const wasm = new Uint8Array(await (await fetch("/app.wasm")).arrayBuffer());
@@ -155,11 +171,30 @@ async function workerProgram() {
     if (m.op === "verify") {
       client = await MdbaseClient.connect({ app: { name: "replay-measurement", version: "1" }, connector: inProcessConnector(rt, { collection: f.collection }), reconnect: false });
       const t = now(), page = await client.query({ limit: 5 }), queryMs = now() - t;
+      // Linear memories only grow. Sample before the diagnostic table scans.
+      const wasmBytesAtFirstRead = {
+        runtime: runtimeExports().memory.buffer.byteLength,
+        sqlite: sqlite.wasm.heap8u().byteLength,
+      };
+      let documentDigest;
+      if (m.checkIndexed) {
+        const encoder = new TextEncoder();
+        const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+        const sha = async text => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
+        const hashes = [];
+        for await (const result of client.pages({ limit: 32 }, { include: { document: true } })) {
+          for (const record of result.records) {
+            if (typeof record.document !== "string") throw Error("indexed fixture document missing");
+            hashes.push(hex(encoder.encode(record.path)) + ":" + await sha(record.document));
+          }
+        }
+        documentDigest = await sha(hashes.sort().join("\n"));
+      }
       const tables = state.index.run({ mode: "Autocommit", stmts: [{ sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", params: [] }] })[0].values.map(v => v.value);
       const counts = {};
       for (const name of tables) if (/^[a-z_0-9]+$/i.test(name)) counts[name] = Number(state.index.run({ mode: "Autocommit", stmts: [{ sql: `SELECT count(*) FROM ${name}`, params: [] }] })[0].values[0].value);
       const pragma = sql => state.index.run({ mode: "Autocommit", stmts: [{ sql, params: [] }] })[0].values.map(v => String(v.value));
-      return { queryMs, sample: page.records.slice(0, 2).map(r => r.path), counts, pageSize: pragma("PRAGMA page_size"), pageCount: pragma("PRAGMA page_count"),
+      return { queryMs, wasmBytesAtFirstRead, documentDigest, sample: page.records.slice(0, 2).map(r => r.path), counts, pageSize: pragma("PRAGMA page_size"), pageCount: pragma("PRAGMA page_count"),
         journal: pragma("PRAGMA journal_mode"), synchronous: pragma("PRAGMA synchronous"), autocheckpoint: pragma("PRAGMA wal_autocheckpoint") };
     }
     if (m.op === "stats") {
@@ -230,7 +265,7 @@ async function session(kill) {
       return { opened, killedAfterMs: kill, inReplyOfBytes: await killing };
     }
     const caughtUp = await rpc("catch-up");
-    const verified = await rpc("verify"), stats = await rpc("stats"), closed = await rpc("close");
+    const verified = await rpc("verify", { checkIndexed: indexedDigest !== null }), stats = await rpc("stats"), closed = await rpc("close");
     return { opened, caughtUp, verified, stats, closed };
   } finally { await context.close(); await browser?.close(); }
 }
@@ -245,6 +280,18 @@ try {
   await new Promise(r => server.close(r));
   await rm(profile, { recursive: true, force: true });
   await writeFile(reportPath, JSON.stringify(report, null, 1));
+}
+if (indexedDigest !== null) {
+  const [{ opened, caughtUp, verified }] = report.sessions;
+  assert.equal(opened.opened, "Fresh");
+  assert.equal(caughtUp.confirmed, fixture.head);
+  assert.equal(caughtUp.pending, 0);
+  assert.equal(caughtUp.incidents, 0);
+  for (const table of ["st_rec", "st_qrecord", "st_qbody", "st_qbody_n"]) assert.equal(verified.counts[table], 10_000, table);
+  for (const [table, count] of Object.entries(verified.counts)) if (table.startsWith("sg_")) assert.equal(count, 0, table);
+  assert.equal(verified.documentDigest, indexedDigest);
+  const { runtime, sqlite } = verified.wasmBytesAtFirstRead;
+  assert(runtime + sqlite <= 32 * 1024 * 1024, `indexed cold open used ${runtime} runtime + ${sqlite} SQLite bytes`);
 }
 for (const s of report.sessions) {
   if (!s.stats) { console.log(JSON.stringify({ opened: s.opened.opened, killedAfterMs: s.killedAfterMs, inReplyOfBytes: s.inReplyOfBytes })); continue; }

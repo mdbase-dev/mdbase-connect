@@ -1641,7 +1641,7 @@ impl<S: Store> Replica<S> {
                     total_plain_bytes: f.expected.total_plain_bytes,
                 });
                 hold.saves = hold.saves.saturating_add(1);
-                if let Err(error) = self.store.commit(Tx {
+                if let Err(error) = self.commit_file_choices(Tx {
                     holds_put: vec![hold],
                     ack_observations: up.origin.acks.clone(),
                     meta: up.origin.meta.clone(),

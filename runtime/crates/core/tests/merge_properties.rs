@@ -440,3 +440,49 @@ fn dump_cases() {
     std::fs::write(path, out).unwrap();
     println!("wrote {path}");
 }
+
+#[test]
+fn raw_merge_terminates_the_selected_closing_line_before_the_body() {
+    let base = "---\n- base\n---\n";
+    let first = "\u{feff}---\n- base\n---\n\nbody\n";
+    let second = "---\r\n- changed\r\n---";
+    let result = run(base, first, second);
+    assert!(result.conflicts.is_empty());
+    assert_eq!(
+        result.document,
+        "\u{feff}---\r\n- changed\r\n---\r\n\nbody\n"
+    );
+    let parsed = Document::parse_at("note.md", result.document);
+    assert_eq!(parsed.body(), "\nbody\n");
+    assert_eq!(parsed.frontmatter_source(), Some("- changed\r\n"));
+    assert_eq!(
+        parsed.problem().unwrap().reason(),
+        "non_mapping_frontmatter"
+    );
+}
+
+#[test]
+fn raw_merge_preserves_an_ambiguous_body_when_the_selected_block_is_absent() {
+    let base = "---\n- base\n---\n";
+    let body = "---\ntitle: body\n---\nafter\n";
+    let first = format!("{base}{body}");
+    let result = run(base, &first, "");
+    assert!(result.conflicts.is_empty());
+    assert_eq!(result.document, format!("---\n---\n{body}"));
+    let parsed = Document::parse_at("note.md", result.document);
+    assert_eq!(parsed.body(), body);
+    assert!(parsed.frontmatter().is_empty() && parsed.problem().is_none());
+}
+
+#[test]
+fn combined_body_edits_can_form_frontmatter_even_if_neither_version_has_any() {
+    let base = "first\nprose\nlast\n";
+    let first = "---\nprose\nlast\n";
+    let second = "first\nprose\n---\n";
+    let result = run(base, first, second);
+    assert!(result.conflicts.is_empty());
+    assert_eq!(result.document, "---\n---\n---\nprose\n---\n");
+    let parsed = Document::parse_at("note.md", result.document);
+    assert_eq!(parsed.body(), "---\nprose\n---\n");
+    assert!(parsed.frontmatter().is_empty() && parsed.problem().is_none());
+}

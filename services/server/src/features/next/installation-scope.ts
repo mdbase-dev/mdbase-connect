@@ -2,7 +2,7 @@
 // their account's inventory and their device's historical enrolments.
 import type { DatabaseConnection } from "../../database-types.js";
 import type { ConnectorIdentity } from "../../platform/request-authentication.js";
-import { CreateError, latestMembership, membershipFilters } from "./bootstrap-common.js";
+import { CreateError, latestMembership, membershipFilters, type AuthorityRead } from "./bootstrap-common.js";
 import type { NextControlPlaneConfig } from "./policy-keys.js";
 
 /** The server's Private device gate: the bootstrap flag and the operator's switch. */
@@ -14,8 +14,8 @@ export type PrivateDeviceGate = Pick<NextControlPlaneConfig, "privateBootstrap" 
 export const privateDevicesEnabled = (gate: PrivateDeviceGate | undefined): boolean =>
   !!gate?.privateBootstrap && !!gate.privateAppDevices;
 
-/** The installation's current credential, share-locked with its connector, account and device. */
-async function currentCredential(client: DatabaseConnection, connector: ConnectorIdentity): Promise<{ create_collections: boolean }> {
+/** The installation's current credential, connector, account and device. */
+async function currentCredential(client: DatabaseConnection, connector: ConnectorIdentity, read: AuthorityRead = "locked"): Promise<{ create_collections: boolean }> {
   const row = await client.query<{ create_collections: boolean }>(
     `SELECT k.create_collections FROM installation_device_credentials k
        JOIN connectors c ON c.id=k.connector_id JOIN users u ON u.id=c.user_id
@@ -24,7 +24,7 @@ async function currentCredential(client: DatabaseConnection, connector: Connecto
        AND c.revoked_at IS NULL AND u.suspended_at IS NULL AND u.account_backend='next'
        AND d.connector_id=c.id AND d.user_id=u.id AND d.kind=k.kind
        AND d.sign_pk=k.sign_pk AND d.kem_pk=k.kem_pk AND d.noise_pk=k.noise_pk
-     FOR SHARE OF k,c,u,d`,
+     ${read === "locked" ? "FOR SHARE OF k,c,u,d" : ""}`,
     [connector.id,connector.installation_device_id,connector.user_id]
   );
   if (!row.rows[0]) throw new CreateError(403,"installation_not_current");
@@ -33,14 +33,15 @@ async function currentCredential(client: DatabaseConnection, connector: Connecto
 
 /** Ordinary daemons retain their existing controls. Installation identities never
  * become ordinary if their credential row disappears after authentication. */
-export async function requireInstallationScope(client: DatabaseConnection, connector: ConnectorIdentity, collection?: string, create = false): Promise<void> {
+export async function requireInstallationScope(client: DatabaseConnection, connector: ConnectorIdentity, collection?: string, access: AuthorityRead | "create" = "locked"): Promise<void> {
   if (!connector.installation_device_id) return;
-  const credential = await currentCredential(client, connector);
-  if (create && !credential.create_collections) throw new CreateError(409,"installation_create_consent_required");
+  const credential = await currentCredential(client, connector, access === "create" ? "locked" : access);
+  if (access === "create" && !credential.create_collections) throw new CreateError(409,"installation_create_consent_required");
   if (collection) {
     const scope = await client.query(
       `SELECT 1 FROM installation_collection_scopes s JOIN next_collections n ON n.collection_id=s.collection_id JOIN users owner ON owner.id=n.owner_user_id
-       WHERE s.connector_id=$1 AND s.collection_id=$2 AND NOT s.private_device AND n.runtime='next' AND n.sync='cloud_copy' AND n.left_sync_at IS NULL AND owner.suspended_at IS NULL FOR SHARE OF s,n,owner`, [connector.id,collection]);
+       WHERE s.connector_id=$1 AND s.collection_id=$2 AND NOT s.private_device AND n.runtime='next' AND n.sync='cloud_copy' AND n.left_sync_at IS NULL AND owner.suspended_at IS NULL
+       ${access === "snapshot" ? "" : "FOR SHARE OF s,n,owner"}`, [connector.id,collection]);
     if (!scope.rows.length) throw new CreateError(403,"installation_collection_not_approved");
   }
 }

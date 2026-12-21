@@ -1,0 +1,3 @@
+## Fixed
+
+- SDK: opening a collection no longer fails with "The app stopped" (`application_readiness_unavailable`) when the collection key arrives late. The 90-second connect budget now pauses while the Worker reports the collection as opening, and the open's own waits govern that time. A key grant that waits behind the hosted copy's backlog can take minutes, and the replay after it took the open past the 90 s budget. The late collection then couldn't be adopted, and the app read blocked. The whole budget starts again once the open leaves opening, so a Worker that doesn't answer still times out (connect#2516).

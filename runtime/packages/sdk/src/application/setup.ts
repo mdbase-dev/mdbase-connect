@@ -38,8 +38,7 @@ export interface MdbaseSetupConflict {
 /** Why setup can't run. `installed_newer`: a newer major version of this app's
  * types is installed; ask the person to update the app (describeError action
  * `update_app`). `setup_unresolved`: the collection still lacks what the app
- * needs and setup has nothing it may write to fix it (a note type it set up
- * was removed); the person changes the collection, then plans again.
+ * needs and setup has nothing it may write to fix it; the person changes the collection, then plans again.
  * `setup_downgrade` is the former name and is no longer produced. */
 export type MdbaseSetupRefusalCode = "setup_forbidden" | "setup_conflict" | "setup_unresolved" | "installed_newer" | "setup_downgrade" | "setup_records_forbidden";
 /** One type pack in a plan. `relation` compares the installed version with the
@@ -77,7 +76,7 @@ export interface MdbaseSetupPlan {
 export async function setupResult(applying: Promise<MdbaseSnapshot>, current: () => MdbaseSnapshot): Promise<MdbaseSetupResult> {
   try { return Object.freeze({ outcome: "applied" as const, snapshot: await applying }); } catch (error) {
     if (isMdbaseError(error, "conflict") && error.reason === "setup_changed") return Object.freeze({ outcome: "changed" as const, snapshot: current() });
-    if (isMdbaseError(error, "outcome_unknown")) return Object.freeze({ outcome: "unknown" as const, snapshot: current() });
+    if (isMdbaseError(error, "outcome_unknown")) return Object.freeze({ outcome: "unknown" as const, snapshot: current(), ...(error.mutationId ? { mutationId: error.mutationId } : {}) });
     throw error;
   }
 }
@@ -114,8 +113,7 @@ export function setupRecords(records: unknown): readonly MdbaseSetupRecord[] {
 const UNRESOLVED = "This collection is missing a note format this app needs. Add or update a note type that supports that format, then try setup again.";
 
 /** A plan with nothing to write cannot open a collection whose required
- * contracts native readiness still finds missing or unimplemented (for example
- * the app's seeded type was deleted). Say so instead of "nothing to do". */
+ * contracts native readiness still finds missing or unimplemented. Say so instead of "nothing to do". */
 export function unresolvedSetup(plan: MdbaseSetupPlan, readiness: MdbaseApplicationReadinessSnapshot): MdbaseSetupPlan {
   if (plan.status !== "current" || plan.refusal || readiness.facets.contracts.assessment?.status !== "setup_required") return plan;
   return Object.freeze({ ...plan, status: "conflict" as const, summary: UNRESOLVED,
@@ -154,7 +152,11 @@ export function setupPlan(assessed: AppResourceAssessment, input: {
     const why = r.kind === "contract" ? ", so other apps can work with them" : "";
     const noun = (n: number) => n === 1 ? thing.the : `${n} ${thing.many}`;
     switch (r.action) {
-      case "create": addChange(`resource:create:${thing.key}`, "create", r.target, n => `Add ${noun(n)}${why}.`, false); break;
+      case "create":
+        if (r.kind === "type" && r.mode === "seed" && r.installed) {
+          addChange(`resource:restore:${r.target}`, "create", r.target, () => `Restore the missing "${name(r.target)}" note type.`, false);
+        } else addChange(`resource:create:${thing.key}`, "create", r.target, n => `Add ${noun(n)}${why}.`, false);
+        break;
       case "update": addChange(`resource:update:${thing.key}`, "update", r.target, n => `Update ${noun(n)}.`, true); break;
       case "delete": addChange(`resource:delete:${thing.key}`, "delete", r.target, n => `Remove ${noun(n)}, which this app no longer uses.`, true); break;
       // Unreviewed, Core plans adopt only for byte-identical bytes: nothing is

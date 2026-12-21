@@ -13,7 +13,7 @@
       "additionalProperties": false,
       "required": ["workflow", "ready", "productionRegistry", "prerelease", "environments"],
       "properties": {
-        "workflow": { "const": "publish-sdk-npm.yml" },
+        "workflow": { "const": "publish-npm.yml" },
         "ready": { "type": "boolean" },
         "productionRegistry": { "const": "https://registry.npmjs.org/" },
         "prerelease": {

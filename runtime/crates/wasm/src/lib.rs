@@ -963,6 +963,14 @@ mod abi {
         super::runtime::wipe(&mut bytes);
         accepted as u32
     }
+    /// HOST ONLY: the log push socket became subscribed (1) or was lost (0).
+    /// Returns 1 when a bound replica took the transition.
+    #[unsafe(no_mangle)]
+    #[cfg(feature = "app-runtime")]
+    pub extern "C" fn rt_app_log_stream_link(up: u32) -> u32 {
+        rt().and_then(Active::app)
+            .is_some_and(|r| r.set_stream_link(up == 1)) as u32
+    }
     /// HOST ONLY protected R32 loan; native collection-bound production AK1
     /// self-grant. No derived keys/signature export, approval or keyed inference.
     ///

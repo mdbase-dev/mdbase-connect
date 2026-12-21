@@ -549,6 +549,8 @@ export interface RelayHello {
 
 export interface RelayWelcome {
   type: "relay_welcome";
+  /** Minimum Desktop build for a reviewed data-loss P1 fix, when active. */
+  sync_minimum_version?: string;
   protocol_version: 1;
   session_id: string;
   capabilities: string[];

@@ -51,7 +51,12 @@ The first of these that applies:
   without a break, then `while`, then `long` after thirty seconds. The SDK
   notifies subscribers at both steps, so an app keeps no timer.
 - `writes`: the write ledger's snapshot, with each pending and rejected write.
-  It survives a reload. `mdbase.getSnapshot().writes` is removed.
+  If a stored intent has no receipt after a reload, its entry in `writes.rejected`
+  carries `problem.code === "outcome_unknown"`. Keep any local draft and the
+  mutation ID. `client.settle(mutationId)` checks for a later receipt. An app
+  can dismiss the entry with `client.ledger.acknowledge(mutationId)` after
+  showing it to the person. The ledger stores record and mutation IDs only.
+  `mdbase.getSnapshot().writes` is removed.
 - `attention`: any of a refusal by the service (`collection_not_yet_migrated`,
   `collection_migrating`, `update_required`, `account_suspended`), `rejected`
   (see `writes.rejected`), `conflicts`, `held`, `incident` (see `incidents`),

@@ -27,7 +27,12 @@ function fixture(fault, error = new Error("private sentinel"), cleanupError) {
   const o = Object.create(HostedCollection.prototype), events = [];
   const hit = stage => { events.push(stage); if (stage === fault) throw error; };
   const storage = { fixture: { hit },
-    get: async key => { hit(key === "service-open-unfinished" ? "unfinished_read" : key === "service-open-failures" ? "open_retry_read" : "pin_marker_read"); return key === "service-open-failures" ? 1 : undefined; },
+    get: async key => {
+      if (Array.isArray(key) && key.includes("service-open-failures")) {
+        hit("open_retry_read"); return new Map([["service-open-failures", 1]]);
+      }
+      hit(key === "service-open-unfinished" ? "unfinished_read" : "pin_marker_read");
+    },
     put: async key => { hit(key === "service-collection" ? "service_collection_persist" : key === "service-open-unfinished" ? "unfinished_reserve" : key === "service-open-failures" ? "failure_bookkeeping" : key === "collection-mode-device" ? "mode_device_persist" : "other_save"); },
     delete: async key => hit(key === "service-open-unfinished" ? "unfinished_clear" : "open_failure_clear"), sync: async () => hit("storage_sync"),
     sql: { exec: () => ({ toArray: () => [] }) } };

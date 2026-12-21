@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { AppHttpLogTransport, type AppLogHttpAuthority, type AppLogHttpProof } from "../src/app-host/http-log.js";
+import * as cbor from "../src/cbor.js";
 import { decode, encode, toHex, type CborValue } from "../src/cbor.js";
 import { uuidToBytes } from "../src/codec.js";
 import { AppLogPump, type AppLogCall, type AppLogRuntime } from "../src/app-host/log-pump.js";
@@ -29,6 +30,21 @@ function get() { return request("get_object", new Map<number, CborValue>([[0, uu
 const base64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 describe("actual HTTP framing/authentication port", () => {
+  it("decodes each snapshot object reply once", async () => {
+    const object = new Uint8Array(256 * 1024).fill(42);
+    const payload = new Map<number, CborValue>([[0, object], [2, object.length], [3, sha256(object)]]);
+    const frame = response(1, payload);
+    const f = fixture(() => binary(frame));
+    const decode = vi.spyOn(cbor, "decode");
+    try {
+      const received = await f.send(get());
+      expect(sha256(received)).toEqual(sha256(frame));
+      expect(decode.mock.calls.filter(([bytes]) => bytes.length === frame.length)).toHaveLength(1);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
   it.each(["br"])("admits decoded nonce/RPC %s with wire-length hints, retaining exact call echo", async encoding => {
     const f = fixture((_url, init) => {
       const bytes = response(body(init).get(1)!, null), headers: Record<string,string> = {};
@@ -226,5 +242,23 @@ describe("bounded verified ranged download", () => {
     await expect(f.send(get())).rejects.toMatchObject({ reason: "shape" }); expect(f.fetch).toHaveBeenCalledTimes(2);
     let gets = 0; const g = fixture((url, init) => { if (!url.startsWith(OBJECT_ORIGIN)) return binary(response(body(init).get(1)!, directResult())); gets++; return new Response(null, { status: 503 }); });
     await expect(g.send(get())).rejects.toMatchObject({ reason: "unavailable" }); expect(gets).toBe(5);
+  });
+  it("sends stream calls on the push socket route, never over HTTPS, and a missing or failing route is no_stream", async () => {
+    const f = fixture(() => { throw Error("a stream call must not reach HTTPS"); });
+    const stream = (method: string, id = 9) => request(method, new Map<number, CborValue>([[0, uuidToBytes(COLLECTION)], [1, new Uint8Array(16).fill(5)]]), id);
+    await expect(f.send(stream("stream_join"))).rejects.toMatchObject({ reason: "no_stream" });
+    const route = vi.fn(async (frame: Uint8Array) => response((decode(frame) as M).get(1)!, new Map<number, CborValue>([[0, []]])));
+    f.transport.setStreamRoute(route);
+    for (const method of ["stream_join", "stream_send", "stream_leave"]) expect((decode(await f.send(stream(method))) as M).get(1)).toBe(9);
+    expect(route).toHaveBeenCalledTimes(3);
+    // The answer must be for this call; a lost socket is an unanswered call.
+    route.mockResolvedValueOnce(response(8, null));
+    await expect(f.send(stream("stream_send"))).rejects.toMatchObject({ reason: "shape" });
+    route.mockRejectedValueOnce(new Error("app log push: lost"));
+    await expect(f.send(stream("stream_send"))).rejects.toMatchObject({ reason: "no_stream" });
+    f.transport.setStreamRoute(null);
+    await expect(f.send(stream("stream_leave"))).rejects.toMatchObject({ reason: "no_stream" });
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(f.proofs).toEqual([]);
   });
 });

@@ -2,8 +2,8 @@ import { LocaleProvider } from "@mdbase-dev/i18n/react";
 import userEvent from "@testing-library/user-event";
 import { fireEvent, render, screen, waitFor } from "../test/locale";
 import { chooseOption } from "../test/select";
-import { describe, expect, it, vi } from "vitest";
-import { DemoCollectionGateway } from "../demo-gateway";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeNativeFixtures, nativeGatewayFixture } from "../test/native-fixture";
 import { defaultPreferences } from "../preferences";
 import { SettingsView } from "../settings/SettingsView";
 import { LanguageSetting } from "./LanguageSetting";
@@ -11,6 +11,8 @@ import english from "./locales/en/messages.json";
 import { uiCatalogues } from "@mdbase-dev/ui/i18n";
 import { connectUiCatalogues } from "@mdbase/connect-ui/i18n";
 import { createEditorLocaleRuntime, localeStorageKey } from "./runtime";
+
+afterEach(closeNativeFixtures);
 
 describe("editor language preference", () => {
   it("renders English immediately without a locale download", async () => {
@@ -39,7 +41,7 @@ describe("editor language preference", () => {
   });
 
   it("updates locale formatting and persistence without remounting a draft", async () => {
-    const gateway = new DemoCollectionGateway(12);
+    const gateway = await nativeGatewayFixture();
     const description = await gateway.describe();
     // Transport fixture only: actual compiled English ICU data for ALL sources.
     // Mixing the app English fixture with real German library messages would

@@ -2,7 +2,7 @@ import { ensureDevelopmentEntitlement } from "../account/entitlements.js";
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import Fastify from "fastify";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { tokenHash } from "../../security.js";
 import { collectionLogTokenDigest, registerCollectionLogTokenRoute } from "./collection-log-token.js";
@@ -12,6 +12,9 @@ import { MODE_SWITCH_CAPABILITY } from "./collection-mode-capability.js";
 import { ed25519RawPublicKey } from "./policy-keys.js";
 import { queueNextPolicy, registerNextCollection } from "./policy-outbox.js";
 import { decodeCbor, type Decoded, type RegisteredDeviceKind } from "./policy-wire.js";
+
+const policy = vi.hoisted(() => ({ minimum: null as { version: string; dataLossP1: number } | null }));
+vi.mock("./desktop-sync-policy.js", () => ({ get desktopSyncMinimum() { return policy.minimum; } }));
 
 const testUrl = process.env.MDBASE_CONNECT_TEST_DATABASE_URL;
 const approved = process.env.MDBASE_CONNECT_DESTRUCTIVE_TEST_APPROVAL === "I APPROVE MDBASE CONNECT DESTRUCTIVE POSTGRES TESTS";
@@ -132,6 +135,30 @@ describePg("collection log-token refresh", () => {
       expect(Buffer.from(field(d, 2) as Uint8Array)).toEqual(who.signPk);
       expect(hex(field(d, 5) as Uint8Array)).toBe(c.replaceAll("-", ""));
     }
+  });
+
+  it("requires the requesting desktop's fixed build when a data-loss floor is active", async () => {
+    policy.minimum = { version: "0.2.10", dataLossP1: 1 };
+    try {
+      const who = await identity(), c = await collection(who, "private", [who]);
+      const before = mintCalls;
+      for (const agent of [undefined, "mdbase-daemon/0.0.0", "mdbase-daemon/0.2.9", "mdbase-daemon/0.2.10-beta.1"]) {
+        const headers = { ...who.headers, ...(agent && { "user-agent": agent }) };
+        const reply = await refresh(who, c, await proof(who, c), headers);
+        expect(reply.statusCode).toBe(409);
+        expect(reply.json().error.code).toBe("sync_upgrade_required");
+      }
+      expect(mintCalls).toBe(before);
+      for (const version of ["0.2.10", "0.2.11"]) {
+        const headers = { ...who.headers, "user-agent": `mdbase-daemon/${version}` };
+        expect((await refresh(who, c, await proof(who, c), headers)).statusCode).toBe(200);
+      }
+      await queueNextPolicy(db, c, [{ op: "device-revoke", device: who.device }]);
+      const revoked = await refresh(who, c, await proof(who, c));
+      expect(revoked.json().error.code).toBe("device_revoked");
+      const mobile = await identity(randomUUID(), "mobile"), m = await collection(mobile, "private", [mobile]);
+      expect((await refresh(mobile, m, await proof(mobile, m))).statusCode).toBe(200);
+    } finally { policy.minimum = null; }
   });
 
   it("records one activity day per device and the collection's last active day", async () => {

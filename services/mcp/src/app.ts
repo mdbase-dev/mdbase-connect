@@ -167,6 +167,8 @@ export async function buildApp(options: BuildOptions) {
     issuer: config.publicUrl,
     authorization_endpoint: `${config.publicUrl}/oauth/authorize`,
     token_endpoint: `${config.publicUrl}/oauth/token`,
+    revocation_endpoint: `${config.publicUrl}/oauth/revoke`,
+    revocation_endpoint_auth_methods_supported: ["none"],
     registration_endpoint: `${config.publicUrl}/oauth/register`,
     scopes_supported: MCP_SCOPES,
     response_types_supported: ["code"],
@@ -175,8 +177,7 @@ export async function buildApp(options: BuildOptions) {
     token_endpoint_auth_methods_supported: ["none"]
   }));
 
-  // Both endpoints are open to unauthenticated callers and create state, so
-  // they get a tighter per-client limit than the rest of the gateway.
+  // Bound requests to the public registration, authorization and revocation endpoints.
   const openOAuthLimit = { rateLimit: { max: 30, timeWindow: "1 minute" } };
 
   app.post("/oauth/register", { bodyLimit: 16 * 1024, config: openOAuthLimit }, async (request, reply) => {
@@ -190,6 +191,11 @@ export async function buildApp(options: BuildOptions) {
   });
 
   app.post("/oauth/token", async (request) => oauth.exchangeToken(request.body));
+
+  app.post("/oauth/revoke", { bodyLimit: 16 * 1024, config: openOAuthLimit }, async (request, reply) => {
+    await oauth.revokeToken(request.body);
+    return reply.code(200).send();
+  });
 
   app.get("/oauth/connect/callback", async (request, reply) => {
     try {

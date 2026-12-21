@@ -135,6 +135,8 @@ fn ingest_crash_child() {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
+                    room: None,
                 },
             )
             .unwrap();

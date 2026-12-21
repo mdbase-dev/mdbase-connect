@@ -53,7 +53,7 @@ describePg("native synced collection entitlement admission", () => {
     const owner = await account(profile);
     for (let index = 0; index < limit; index++) await register(owner, randomUUID(), index % 2 ? "private" : "cloud_copy");
     const refused = randomUUID();
-    await expect(register(owner, refused)).rejects.toMatchObject({ status: 429, code: "account_collection_quota_exceeded" });
+    await expect(register(owner, refused)).rejects.toMatchObject({ status: 429, code: "account_collection_quota_exceeded", details: {limit, used: limit, plan: profile} });
     expect(await count(owner)).toBe(limit);
     expect((await db.query("SELECT 1 FROM next_policy_outbox WHERE collection_id=$1", [refused])).rows).toEqual([]);
   });

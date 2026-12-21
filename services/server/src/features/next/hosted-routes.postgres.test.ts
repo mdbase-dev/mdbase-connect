@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
+import rateLimit from "@fastify/rate-limit";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
@@ -58,6 +59,7 @@ describePostgres("hosted replica directory", () => {
     await db.query("UPDATE next_collections SET left_sync_at = now() WHERE collection_id = $1", [ids.left]);
     await db.query(`INSERT INTO collections(id,user_id,connector_id,local_id,display_name,spec_version)
       VALUES($1,$2,$2,$3,'Was synced','0.3.0')`, [randomUUID(), ids.owner, ids.left]);
+    await app.register(rateLimit, { global: false });
     registerNextHostedRoutes(app, { db, tokens: { hosted, escrow } });
   }, 60_000);
 

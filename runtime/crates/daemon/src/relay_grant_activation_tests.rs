@@ -111,7 +111,7 @@ impl RelayHost for WaitingHost {
             Some(GrantActivation { current, wait })
         })
     }
-    fn set_online(&self, _: bool) {}
+    fn set_online(&self, _: bool, _: Option<&str>) {}
 }
 fn ids() -> Value {
     json!({"pipe_id":"11111111-1111-4111-8111-111111111111","collection_id":"22222222-2222-4222-8222-222222222222","grant_id":"33333333-3333-4333-8333-333333333333"})

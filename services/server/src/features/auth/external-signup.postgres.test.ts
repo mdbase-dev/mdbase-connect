@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runControlPlaneMigrations } from "../../migrations.js";
+import { accountCreationEmailClaimed } from "./account-creation-email-claims.js";
+import { normalizeEmailAddress } from "./email-identity.js";
 import { AuthenticationPolicyStore } from "./authentication-policy.js";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { ExternalSignupService } from "./external-signup.js";
@@ -39,6 +42,36 @@ describePostgres("external signup PostgreSQL transactions", () => {
     await policy.update({ registrationMode: "open", passwordAuthEnabled: false, emailDeliveryEnabled: false, termsVersion: input.termsVersion, privacyVersion: input.privacyVersion, expectedRevision: 0, updatedBy: "operator:test", reason: "Isolated transaction tests" });
     service = new ExternalSignupService(db, policy, new Set(["google", "github"]));
   }, 60_000);
+
+  it("protects unkeyed predecessor writes and looks up backfilled Unicode keys", async () => {
+    // Vithkuqi case mapping arrived in Unicode 14. The database may use an
+    // older ICU than Node, so the application must compute even the index key.
+    const email = " \u{10570}E\u0301lodie@bücher.de ";
+    const key = normalizeEmailAddress(email);
+    const owner = randomUUID();
+    await db.query("INSERT INTO users (id, email, name) VALUES ($1, $2, 'Legacy')", [owner, email]);
+    expect(await accountCreationEmailClaimed(db, key)).toBe(true);
+    await runControlPlaneMigrations(db);
+    expect((await db.query("SELECT legacy_email_key FROM users WHERE id=$1", [owner])).rows)
+      .toEqual([{ legacy_email_key: key }]);
+    await db.query("DELETE FROM account_creation_email_claims WHERE user_id=$1", [owner]);
+    expect(await accountCreationEmailClaimed(db, key)).toBe(true);
+    expect(await accountCreationEmailClaimed(db, key.replace(/@.*/, "@other.example"))).toBe(false);
+
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL enable_seqscan = off");
+      for (const predicate of ["legacy_email_key = $1", "legacy_email_key IS NULL"]) {
+        const plan = await client.query(`EXPLAIN SELECT email FROM users WHERE email IS NOT NULL AND ${predicate}`,
+          predicate.includes("$1") ? [key] : []);
+        expect(JSON.stringify(plan.rows)).toContain("users_legacy_email_key_idx");
+      }
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
 
   afterAll(async () => {
     await db?.end();

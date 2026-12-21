@@ -222,6 +222,7 @@ msgid "{0} retained file storage included"
 msgstr "{0} de armazenamento de arquivos retidos incluídos"
 
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
 msgstr "{0} Essas coleções locais só podem ser selecionadas quando o computador delas estiver disponível."
@@ -460,6 +461,7 @@ msgid "Access denied"
 msgstr "Acesso negado"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "O acesso a esta coleção está pausado no computador dela."
 
@@ -467,6 +469,7 @@ msgstr "O acesso a esta coleção está pausado no computador dela."
 msgid "Access you allow continues until you revoke it."
 msgstr "O acesso que você permitir continua até ser revogado."
 
+#: src/OpenRecord.tsx
 #: src/portal-ui.tsx
 msgid "Account"
 msgstr "Conta"
@@ -564,7 +567,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "Adicionar coleção"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "Adicionar novos arquivos"
@@ -589,7 +592,7 @@ msgstr "Adicione sua primeira coleção"
 msgid "Additional collection access"
 msgstr "Acesso a outras coleções"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "Ações adicionais em arquivos aprovadas: {0}"
@@ -637,6 +640,10 @@ msgstr "Permitir acesso"
 msgid "Allow at least one permission to continue."
 msgstr "Permita pelo menos uma ação para continuar."
 
+#: src/OpenRecord.tsx
+msgid "Allow browser storage or reopen the link after signing in."
+msgstr "Permita o armazenamento no navegador ou reabra o link após entrar."
+
 #: src/authority-workflows.tsx
 msgid "Allow mdbase on this computer to use your account. This is needed after installing or updating the desktop app, even on a computer you used before. It will publish collection names and route app requests, but not local folder paths."
 msgstr "Permita que o mdbase neste computador use sua conta. Isso é necessário após instalar ou atualizar o aplicativo para desktop, mesmo em um computador que você já usou. Ele divulgará nomes de coleções e encaminhará solicitações de aplicativos, mas não os caminhos das pastas locais."
@@ -671,6 +678,11 @@ msgstr "Coleção já autorizada (indisponível no momento)"
 msgid "Already connected"
 msgstr "Já conectado"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "Já tem uma pasta ou cofre do Obsidian? Sincronize-a no <0>mdbase Desktop</0> e volte a esta página."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "Já tem uma conta? <0>Entrar</0>"
@@ -682,6 +694,10 @@ msgstr "O acesso já autorizado mantém-se. Revogue-o separadamente se já não 
 #: src/authorization-view.tsx
 msgid "Also works with {collectionName}"
 msgstr "Também funciona com {collectionName}"
+
+#: src/OpenRecord.tsx
+msgid "Always ask"
+msgstr "Sempre perguntar"
 
 #: src/AccountManagement.tsx
 msgid "Always on"
@@ -740,15 +756,14 @@ msgstr "Aprovação registrada"
 msgid "Approve computer"
 msgstr "Aprovar computador"
 
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "A aprovação criará esta coleção e a abrirá em {0}."
-
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
 msgid "Approving…"
 msgstr "Aprovando…"
+
+#: src/OpenRecord.tsx
+msgid "Apps"
+msgstr "Aplicativos"
 
 #: src/ApplicationAccess.tsx
 #: src/ConnectApp.tsx
@@ -818,6 +833,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "Sessões do navegador"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "Criando arquivo zip…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "Pode criar coleções na sua conta"
@@ -841,6 +861,7 @@ msgstr "Pode visualizar e conectar aplicativos somente para leitura"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "Cancelar"
 
@@ -928,10 +949,22 @@ msgstr "Verificar novamente"
 msgid "Check the app."
 msgstr "Confira o aplicativo."
 
+#: src/OpenRecord.tsx
+msgid "Check your account or ask the owner for access. This link doesn’t grant access."
+msgstr "Verifique sua conta ou solicite acesso ao proprietário. Este link não concede acesso."
+
+#: src/OpenRecord.tsx
+msgid "Check your connection and try again."
+msgstr "Verifique sua conexão e tente novamente."
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Check your email"
 msgstr "Verifique seu e-mail"
+
+#: src/OpenRecord.tsx
+msgid "Checking access…"
+msgstr "Verificando acesso…"
 
 #: src/AccountManagement.tsx
 msgid "Checking active sessions…"
@@ -1073,6 +1106,8 @@ msgstr "ID da coleção"
 msgid "Collection invitation link"
 msgstr "Link do convite para a coleção"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "Nome da coleção"
@@ -1090,6 +1125,10 @@ msgstr "Permissões da coleção"
 #: src/ConnectApp.tsx
 msgid "Collection settings"
 msgstr "Configurações da coleção"
+
+#: src/OpenRecord.tsx
+msgid "Collection unavailable"
+msgstr "Coleção indisponível"
 
 #: src/AccountManagement.tsx
 #: src/ConnectApp.tsx
@@ -1157,6 +1196,10 @@ msgstr "Ligar uma aplicação"
 msgid "Connect apps to your Markdown files, on your computers or hosted by mdbase."
 msgstr "Conecte apps aos seus arquivos Markdown, nos seus computadores ou hospedados pelo mdbase."
 
+#: src/OpenRecord.tsx
+msgid "Connect Editor to this collection, then try again."
+msgstr "Conecte o Editor a esta coleção e tente novamente."
+
 #: src/ConnectApp.tsx
 msgid "Connect management closed"
 msgstr "Gerenciamento do Connect encerrado"
@@ -1182,6 +1225,11 @@ msgstr "Conectado"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "Conectado"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "Conectando à coleção…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1245,6 +1293,10 @@ msgctxt "Connect interface"
 msgid "Copy link"
 msgstr "Copiar link"
 
+#: src/OpenRecord.tsx
+msgid "Couldn’t check access"
+msgstr "Não foi possível verificar o acesso"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Couldn’t connect"
@@ -1295,6 +1347,16 @@ msgstr "Crie uma conta"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "Criar e manter temporizadores que funcionam com o aplicativo fechado."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "Criar e abrir {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "Criar e revisar acesso"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "Criar e atualizar tipos de registros e aplicar pacotes de tipos declarados."
@@ -1318,6 +1380,11 @@ msgstr "Criar registros"
 msgid "Create records and add files"
 msgstr "Criar registros e adicionar arquivos"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "Crie sua primeira coleção"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "Criar, alterar e excluir definições de visualizações salvas."
@@ -1337,8 +1404,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "Criada, mas este navegador não conseguiu limpar a solicitação. Uma nova tentativa usará a mesma coleção."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "Cria uma coleção mdbase simples com cópia na nuvem, disponível em qualquer dispositivo. Você revisará as permissões do app em seguida."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "Cria uma coleção mdbase simples com cópia na nuvem. O acesso da aplicação continua a ser aprovado à parte."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "Cria esta coleção e a abre em {0}."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1438,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "Criando…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "Criando…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "Criando…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "A criação ainda não terminou. Aprovar continuará com a mesma coleção nomeada."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "A criação ainda não terminou. Continuar conclui a mesma coleção nomeada."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1389,6 +1470,10 @@ msgstr "Senha atual"
 msgctxt "Color theme"
 msgid "Dark"
 msgstr "Escuro"
+
+#: src/OpenRecord.tsx
+msgid "Default"
+msgstr "Padrão"
 
 #: src/ConnectApp.tsx
 msgid "Delete"
@@ -1423,7 +1508,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "excluir arquivos"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "Excluir arquivos"
@@ -1544,6 +1629,10 @@ msgid "Don't allow"
 msgstr "Não permitir"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Baixe suas notas Markdown, definições de tipos e arquivos como um arquivo zip."
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "Somente downloads"
@@ -1562,6 +1651,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "Editar registros e arquivos"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1679,6 +1769,25 @@ msgstr "Detalhes avançados"
 msgid "Explore apps"
 msgstr "Explorar aplicativos"
 
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "Exportar {0}"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "Exportar {0} como zip"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "Exportar como zip"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "{0} exportado"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Feedback is unavailable"
@@ -1689,6 +1798,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "Feedback indisponível"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"
@@ -1886,6 +1996,10 @@ msgstr "Detalhes da instalação"
 msgid "Installation reference {0}"
 msgstr "Referência da instalação {0}"
 
+#: src/OpenRecord.tsx
+msgid "Invalid record link"
+msgstr "Link de registro inválido"
+
 #: src/ConnectApp.tsx
 msgid "Invitation ready"
 msgstr "Convite pronto"
@@ -1916,6 +2030,11 @@ msgstr "Código de quem foi convidado"
 #: src/auth-view.tsx
 msgid "Join the signup waitlist"
 msgstr "Entrar na lista de espera para cadastro"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "Diário"
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1975,7 +2094,7 @@ msgstr "Claro"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "Vincule sua conta a um registro editável nesta coleção. O acesso à coleção é aprovado separadamente."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "Listar nomes e metadados dos arquivos"
 
@@ -2120,7 +2239,7 @@ msgstr "Mais apps do mdbase"
 msgid "More regular updates about new features and improvements."
 msgstr "Atualizações mais frequentes sobre novos recursos e melhorias."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "Mover e renomear arquivos"
@@ -2264,6 +2383,10 @@ msgctxt "Connect interface"
 msgid "No computers match"
 msgstr "Nenhum computador corresponde"
 
+#: src/OpenRecord.tsx
+msgid "No connected app can open this record"
+msgstr "Nenhum aplicativo conectado pode abrir este registro"
+
 #: src/ConnectApp.tsx
 msgid "No member seats left"
 msgstr "Não há lugares de membro disponíveis"
@@ -2306,6 +2429,11 @@ msgstr "Ainda não conectado"
 #: src/ConnectApp.tsx
 msgid "Not now"
 msgstr "Agora não"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "Notas"
 
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
@@ -2372,6 +2500,7 @@ msgstr "Abra uma coleção existente ou exclua uma coleção sincronizada que vo
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "Abrir app de desktop"
 
@@ -2434,6 +2563,10 @@ msgstr "Abra novamente o link do e-mail ou altere as preferências de e-mail nas
 msgid "Open the mdbase Connect desktop app and choose Connect this computer."
 msgstr "Abra o aplicativo mdbase Connect para desktop e escolha Conectar este computador."
 
+#: src/OpenRecord.tsx
+msgid "Open the original link again or ask for a new one."
+msgstr "Abra o link original novamente ou solicite um novo."
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Open this collection in"
@@ -2442,6 +2575,10 @@ msgstr "Abrir esta coleção em"
 #: src/auth-view.tsx
 msgid "Open this through Tailscale"
 msgstr "Abra isto pelo Tailscale"
+
+#: src/OpenRecord.tsx
+msgid "Open with…"
+msgstr "Abrir com…"
 
 #: src/auth-view.tsx
 msgid "Open your account"
@@ -2619,6 +2756,11 @@ msgstr "Coleção privada — chave guardada neste dispositivo"
 msgid "Private collection — on your computers"
 msgstr "Coleção privada — nos seus computadores"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "Coleções privadas permanecem criptografadas nos seus computadores. Abra o app de desktop em um computador que tenha esta coleção para exportá-la."
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2628,7 +2770,7 @@ msgstr "Novidades do produto"
 msgid "Public account creation is temporarily unavailable."
 msgstr "A criação pública de contas está temporariamente indisponível."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "Ler conteúdo dos arquivos"
@@ -2647,6 +2789,22 @@ msgstr "Ler registros e arquivos"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "Ler esta coleção"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "Leituras"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "Lendo arquivos da coleção…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "Lendo arquivos ({0} de {1})…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -2678,6 +2836,14 @@ msgstr "Cadastro"
 #: src/ConnectApp.tsx
 msgid "Reload Connect"
 msgstr "Recarregar Connect"
+
+#: src/OpenRecord.tsx
+msgid "Remember for manuscripts in this collection"
+msgstr "Lembrar para os manuscritos desta coleção"
+
+#: src/OpenRecord.tsx
+msgid "Remember for records in this collection"
+msgstr "Lembrar para os registros desta coleção"
 
 #: src/authority-workflows.tsx
 msgid "Reminders are off. You can turn them on in the app by approving reminders again."
@@ -2760,7 +2926,7 @@ msgstr "{0} renomeada para {1}"
 msgid "Renews {renewal}"
 msgstr "Renova em {renewal}"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "Substituir arquivos existentes"
@@ -2806,6 +2972,7 @@ msgstr "Resolva as alterações em conflito no app para computador nos computado
 msgid "Restored {0}."
 msgstr "{0} restaurada."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3132,6 +3299,10 @@ msgstr "Código de compartilhamento"
 msgid "Short approval code"
 msgstr "Código curto de aprovação"
 
+#: src/OpenRecord.tsx
+msgid "Sign in"
+msgstr "Entrar"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Sign in"
@@ -3149,6 +3320,10 @@ msgstr "Entrar em um computador"
 msgctxt "Account sign-in"
 msgid "Sign in to continue"
 msgstr "Entre para continuar"
+
+#: src/OpenRecord.tsx
+msgid "Sign in to open this record"
+msgstr "Entre para abrir este registro"
 
 #: src/auth-view.tsx
 msgid "Sign in, review the request, and return to the app."
@@ -3315,6 +3490,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Identidade do Tailscale"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "Tarefas"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "Termos"
@@ -3365,6 +3545,10 @@ msgstr "A coleção solicitada por este aplicativo não está disponível."
 msgid "the computer holding this collection"
 msgstr "o computador que guarda esta coleção"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "O computador que guarda esta coleção está offline. Abra o app de desktop nesse computador e tente novamente."
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3404,6 +3588,7 @@ msgstr "O link é inválido, expirou, já foi usado ou a entrada com senha está
 msgid "The main copy has moved to a computer."
 msgstr "A cópia principal foi movida para um computador."
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "O aplicativo mdbase Connect neste computador precisa ser atualizado antes de você continuar."
@@ -3508,6 +3693,10 @@ msgstr "Esta coleção não oferece {0}."
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "Esta coleção não está mais disponível. Escolha uma coleção novamente."
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "Esta coleção não está disponível para exportação agora. Atualize e tente novamente."
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "Esta coleção permanece no seu computador. Ela pode se conectar quando um computador conectado a esta conta estiver disponível."
@@ -3548,6 +3737,10 @@ msgstr "Isso está demorando mais que o normal. Mantenha esta página aberta; el
 #: src/AccountManagement.tsx
 msgid "This is your only sign-in method."
 msgstr "Este é seu único método de entrada."
+
+#: src/OpenRecord.tsx
+msgid "This link doesn’t grant access."
+msgstr "Este link não concede acesso."
 
 #: src/AccountManagement.tsx
 msgid "This method is used by the current session."
@@ -3601,7 +3794,9 @@ msgstr "Tente outro nome de computador. Filtrar não revoga o acesso."
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
+#: src/OpenRecord.tsx
 msgid "Try again"
 msgstr "Tentar novamente"
 
@@ -3788,6 +3983,7 @@ msgstr "Verificar com Google"
 msgid "version {0} or later"
 msgstr "versão {0} ou posterior"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3797,6 +3993,11 @@ msgstr "Leitor"
 msgid "Waiting for mdbase Connect"
 msgstr "Aguardando mdbase Connect"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "Aguardando seu computador…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3805,10 +4006,6 @@ msgstr "Aguardando sincronização"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "Não conseguimos confirmar que a criação da coleção terminou. Tente novamente."
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "Não foi possível confirmar se a coleção foi criada. Tentar novamente não criará uma segunda cópia."
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3854,9 +4051,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "Trabalhar com arquivos"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "Treinos"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "Escrita"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +4063,10 @@ msgstr "Você permitiu lembretes para as coleções selecionadas."
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "Pode fechar este separador."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "Você pode renomeá-la ou sincronizá-la com uma pasta no seu computador depois."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3884,8 +4086,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "Sua conta atingiu o limite de coleções sincronizadas."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "A sua conta atingiu o limite de coleções sincronizadas. Abra uma coleção existente, elimine uma de que seja proprietário se a opção Eliminar estiver disponível ou, se estiver no plano Free, faça upgrade para o Plus na página da sua conta mdbase."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "A sua conta atingiu o limite de coleções sincronizadas. Abra uma coleção existente ou elimine uma coleção sua se essa opção estiver disponível."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."
@@ -3903,9 +4105,22 @@ msgstr "Sua alteração foi salva, mas os dados da conta não puderam ser atuali
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Suas escolhas estão sendo verificadas com a cópia principal da coleção. O aplicativo ainda não tem acesso."
 
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "Sua coleção pode já existir. Tente novamente para concluir a configuração da mesma coleção."
+
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "Suas coleções não foram excluídas."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "Seu computador ainda não aprovou o acesso de exportação. Abra o app de desktop e tente novamente."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "Seu computador está online, mas não está servindo esta coleção no momento. Abra o app de desktop para verificar."
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."
@@ -3930,6 +4145,11 @@ msgstr "Sua conta mdbase será atualizada em breve, então {app} ainda não pode
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "A atualização da sua conta mdbase foi pausada, então {app} ainda não pode usá-la. Sua conta e suas coleções continuam funcionando com seus aplicativos mdbase atuais. Envie um e-mail para support@mdbase.dev se precisar de ajuda."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "Suas notas continuam como arquivos Markdown comuns com cópia na nuvem, prontas no {0} e em outros apps mdbase."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

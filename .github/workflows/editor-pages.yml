@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "apps/editor/**"
+      - "apps/portal/src/record-link.ts"
       - "packages/management/**"
       - "packages/protocol/**"
       - "packages/app-ui/**"
@@ -47,8 +48,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: editor-pages-${{ github.event_name == 'workflow_dispatch' && inputs.target || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  # A shared main group can also discard older pending pushes. Give each push its own run.
+  group: editor-pages-${{ github.event_name == 'workflow_dispatch' && inputs.target || github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # PRs and main pushes test only. Ops dispatches immutable main ancestors.
 jobs:
@@ -64,12 +66,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
+      - name: Restore the pnpm store
+        uses: ./.github/actions/pnpm-store
       - name: Prefetch pinned Electron through authenticated release assets
         uses: ./.github/actions/prefetch-electron
         with:
           token: ${{ github.token }}
       - run: pnpm install --frozen-lockfile
+      - name: Save the pnpm store (push to main only)
+        uses: ./.github/actions/pnpm-store
+        with:
+          save: 'true'
       - run: pnpm build:packages
       - run: pnpm --filter mdbase-editor i18n:check
       - run: git diff --exit-code -- apps/editor/src/i18n/locales
@@ -80,8 +88,10 @@ jobs:
       - run: pnpm --filter mdbase-editor test:deployment
       - run: pnpm --filter mdbase-editor test:publisher
       - run: node --test scripts/lib/*publication*.test.mjs
+      # Restored on any ref, saved only from a push to main. Server CI's browser
+      # job restores this entry too.
       - name: Restore Playwright cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
@@ -92,7 +102,9 @@ jobs:
       - name: "Cache marker: playwright miss"
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: echo 'Playwright cache miss.'
-      # The mobile-webkit project checks the phone layout in Safari's engine.
+      - name: Fetch browser system packages from archive.ubuntu.com
+        uses: ./.github/actions/apt-primary-archive
+      # Linux WebKit exercises the real storage-unavailable screen. Mobile Chromium covers layout.
       # Its system libraries are not on the runner image, so even a cache hit
       # installs them.
       - name: Install Chromium and WebKit (cache miss)
@@ -103,7 +115,18 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm exec playwright install chromium && pnpm exec playwright install --with-deps webkit
         timeout-minutes: 15
-      - run: pnpm --filter mdbase-editor test:e2e
+      - name: Save Playwright cache (push to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Test Editor browser behaviour
+        id: editor_behaviour
+        run: pnpm --filter mdbase-editor test:e2e --project=chromium --project=portal --project=mobile-chromium --project=mobile-webkit
+      - name: Measure Editor browser performance
+        if: ${{ !cancelled() && (steps.editor_behaviour.outcome == 'success' || steps.editor_behaviour.outcome == 'failure') }}
+        run: pnpm --filter mdbase-editor exec playwright test --project=performance --no-deps
       - run: pnpm --filter mdbase-editor build
         env:
           MDBASE_EDITOR_ORIGIN: https://editor.mdbase.dev
@@ -379,7 +402,8 @@ jobs:
           node "$cli" pages deploy artifact/publish --no-bundle --project-name mdbase-editor --branch "$branch" --commit-hash "$SOURCE_SHA" --commit-dirty=false > "$RUNNER_TEMP/editor-upload/wrangler-output.txt" 2>&1
       - name: Resolve actual full deployment UUID before served checks
         id: deployment
-        timeout-minutes: 1
+        # Longer than every bounded re-read of a lagging deployments list.
+        timeout-minutes: 4
         if: always() && (steps.upload.outcome == 'success' || steps.upload.outcome == 'failure' || steps.upload.outcome == 'cancelled')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -425,6 +449,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Fetch browser system packages from archive.ubuntu.com
+        uses: ./.github/actions/apt-primary-archive
       # Browser packages come from a mirror that can take minutes per file, and a failed production smoke restores.
       - name: Isolated pinned browser tool with install scripts disabled
         timeout-minutes: 15

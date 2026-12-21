@@ -1,25 +1,28 @@
 // Shared native people authority: exact registered device, current collection,
 // acknowledged membership/enrolment; installation consent remains additional.
-import type { DatabaseConnection, DatabaseQueryable } from "../../database-types.js";
+import type { DatabasePool, DatabaseQueryable } from "../../database-types.js";
 import type { ConnectorIdentity } from "../../platform/request-authentication.js";
-import { CreateError, currentCollectionDevice, type Device } from "./bootstrap-common.js";
+import { CreateError, currentCollectionDevice, inTransaction, type Device } from "./bootstrap-common.js";
 import { requireInstallationScope } from "./installation-scope.js";
 
-export async function nextDevicePeople(client: DatabaseConnection, connector: ConnectorIdentity, collection: string, deviceId: string, permission: "identity"|"members", issuer: string) {
-  await requireInstallationScope(client,connector,collection);
-  const device = (await client.query<Device>(
-    "SELECT sign_pk,kem_pk,noise_pk,kind FROM next_devices WHERE id=$1 AND connector_id=$2 AND user_id=$3",
-    [deviceId,connector.id,connector.user_id]
-  )).rows[0];
-  if (!device) throw new CreateError(403,"identity_not_current");
-  await currentCollectionDevice(client,connector,collection,deviceId,device);
-  const profile = (row:{id:string;public_subject:string;name:string}) => ({issuer,subject:row.public_subject,name:row.name,account_id:row.id});
-  if (permission==="identity") {
-    const user = (await client.query<{id:string;public_subject:string;name:string}>("SELECT id,public_subject,name FROM users WHERE id=$1 AND suspended_at IS NULL",[connector.user_id])).rows[0];
-    if (!user) throw new CreateError(403,"identity_not_current");
-    return profile(user);
-  }
-  return nativeCollectionMembers(client,collection,issuer);
+export async function nextDevicePeople(db: DatabasePool, connector: ConnectorIdentity, collection: string, deviceId: string, permission: "identity"|"members", issuer: string) {
+  // Read admission and the response from the same committed policy state.
+  return inTransaction(db, async (client, read) => {
+    await requireInstallationScope(client,connector,collection,read);
+    const device = (await client.query<Device>(
+      "SELECT sign_pk,kem_pk,noise_pk,kind FROM next_devices WHERE id=$1 AND connector_id=$2 AND user_id=$3",
+      [deviceId,connector.id,connector.user_id]
+    )).rows[0];
+    if (!device) throw new CreateError(403,"identity_not_current");
+    await currentCollectionDevice(client,connector,collection,deviceId,device,read);
+    const profile = (row:{id:string;public_subject:string;name:string}) => ({issuer,subject:row.public_subject,name:row.name,account_id:row.id});
+    if (permission==="identity") {
+      const user = (await client.query<{id:string;public_subject:string;name:string}>("SELECT id,public_subject,name FROM users WHERE id=$1 AND suspended_at IS NULL",[connector.user_id])).rows[0];
+      if (!user) throw new CreateError(403,"identity_not_current");
+      return profile(user);
+    }
+    return nativeCollectionMembers(client,collection,issuer);
+  }, "snapshot");
 }
 
 /** Current members of a native collection, from its acknowledged policy log.

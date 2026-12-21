@@ -3,11 +3,26 @@ import { i18n } from "@mdbase-dev/ui/i18n";
 import { managedAppOrigins } from "../../../scripts/lib/managed-app-origins.mjs";
 import { isDiagnosticMessage } from "./request-error.mjs";
 import type {
+  ApplicationFileAction,
   AvailableCollection,
   ContractRequirement,
   PendingAuthorization,
   TypePackProvision
 } from "./api";
+
+const FILE_ACTION_LABELS: Record<ApplicationFileAction, string> = {
+  get list() { return t(i18n)({ message: "List file names and metadata" }); },
+  get read() { return t(i18n)({ message: "Read file contents", context: "Application access approval" }); },
+  get add() { return t(i18n)({ message: "Add new files", context: "Application access approval" }); },
+  get replace() { return t(i18n)({ message: "Replace existing files", context: "Application access approval" }); },
+  get move() { return t(i18n)({ message: "Move and rename files", context: "Application access approval" }); },
+  get delete() { return t(i18n)({ message: "Delete files", context: "Application access approval" }); }
+};
+
+/** Standalone permission labels also used by the exact-file consent screen. */
+export function fileActionLabel(action: string): string {
+  return Object.hasOwn(FILE_ACTION_LABELS, action) ? FILE_ACTION_LABELS[action as ApplicationFileAction] : action;
+}
 
 /** This portal's managed environment origins, or undefined on a custom server. */
 export function managedOriginsFor(origin: string = location.origin) {
@@ -44,6 +59,19 @@ export function finishDeniedPairing(
 }
 
 export const NEW_COLLECTION = "new-collection";
+
+/** Default collection name suggested when a new account creates its first
+ * collection during app sign-in. Apps declare their own display name, and the
+ * mdbase family registers with a product prefix ("mdbase writer", "mdbase
+ * Reader"), so the prefix is ignored when matching. */
+export function suggestedCollectionName(applicationName: string): string {
+  const normalized = applicationName.trim().toLocaleLowerCase().replace(/^mdbase\s+/, "");
+  if (normalized === "tasknotes") return t(i18n)({ message: "Tasks", context: "Suggested collection name" });
+  if (normalized === "journal") return t(i18n)({ message: "Journal", context: "Suggested collection name" });
+  if (normalized === "writer") return t(i18n)({ message: "Writing", context: "Suggested collection name" });
+  if (normalized === "reader") return t(i18n)({ message: "Reading", context: "Suggested collection name" });
+  return t(i18n)({ message: "Notes", context: "Suggested collection name" });
+}
 
 export function pairingInspectionPath(pairingId: string, search: string): string {
   const incoming = new URLSearchParams(search), query = new URLSearchParams();
@@ -229,11 +257,8 @@ export function capturePortalBootstrapSecrets(
   return secrets;
 }
 export function isAuthorizationReturnTarget() {
-  try {
-    return new URL(returnTarget(), location.origin).pathname.startsWith("/authorize/");
-  } catch {
-    return false;
-  }
+  const pathname = validatedReturnTarget(location)?.pathname;
+  return Boolean(pathname?.startsWith("/authorize/") || pathname?.startsWith("/pair/"));
 }
 export function relativeTime(value: string) {
   const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1_000);

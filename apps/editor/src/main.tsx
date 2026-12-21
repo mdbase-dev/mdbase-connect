@@ -51,47 +51,30 @@ if (managementTarget) {
   managementTarget.hash = location.hash;
   location.replace(managementTarget.href);
 }
-const demoCount = !managementTarget && (import.meta.env.DEV || import.meta.env.VITE_MDBASE_EDITOR_DEMO === "1")
-  ? Number(new URL(location.href).searchParams.get("demo") ?? 0)
-  : 0;
-const demoDelay = demoCount > 0
-  ? Number(new URL(location.href).searchParams.get("delay") ?? 0)
-  : 0;
-// The explicit demo build has no native SDK owner; preserve its loopback E2E
-// entry while applying exact target origins to every real native entry.
-const wrongOrigin = !(demoCount > 0) && ((environment === "staging" && location.origin !== "https://editor-staging.mdbase.dev")
-  || (environment === "production" && location.origin !== "https://editor.mdbase.dev"));
+const wrongOrigin = (environment === "staging" && location.origin !== "https://editor-staging.mdbase.dev")
+  || (environment === "production" && location.origin !== "https://editor.mdbase.dev");
 // The Private collection consent popup returns here: hand its result to the
 // waiting editor tab and close, without starting a second SDK owner.
 const grantCallback = !managementTarget && isAppGrantCallback(new URL(location.href));
 if (grantCallback) {
   void deliverAppGrantCallbackFrom(new URL(location.href)).catch(() => {});
 }
-const demoEntry = Boolean(portalUrl && demoCount > 0 && !grantCallback);
-const nativeEntry = Boolean(portalUrl && !wrongOrigin && !managementTarget && !demoEntry && !grantCallback);
+const nativeEntry = Boolean(portalUrl && !wrongOrigin && !managementTarget && !grantCallback);
 // A link naming a record is read before the SDK can rewrite the address.
 if (nativeEntry) captureRequestedNote();
 // Fetch the workspace alongside its gateway. The HTML opening screen stays in
 // place until the entry can mount, without committing a second loading screen
 // while React waits for the imported module.
-const appChunk = nativeEntry || demoEntry ? import("./App") : undefined;
+const appChunk = nativeEntry ? import("./App") : undefined;
 if (appChunk) {
   void appChunk.catch(() => {});
   void noteWriter.preload().catch(() => {});
 }
 type WorkspaceProps = { onFeedbackContext(surface: Surface, collectionName?: string): void };
-const loadWorkspace = () => {
-  if (nativeEntry) return import("./SdkEditorRoot").then(({ createEditorMdbase, SdkEditorRoot }) => {
-    // One SDK owner for the module lifetime. Construction does no registration IO.
-    const sdk = createEditorMdbase({ origin: location.origin, environment });
-    return { default: (props: WorkspaceProps) => <SdkEditorRoot sdk={sdk} {...props} /> };
-  });
-  if (demoEntry) return Promise.all([appChunk!, import("./demo-gateway")]).then(([{ App }, { DemoCollectionGateway }]) => {
-    const gateway = new DemoCollectionGateway(demoCount, demoDelay);
-    return { default: (props: WorkspaceProps) => <App gateway={gateway} {...props} /> };
-  });
-};
-const loadedWorkspace = loadWorkspace();
+const loadedWorkspace = nativeEntry ? import("./SdkEditorRoot").then(({ createEditorMdbase, SdkEditorRoot }) => {
+  const sdk = createEditorMdbase({ origin: location.origin, environment });
+  return { default: (props: WorkspaceProps) => <SdkEditorRoot sdk={sdk} {...props} /> };
+}) : undefined;
 // The error boundary renders a rejected entry the same way as a failed lazy panel.
 const Workspace = loadedWorkspace ? await loadedWorkspace.then(({ default: Entry }) => Entry, () => lazy(() => loadedWorkspace)) : null;
 

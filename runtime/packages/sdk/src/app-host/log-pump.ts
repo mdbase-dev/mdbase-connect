@@ -68,6 +68,9 @@ interface Captured { id: bigint; method: string; call: AppLogCall; read?: { afte
  * Replies still reach Rust in call order. */
 const UNORDERED = new Set(["read", "head", "subscribe", "get_object", "has_objects", "put_object", "get_snapshot"]);
 const MAX_CONCURRENT = 6;
+/** Ephemeral stream calls travel on the push socket, not HTTPS: their answers
+ * say nothing about the HTTPS path, in either direction. */
+const STREAM = new Set(["stream_join", "stream_leave", "stream_send"]);
 /** What the last failed call says about the path to the log, for display and
  * retry pacing. Null after any accepted reply. */
 export type AppLogHealth =
@@ -258,7 +261,7 @@ export class AppLogPump {
                 // No JS decode/materialization of the remote result; Rust remains
                 // the policy/schema/correlation authority. It borrows these bytes.
                 if (this.runtime.acceptLogReply(c.id, reply) !== true) this.runtime.logNoResponse(c.id);
-                else {
+                else if (!STREAM.has(c.method)) {
                   this.problem = null; this.health = null;
                   if (c.read) {
                     const lane = c.read.control ? 1 : 0;

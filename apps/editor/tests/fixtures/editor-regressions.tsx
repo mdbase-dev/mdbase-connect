@@ -81,14 +81,31 @@ async function start() {
       records: scenario === "large-inventory" ? Array.from({ length: 10_000 }, (_, index) => ({
         path: `note-${index}.md`, frontmatter: { title: `Note ${index}` }
       })) : [{ path: "note.md", body: "Base text" }] }] });
-    Object.assign(window, { offlineFixture: fixture });
+    const openOfflineClient = async () => {
+      const records = await fixture.replica().client();
+      const current = fixture.mdbase.connection(records.collection)!;
+      fixture.controls.setConnections([{ ...current, generation: crypto.randomUUID(),
+        records, files: records.files, isCurrent: () => true }]);
+      return records;
+    };
+    Object.assign(window, { offlineFixture: fixture, openOfflineClient });
     render(<iframe title="Editor" style={{ width: "100%", height: "90vh" }}
       src="?scenario=offline-editor" />);
     return;
   }
   if (scenario === "offline-editor") {
-    const parent = window.parent as Window & { offlineFixture: Awaited<ReturnType<typeof createTestApp>> };
-    render(<SdkEditorRoot sdk={parent.offlineFixture.mdbase} />);
+    const parent = window.parent as Window & {
+      offlineFixture: Awaited<ReturnType<typeof createTestApp>>;
+      openOfflineClient(): ReturnType<MemoryReplica["client"]>;
+    };
+    const fixture = parent.offlineFixture;
+    if (window.parent.location.search.includes("offline-replica")) {
+      // Only the replica survives reload. Each frame has a new session and
+      // must recover the pending edit from IndexedDB and its original receipt.
+      const records = await parent.openOfflineClient();
+      window.addEventListener("pagehide", () => { root.unmount(); records.close(); }, { once: true });
+    }
+    render(<SdkEditorRoot sdk={fixture.mdbase} />);
     return;
   }
   if (scenario === "pairing") {
@@ -96,19 +113,25 @@ async function start() {
     render(<main><DirectEditor allowed={allow} signal={life.signal} /></main>);
     return;
   }
-  if (scenario === "tabs" || scenario === "bundled-settings") {
+  if (scenario === "tabs" || scenario === "bundled-settings" || scenario === "newest-note") {
     const origin = location.origin;
     const sdk = createMdbase({ id: manifest.id, name: manifest.name, origin, environment: "production",
       manifest: { ...manifest, homepage: origin, redirect_uris: [origin + "/"] }
     }, { privateCollections: true, unsynced: true });
-    if (scenario === "bundled-settings") {
+    if (scenario !== "tabs") {
       await sdk.start();
       await sdk.unsynced.open();
       const phase = sdk.getSnapshot().phase;
       if (phase.kind !== "unsynced") throw Error("Expected the browser replica to be open");
-      const folder = params.get("typesFolder");
-      const source = "spec_version: '0.3.0'\n" + (folder ? `settings:\n  types_folder: ${JSON.stringify(folder)}\n` : "");
-      await (await phase.connection.records.resources.put("mdbase.yaml", source)).confirmed;
+      if (scenario === "newest-note") {
+        for (const name of ["first", "second"]) {
+          await (await phase.connection.records.create({ path: name + ".md", body: "Body of " + name })).confirmed;
+        }
+      } else {
+        const folder = params.get("typesFolder");
+        const source = "spec_version: '0.3.0'\n" + (folder ? `settings:\n  types_folder: ${JSON.stringify(folder)}\n` : "");
+        await (await phase.connection.records.resources.put("mdbase.yaml", source)).confirmed;
+      }
     }
     render(<SdkEditorRoot sdk={sdk} />);
     return;

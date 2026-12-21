@@ -6,6 +6,8 @@ export interface AppServerProblem {
   readonly code: string | null;
   /** The specific cause (`details.reason`). */
   readonly reason: string | null;
+  /** Collection quota at refusal time. Only present for a 429 collection-limit response. */
+  readonly details?: Readonly<{ limit: number; used: number; plan: string | null }>;
   readonly retryAfterMs: number | null;
   /** https only, for `update_required`. */
   readonly updateUrl: string | null;
@@ -48,6 +50,15 @@ export function trustedUpdateUrl(value: unknown, cpOrigin: string | null = null)
   } catch { return null; }
 }
 
+function collectionQuota(status: unknown, code: unknown, details: unknown): AppServerProblem["details"] {
+  if (status !== 429 || code !== "account_collection_quota_exceeded" || !details || typeof details !== "object") return undefined;
+  const { limit, used, plan } = details as Record<string, unknown>;
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 ||
+      typeof used !== "number" || !Number.isSafeInteger(used) || used < limit ||
+      (plan !== null && name(plan) === null)) return undefined;
+  return Object.freeze({ limit, used, plan: name(plan) });
+}
+
 const FIELDS = "code,reason,retryAfterMs,status,updateUrl";
 /** Re-validate a problem that crossed a boundary (an SDK error's `server`
  * argument, a structured-cloned snapshot): exact fields, the public name
@@ -57,14 +68,16 @@ export function sanitizeAppServerProblem(value: unknown, cpOrigin: string | null
   try {
     if (isAppServerProblem(value)) return value;
     if (typeof value !== "object" || value === null || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype
-      || Object.keys(value).sort().join(",") !== FIELDS) return null;
+      || Object.keys(value).filter(key => key !== "details").sort().join(",") !== FIELDS) return null;
     const v = value as Record<string, unknown>;
     const status = v.status, retry = v.retryAfterMs;
     if (typeof status !== "number" || !Number.isSafeInteger(status) || status < 0 || status > 999) return null;
     if ((v.code !== null && name(v.code) === null) || (v.reason !== null && name(v.reason) === null)) return null;
     if (retry !== null && (typeof retry !== "number" || !Number.isFinite(retry) || retry < 0)) return null;
     if (v.updateUrl !== null && typeof v.updateUrl !== "string") return null;
-    const problem: AppServerProblem = Object.freeze({status, code: name(v.code), reason: name(v.reason),
+    const details = collectionQuota(status, v.code, v.details);
+    if ("details" in v && !details) return null;
+    const problem: AppServerProblem = Object.freeze({status, ...(details ? {details} : {}), code: name(v.code), reason: name(v.reason),
       retryAfterMs: retry === null ? null : clampRetry(retry as number), updateUrl: trustedUpdateUrl(v.updateUrl, cpOrigin)});
     genuine.add(problem);
     return problem;
@@ -76,7 +89,9 @@ export function appServerProblem(status: number, body: unknown, headers: Pick<He
   const error = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).error : undefined;
   const e = error && typeof error === "object" && !Array.isArray(error) ? error as Record<string, unknown> : null;
   const d = e?.details && typeof e.details === "object" && !Array.isArray(e.details) ? e.details as Record<string, unknown> : null;
+  const details = collectionQuota(status, e?.code, d);
   const problem: AppServerProblem = Object.freeze({
+    ...(details ? {details} : {}),
     status: Number.isSafeInteger(status) ? status : 0,
     code: name(e?.code),
     reason: name(d?.reason),

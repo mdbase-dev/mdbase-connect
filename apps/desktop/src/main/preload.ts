@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   checkForUpdates: () => ipcRenderer.invoke("connect:updates:check"),
   installUpdate: () => ipcRenderer.invoke("connect:updates:install"),
   setEarlyAccess: (enabled: boolean) => ipcRenderer.invoke("connect:updates:early-access", enabled === true),
+  legacyFolders: () => ipcRenderer.invoke("connect:legacy-folders"),
+  reconnectFolder: (folder: { id: string; path: string }, epoch: number) =>
+    ipcRenderer.invoke("connect:reconnect-folder", folder, epoch),
   addCollection: () => ipcRenderer.invoke("connect:collections:add"),
   chooseCreateFolder: () => ipcRenderer.invoke("connect:collections:choose-create"),
   createCollection: (input: { parent: string; name: string }) =>
@@ -55,6 +58,7 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   listPendingDevices: () => ipcRenderer.invoke("connect:devices:pending"),
   approveDevice: (collectionId: string, device: string, sas: string) =>
     ipcRenderer.invoke("connect:devices:approve", { collectionId, device, sas }),
+  askAgain: (collectionId: string) => ipcRenderer.invoke("connect:devices:ask-again", collectionId),
   rejectDevice: (collectionId: string, device: string) =>
     ipcRenderer.invoke("connect:devices:reject", { collectionId, device }),
   getSettings: () => ipcRenderer.invoke("connect:settings:get"),

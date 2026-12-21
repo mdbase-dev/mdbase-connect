@@ -56,7 +56,7 @@ Fields are top-level identifiers. A missing field is `null`.
 | List membership | `"urgent" in tags`, `tags.exists(t, t.startsWith("home/"))` |
 | Folder | `file.inFolder("projects")` |
 | Tags | `file.hasTag("review")` |
-| Links | `file.hasLink(link("[[people/alice]]"))`, `project != null && project.asFile() != null && project.asFile().status == "active"` |
+| Links | `project != null && project.asFile() != null && project.asFile().status == "active"` |
 | Ternary | `due == null ? "Unscheduled" : string(due)` |
 | Nested with default | `metadata.?owner.orValue("unassigned") == "alice"` |
 

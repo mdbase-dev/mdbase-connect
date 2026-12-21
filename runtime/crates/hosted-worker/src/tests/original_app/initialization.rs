@@ -54,6 +54,8 @@ fn write(hosted: &mut AppHosted, ops: Vec<Op>) {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();

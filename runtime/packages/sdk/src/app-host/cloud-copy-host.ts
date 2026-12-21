@@ -1019,7 +1019,9 @@ export class AppWebCloudCopyHost {
     }
     /** The log's push socket for this collection, or null when the runtime cannot
      * sign its `hello` (older native asset): then the caller wakes on events only.
-     * Requires the started log. The socket never carries requests. */
+     * Requires the started log. The socket carries no log requests; it does carry
+     * the replica's ephemeral stream calls (presence), whose memberships are the
+     * socket's own, and tells the replica when that link comes and goes. */
     openLogPush(events: AppLogPushEvents): AppLogPushChannel | null {
         this.checkCollection(this.lifetime);
         const native = this.native, authority = this.authority, session = this.collectionSession, request = this.logRequest;
@@ -1029,7 +1031,8 @@ export class AppWebCloudCopyHost {
         const current = () => {
             try { return this.collectionCurrent?.() === true && this.current() && this.authority === authority && authority.isCurrent(); } catch { return false; }
         };
-        return new AppLogPushChannel({
+        const transport = authority.logTransport();
+        const channel: AppLogPushChannel = new AppLogPushChannel({
             origin, collection: authority.collection, deviceId: session.deviceId, isCurrent: current,
             accessToken: options => authority.accessToken(options),
             invalidateToken: token => authority.invalidateToken(token),
@@ -1040,7 +1043,19 @@ export class AppWebCloudCopyHost {
                 return Uint8Array.from(text.match(/../g)!.map(v => parseInt(v, 16)));
             },
             signHello: (nonce, token) => current() ? native.signLogHello(nonce, token) : null,
-        }, events, { allowLoopbackHttp: loopback });
+        }, {
+            push: events.push, ended: events.ended,
+            live: live => {
+                // The replica first: it joins its streams again (or forgets its
+                // peers) before anyone hears the socket's state. Then drive, so
+                // the joins go out now.
+                try { if (current()) native.setLogStreamLink(live); } catch { /* the runtime fenced itself */ }
+                events.live(live);
+                if (live) { try { this.logWorkListener?.(); } catch { /* a drive hint */ } }
+            },
+        }, { allowLoopbackHttp: loopback });
+        transport.setStreamRoute((frame, options) => channel.request(frame, options));
+        return channel;
     }
     /** Ordinary foreground log drive. Quiet/head/ACK/status are NOT read/Saved. */
     async driveCollection(options: { signal: AbortSignal }): Promise<void> {

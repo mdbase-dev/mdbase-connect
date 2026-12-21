@@ -62,12 +62,20 @@ describe("settle over a replica", () => {
 
   it("reports a write the replica refused to take as rejected with no receipt", async () => {
     const replica = replicaWith(), client = await open(replica);
-    replica.failNextWrite();
+    replica.failNextWrite({ code: "forbidden", recovery: "reauthorize", message: "write refused" });
     const refused = await client.settle(client.create({ path: "notes/a.md", body: "a" }), { read: true });
-    expect(refused).toMatchObject({ outcome: "rejected", problem: { code: "unavailable", reason: "storage_busy" } });
+    expect(refused).toMatchObject({ outcome: "rejected", problem: { code: "forbidden" } });
     expect(refused.mutationId).toBeTypeOf("string");
     expect("receipt" in refused).toBe(false);
     expect(replica.allRecords).toHaveLength(0);
+  });
+
+  it("keeps an ambiguous submit error and missing receipt unresolved", async () => {
+    const replica = replicaWith(), client = await open(replica);
+    replica.failNextWrite();
+    const result = await client.settle(client.create({ path: "uncertain.md" }));
+    expect(result).toMatchObject({ outcome: "unknown", problem: { code: "outcome_unknown" } });
+    expect(await client.settle(result.mutationId!)).toMatchObject({ outcome: "unknown", mutationId: result.mutationId });
   });
 
   it("reports a write refused before it was sent as rejected with no mutation", async () => {

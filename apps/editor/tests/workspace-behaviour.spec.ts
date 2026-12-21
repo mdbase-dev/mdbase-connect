@@ -1,3 +1,4 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 import { replaceOpeningNoteBody } from "./note-body";
 
@@ -6,7 +7,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     test(`desktop inspector docks without covering text at ${width}px (${reducedMotion})`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion });
       await page.setViewportSize({ width, height: 900 });
-      await page.goto("?demo=300");
+      await openLocalCollection(page, 300);
       await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       const settle = () => expect.poll(() => page.locator(".app-shell").evaluate(el => el.getAnimations().length)).toBe(0);
@@ -64,7 +65,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 for (const width of [900, 390]) {
   test(`narrow inspector has a scrim, traps focus and restores its trigger at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    await page.goto("?demo=12");
+    await openLocalCollection(page, 12);
     await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toBeVisible();
     const trigger = width === 390 ? page.getByRole("button", { name: "More note actions" }) : page.getByRole("button", { name: "Note properties", exact: true });
     await trigger.click();
@@ -89,7 +90,7 @@ for (const width of [900, 390]) {
 }
 
 test("P opens the note picker and K opens Commands outside the note body", async ({ page }) => {
-  await page.goto("?demo=12");
+  await openLocalCollection(page, 12);
   const search = page.getByRole("combobox", { name: "Search notes and files" });
   const body = page.getByRole("textbox", { name: "Note body", exact: true });
   await expect(body).toBeEditable();
@@ -116,13 +117,14 @@ test("P opens the note picker and K opens Commands outside the note body", async
 });
 
 test("middle truncates long paths on mobile and keeps in-place rename available", async ({ page }) => {
-  await page.goto("?demo=12");
+  await openLocalCollection(page, 12);
   await expect(page.getByRole("textbox", { name: "Note body", exact: true })).toBeVisible();
+  await page.getByRole("option").filter({ has: page.getByText("A quiet interface 3", { exact: true }) }).click();
+  await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue("A quiet interface 3");
   const path = "Notes/A very long directory name/Another long directory name/Visible filename.md";
   await page.getByTitle("Rename Markdown path").click();
   await page.getByRole("textbox", { name: "Markdown path" }).fill(path);
   await page.getByRole("textbox", { name: "Markdown path" }).press("Enter");
-  await page.getByRole("button", { name: "Rename and update links", exact: true }).click();
   await expect(page.getByTitle("Rename Markdown path")).toHaveAccessibleName(path);
   await page.setViewportSize({ width: 390, height: 844 });
   const mobilePath = page.locator(".mobile-note-path");

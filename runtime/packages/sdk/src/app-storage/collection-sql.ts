@@ -39,11 +39,16 @@ const fail = (reason: AppCollectionSqlError["reason"]) => new AppCollectionSqlEr
 export function createAppCollectionSql(source: AppCollectionSqlOptions): (input: {
   scope: Readonly<AppReplicaScope>; signal: AbortSignal;
 }) => Promise<AppOpenedCollectionSql> {
+  return createReplicaSql(source);
+}
+
+/** The first-party Worker can release its cold-replay WAL before handing off the replica. */
+export function createReplicaSql(source: AppCollectionSqlOptions) {
   const options = Object.freeze({...source});
   if (!/^[0-9a-f]{64}$/.test(options.wasmSha256) || !Number.isSafeInteger(options.maxWasmBytes)
     || options.maxWasmBytes < 1 || options.maxWasmBytes > 4 * 1024 * 1024
     || typeof options.loadWasm !== "function" || typeof options.initialize !== "function") throw fail("binding");
-  return async ({scope, signal}) => {
+  return async ({scope, signal}: {scope: Readonly<AppReplicaScope>; signal: AbortSignal}) => {
     const original = Object.freeze({account: scope.account, installation: scope.installation, collection: scope.collection});
     appPoolNames(original); // validate exact physical scope BEFORE initializer/storage IO
     const check = () => {
@@ -87,6 +92,10 @@ export function createAppCollectionSql(source: AppCollectionSqlOptions): (input:
         index.run({mode: "Autocommit", stmts: [{sql: "DELETE FROM _mdbn_host WHERE k = ?", params: [text(`w:${mutationId}`)]}]});
       },
     });
+    const checkpoint = () => {
+      check();
+      index.run({mode: "Autocommit", stmts: [{sql: "PRAGMA wal_checkpoint(TRUNCATE)", params: []}]});
+    };
     let closing: Promise<void> | null = null;
     const close = () => closing ??= Promise.resolve().then(async () => {
       try { index.close(); await opened.pool.pauseVfs(); }
@@ -96,6 +105,6 @@ export function createAppCollectionSql(source: AppCollectionSqlOptions): (input:
     // Host retains this result before its current-scope check, so it closes SQL
     // LAST. Throwing here would orphan SQL outside the host's failed-stop custody.
     if (signal.aborted || Object.entries(original).some(([key, value]) => scope[key as keyof AppReplicaScope] !== value)) binary.fence();
-    return Object.freeze({sql, opened: ({Fresh: "fresh", Existing: "existing", Unclean: "unclean"} as const)[index.info.opened], sqliteVersion: index.info.sqliteVersion, ledger, close});
+    return Object.freeze({sql, opened: ({Fresh: "fresh", Existing: "existing", Unclean: "unclean"} as const)[index.info.opened], sqliteVersion: index.info.sqliteVersion, ledger, checkpoint, close});
   };
 }

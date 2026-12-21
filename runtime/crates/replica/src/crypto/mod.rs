@@ -35,7 +35,7 @@ pub use mdbn_core::host::Entropy;
 /// simulator generator cannot reach production by accident. Only the platform
 /// hosts implement it: `mdbn-platform-native` over the OS CSPRNG, and the WASM
 /// host import over `crypto.getRandomValues`. [`TestEntropy`] implements it only
-/// under `cfg(test)` or the `testing` feature.
+/// under `cfg(test)` or the `test-fixtures` feature.
 pub trait CsprngEntropy: Entropy {}
 
 pub mod account_key;
@@ -161,15 +161,15 @@ pub fn hkdf32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Secret32 {
 
 /// Deterministic entropy for tests and fixtures only: a counter-mode SHA-256 stream.
 /// **Never** use it in production; hosts inject a CSPRNG. Available only under
-/// `cfg(test)` or the `testing` feature.
-#[cfg(any(test, feature = "testing"))]
+/// `cfg(test)` or the `test-fixtures` feature.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone)]
 pub struct TestEntropy {
     seed: [u8; 32],
     counter: u64,
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl TestEntropy {
     /// A stream from a seed.
     pub fn new(seed: u8) -> TestEntropy {
@@ -180,10 +180,10 @@ impl TestEntropy {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl CsprngEntropy for TestEntropy {}
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl Entropy for TestEntropy {
     fn fill(&mut self, buf: &mut [u8]) {
         for chunk in buf.chunks_mut(32) {

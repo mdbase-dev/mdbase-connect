@@ -249,7 +249,7 @@ fn record_params(r: &RecordRow) -> StoreResult<[SqlValue; 4]> {
 
 /// Delete before put, with the last put for each ID supplying its lookup
 /// keys. Encode every input record before the batch reaches SQLite.
-fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
+fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, query: bool, raw: bool) -> StoreResult<()> {
     use crate::sql_fields::{delete_ids, insert_rows};
     let mut latest = std::collections::BTreeMap::new();
     delete_ids(&["st_rec"], &tx.records_del, out);
@@ -271,8 +271,10 @@ fn record_stmts(tx: &Tx, out: &mut Vec<Stmt>, projections: bool) -> StoreResult<
     let mut touched = tx.records_del.clone();
     touched.extend(latest.keys().copied());
     delete_ids(&["st_link", "st_uniq"], &touched, out);
-    if projections {
-        crate::sql_fields::delete_rows(&touched, out);
+    if query {
+        crate::sql_fields::delete_rows(&touched, out, raw);
+    }
+    if raw {
         crate::sql_bases::delete_rows(&touched, out);
     }
     insert_rows(
@@ -930,8 +932,8 @@ impl<I: IndexStorage> SqlStore<I> {
     }
 
     /// Statements putting and removing a transaction's confirmed-state rows.
-    fn confirmed_stmts(tx: &Tx, s: &mut Vec<Stmt>, projections: bool) -> StoreResult<()> {
-        record_stmts(tx, s, projections)?;
+    fn confirmed_stmts(tx: &Tx, s: &mut Vec<Stmt>, query: bool, raw: bool) -> StoreResult<()> {
+        record_stmts(tx, s, query, raw)?;
         for id in &tx.files_del {
             s.push(st("DELETE FROM st_file WHERE id = ?", vec![b(id)]));
         }
@@ -996,6 +998,13 @@ impl<I: IndexStorage> SqlStore<I> {
         }
         Ok(())
     }
+}
+
+fn editor_cbor(value: Option<&SqlValue>) -> StoreResult<Cbor> {
+    let Some(SqlValue::Blob(bytes)) = value else {
+        return Err(corrupt("editor publication bytes"));
+    };
+    cbor::decode(bytes).map_err(|_| corrupt("editor publication CBOR"))
 }
 
 fn row0(r: &[SqlValue]) -> StoreResult<&SqlValue> {
@@ -1520,6 +1529,94 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             |r| lreceipt_d(row0(r)?),
         )
     }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.all(
+            "SELECT row FROM st_editor_write WHERE kind=0 ORDER BY key",
+            vec![],
+            |r| {
+                let Cbor::Array(items) = editor_cbor(r.first())? else {
+                    return Err(corrupt("editor path row"));
+                };
+                let [path, disk, ack, Cbor::Array(steps), tail @ ..] = items.as_slice() else {
+                    return Err(corrupt("editor path columns"));
+                };
+                let steps = steps
+                    .iter()
+                    .map(|s| {
+                        let Cbor::Array(s) = s else {
+                            return Err(corrupt("editor target"));
+                        };
+                        let [m, a, b, target, expected] = s.as_slice() else {
+                            return Err(corrupt("editor target columns"));
+                        };
+                        Ok(mdbn_replica::store::EditorTarget {
+                            mutation: w(m, "mutation")?,
+                            changed: [w(a, "prefix")?, w(b, "body")?],
+                            target: opt_w(target, "target")?,
+                            expected: opt_w(expected, "expected")?,
+                        })
+                    })
+                    .collect::<StoreResult<_>>()?;
+                Ok(mdbn_replica::store::EditorWrite {
+                    room_file: match tail {
+                        [] => None, // Ordinary fence row (including stores upgraded from v3).
+                        [Cbor::Array(fields)] => {
+                            let [record, Cbor::Array(bodies), saved] = fields.as_slice() else {
+                                return Err(corrupt("room file history"));
+                            };
+                            if bodies.len() > 32 {
+                                return Err(corrupt("room file history size"));
+                            }
+                            Some(mdbn_replica::store::RoomFileHistory {
+                                record: w(record, "bound record")?,
+                                bodies: bodies
+                                    .iter()
+                                    .map(|b| w(b, "confirmed body"))
+                                    .collect::<StoreResult<_>>()?,
+                                saw_save: w(saved, "observed save")?,
+                            })
+                        }
+                        _ => return Err(corrupt("editor path columns")),
+                    },
+                    path: w(path, "path")?,
+                    disk: opt_w(disk, "disk")?,
+                    acknowledged: match ack {
+                        Cbor::Null => None,
+                        Cbor::Array(pair) => {
+                            let [logical, buffer] = pair.as_slice() else {
+                                return Err(corrupt("editor acknowledgement columns"));
+                            };
+                            Some(mdbn_replica::store::AcknowledgedBuffer {
+                                logical: w(logical, "logical")?,
+                                buffer: w(buffer, "buffer")?,
+                            })
+                        }
+                        _ => return Err(corrupt("editor acknowledgement")),
+                    },
+                    steps,
+                })
+            },
+        )
+    }
+    fn editor_outcomes(&self) -> StoreResult<Vec<(Uuid, mdbn_replica::store::EditorOutcome)>> {
+        use mdbn_replica::store::EditorOutcome::*;
+        self.all(
+            "SELECT key,row FROM st_editor_write WHERE kind=1 ORDER BY key",
+            vec![],
+            |r| {
+                let outcome = match editor_cbor(r.get(1))? {
+                    Cbor::Bool(true) => Published,
+                    Cbor::Bool(false) => NotPublished,
+                    Cbor::Array(v) if v.len() == 2 => Pending {
+                        deadline: w(&v[0], "deadline")?,
+                        paths: w(&v[1], "paths")?,
+                    },
+                    _ => return Err(corrupt("editor mutation row")),
+                };
+                Ok((uuid_of(row0(r)?)?, outcome))
+            },
+        )
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.all("SELECT row FROM st_hold ORDER BY id", vec![], hold_row)
     }
@@ -1557,10 +1654,15 @@ impl<I: IndexStorage> Store for SqlStore<I> {
             },
         )
     }
-    /// Snapshot-install staging is persistent: staged rows survive a reopen
-    /// until a swap or a discard (`Tx::stage`).
+
     fn stages(&self) -> bool {
         true
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.one("SELECT row FROM sg_rec WHERE id = ?", vec![b(id)], |r| {
+            record_d(row0(r)?)
+        })
     }
     fn blob_size(&self, digest: &Hash) -> StoreResult<Option<u64>> {
         self.one(
@@ -1708,7 +1810,7 @@ impl<I: IndexStorage> SqlStore<I> {
     pub(crate) fn commit_rows(
         &mut self,
         mut tx: Tx,
-        projections: bool,
+        raw_projection: bool,
     ) -> StoreResult<CommitReport> {
         // Preserve the gate shape before Stage::Put moves confirmed rows. Only
         // metadata is copied; payloads are never cloned. Reject invalid input
@@ -1746,7 +1848,7 @@ impl<I: IndexStorage> SqlStore<I> {
             Stage::Put => {
                 let rows = tx.take_confirmed_rows();
                 let mut staged = Vec::new();
-                Self::confirmed_stmts(&rows, &mut staged, false)?;
+                Self::confirmed_stmts(&rows, &mut staged, false, false)?;
                 s.extend(staged_stmts(staged)?);
             }
             Stage::Swap => {
@@ -1800,7 +1902,7 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![blob(head_c(&h)?)],
             ));
         }
-        Self::confirmed_stmts(&tx, &mut s, projections)?;
+        Self::confirmed_stmts(&tx, &mut s, true, raw_projection)?;
         if let Some(p) = tx.prune {
             s.push(st(
                 "DELETE FROM st_receipt WHERE seq < ? AND time < ?",
@@ -1838,6 +1940,69 @@ impl<I: IndexStorage> SqlStore<I> {
             s.push(st(
                 "DELETE FROM st_lreceipt WHERE resolved < ?",
                 vec![SqlValue::Integer(tm)],
+            ));
+        }
+        for (key, _) in &tx.editor_writes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=0 AND key=?",
+                vec![blob(key.as_bytes().to_vec())],
+            ));
+        }
+        for row in &tx.editor_writes_put {
+            let steps = row
+                .steps
+                .iter()
+                .map(|p| {
+                    Cbor::Array(vec![
+                        p.mutation.to_cbor(),
+                        p.changed[0].to_cbor(),
+                        p.changed[1].to_cbor(),
+                        opt_c(&p.target),
+                        opt_c(&p.expected),
+                    ])
+                })
+                .collect();
+            let mut fields = vec![
+                row.path.to_cbor(),
+                opt_c(&row.disk),
+                row.acknowledged.as_ref().map_or(Cbor::Null, |ack| {
+                    Cbor::Array(vec![ack.logical.to_cbor(), ack.buffer.to_cbor()])
+                }),
+                Cbor::Array(steps),
+            ];
+            if let Some(h) = &row.room_file {
+                let history = vec![
+                    h.record.to_cbor(),
+                    Cbor::Array(h.bodies.iter().map(|b| b.to_cbor()).collect()),
+                    h.saw_save.to_cbor(),
+                ];
+                fields.push(Cbor::Array(history));
+            }
+            let value = Cbor::Array(fields);
+            let key = mdbn_core::paths::path_key(&row.path);
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(0,?,?)",
+                vec![blob(key.into_bytes()), blob(enc(value)?)],
+            ));
+        }
+        for m in &tx.editor_outcomes_del {
+            s.push(st(
+                "DELETE FROM st_editor_write WHERE kind=1 AND key=?",
+                vec![b(m)],
+            ));
+        }
+        for (m, o) in &tx.editor_outcomes_put {
+            use mdbn_replica::store::EditorOutcome::*;
+            let value = match o {
+                Pending { deadline, paths } => {
+                    Cbor::Array(vec![deadline.to_cbor(), paths.to_cbor()])
+                }
+                Published => Cbor::Bool(true),
+                NotPublished => Cbor::Bool(false),
+            };
+            s.push(st(
+                "INSERT OR REPLACE INTO st_editor_write(kind,key,row) VALUES(1,?,?)",
+                vec![b(m), blob(enc(value)?)],
             ));
         }
         for id in &tx.holds_del {
@@ -1930,10 +2095,10 @@ impl<I: IndexStorage> SqlStore<I> {
                 vec![blob(d.0.to_vec())],
             ));
         }
-        let mut derived = Vec::new();
-        if projections {
-            let fresh_page = self.projection_page_is_new(&tx)?;
-            derived = crate::sql_fields::maintenance(&self.index, &tx, fresh_page)?;
+        let fresh_page = self.projection_page_is_new(&tx)?;
+        let mut derived =
+            crate::sql_fields::maintenance(&self.index, &tx, fresh_page, raw_projection)?;
+        if raw_projection {
             derived.extend(crate::sql_bases::maintenance(&self.index, &tx, fresh_page)?);
         } else if !tx.records_put.is_empty()
             || !tx.records_del.is_empty()
@@ -1942,7 +2107,6 @@ impl<I: IndexStorage> SqlStore<I> {
             || tx.clear_confirmed
             || tx.stage == Stage::Swap
         {
-            derived.push(st("DELETE FROM st_qstate WHERE slot=0", vec![]));
             derived.push(st("DELETE FROM st_qraw_state WHERE slot=0", vec![]));
         }
         // This is optional derived-maintenance admission, not a new native
@@ -1955,7 +2119,7 @@ impl<I: IndexStorage> SqlStore<I> {
         {
             s.extend(derived);
         } else {
-            let mut invalidation = crate::sql_fields::invalidate();
+            let mut invalidation = crate::sql_fields::invalidate(raw_projection);
             invalidation.extend(crate::sql_bases::invalidate());
             if s.len()
                 .checked_add(invalidation.len())

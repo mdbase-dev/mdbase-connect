@@ -183,6 +183,7 @@ MdbaseUnlockSecret -> MdbaseUnlockSecret@application/entry.ts
 MdbaseVersion -> MdbaseVersion@semver.ts
 MdbaseVersionRelation -> MdbaseVersionRelation@semver.ts
 memoryWriteLedgerStore -> memoryWriteLedgerStore@write-ledger.ts
+MutationSource -> MutationSource@wire.ts
 Op -> Op@wire.ts
 PagesOptions -> PagesOptions@client.ts
 PagesReset -> PagesReset@client.ts
@@ -222,6 +223,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -464,6 +468,7 @@ MdbaseSync -> MdbaseSync@status.ts
 memoryKeyStorage -> memoryKeyStorage@keys.ts
 memoryWriteLedgerStore -> memoryWriteLedgerStore@write-ledger.ts
 MessageCarrier -> MessageCarrier@transport/noise-session.ts
+MutationSource -> MutationSource@wire.ts
 NextBridge -> NextBridge@transport/next-relay.ts
 nextRelayConnector -> nextRelayConnector@transport/next-relay.ts
 NextRelayConnectorOptions -> NextRelayConnectorOptions@transport/next-relay.ts
@@ -507,6 +512,9 @@ ReadManyOptions -> ReadManyOptions@read-helpers.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -842,6 +850,7 @@ MdbaseVersionRelation -> MdbaseVersionRelation@semver.ts
 memoryKeyStorage -> memoryKeyStorage@keys.ts
 memoryWriteLedgerStore -> memoryWriteLedgerStore@write-ledger.ts
 MessageCarrier -> MessageCarrier@transport/noise-session.ts
+MutationSource -> MutationSource@wire.ts
 NextBridge -> NextBridge@transport/next-relay.ts
 nextRelayConnector -> nextRelayConnector@transport/next-relay.ts
 NextRelayConnectorOptions -> NextRelayConnectorOptions@transport/next-relay.ts
@@ -900,6 +909,9 @@ readMdbaseNotificationData -> readMdbaseNotificationData@notifications.ts
 ReadOptions -> ReadOptions@client.ts
 readViewSourceRecord -> readViewSourceRecord@view-sources.ts
 Receipt -> Receipt@plain.ts
+RecordCheckpointEntry -> RecordCheckpointEntry@records/types.ts
+RecordCheckpointOptions -> RecordCheckpointOptions@records/types.ts
+RecordCheckpointStore -> RecordCheckpointStore@records/types.ts
 RecordFlushOptions -> RecordFlushOptions@records/types.ts
 RecordFlushResult -> RecordFlushResult@records/types.ts
 RecordHistory -> RecordHistory@history.ts
@@ -1416,6 +1428,18 @@ PROBLEM_CODES -> PROBLEM_CODES@describe-error.ts
 ProblemCode -> ProblemCode@describe-error.ts
 problemCodeOf -> problemCodeOf@describe-error.ts
 
+## entry ./room-port
+serveRoomPort -> serveRoomPort@room-port.ts
+
+## entry ./room
+joinRoom -> joinRoom@room/live.ts
+liveRooms -> liveRooms@room/live.ts
+RoomEvents -> RoomEvents@records/room.ts
+RoomFlight -> RoomFlight@records/room.ts
+RoomHandle -> RoomHandle@room/live.ts
+roomText -> roomText@room/live.ts
+RoomUnsaved -> RoomUnsaved@records/room.ts
+
 ## declarations
 
 "src/app-host/index"@app-host/index.ts
@@ -1745,6 +1769,7 @@ problemCodeOf -> problemCodeOf@describe-error.ts
   export op
   export SubmitParams
   export ValidationLevel
+  export MutationSource
   export submitParams
   export ConflictValue
   export conflictValue
@@ -1790,6 +1815,20 @@ problemCodeOf -> problemCodeOf@describe-error.ts
   export peer
   export PresencePush
   export presencePush
+  export RoomHead
+  export roomHead
+  export RoomMember
+  export roomMember
+  export RoomJoinResult
+  export roomJoinResult
+  export RoomFramePush
+  export roomFramePush
+  export RoomMembersPush
+  export roomMembersPush
+  export RoomEntryPush
+  export roomEntryPush
+  export RoomEndPush
+  export roomEndPush
   export FenceApply
   export fenceApply
   export FenceReportEntry
@@ -2498,6 +2537,7 @@ AppExports@app-host/wasm-runtime.ts
   rt_app_log_reconnect: (endpoint: bigint, p: number, n: number) => number
   rt_app_log_reply: (id: bigint, p: number, n: number) => number
   rt_app_log_retire: () => void
+  rt_app_log_stream_link?: ((up: number) => number) | undefined
   rt_app_observations: () => bigint
   rt_app_open: (p: number, n: number) => bigint
   rt_app_open_local?: ((p: number, n: number) => bigint) | undefined
@@ -2559,10 +2599,10 @@ AppHttpLogError@app-host/http-log.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape'
+  readonly reason: 'binding' | 'unavailable' | 'integrity' | 'fenced' | AppServerOutcome | 'shape' | 'no_stream'
   readonly server?: AppServerProblem | undefined
   stack?: string | undefined
-  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
+  static new (reason: 'binding' | 'fenced' | 'shape' | 'unavailable' | 'integrity' | 'no_stream' | AppServerOutcome, server?: AppServerProblem | undefined): AppHttpLogError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
   static prepareStackTrace: (err: Error, stackTraces: NodeJS.CallSite[]) => any
   static stackTraceLimit: number
@@ -2573,6 +2613,7 @@ AppHttpLogTransport@app-host/http-log.ts
   isCurrent: () => boolean
   responseProgress: () => readonly { id: number; bytes: number; }[]
   send: (call: AppLogCall, options: { signal: AbortSignal; }) => Promise<Uint8Array>
+  setStreamRoute: (route: AppLogStreamRoute | null) => void
   static new (authority: AppLogHttpAuthority, options?: AppLogHttpOptions): AppHttpLogTransport
 
 AppIndexedDbDeviceKeyOptions@app-host/device-key-idb.ts
@@ -2832,6 +2873,7 @@ AppLogPushChannel@app-host/log-push.ts
   close: () => void
   readonly live: boolean
   nudge: () => void
+  request: (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
   resume: () => void
   start: () => void
   suspend: () => void
@@ -2867,6 +2909,9 @@ AppLogRuntime@app-host/log-pump.ts
   logNoResponse: (id: bigint) => void
   retireLog: () => void
   takeLogCalls: () => readonly AppLogCall[]
+
+AppLogStreamRoute@app-host/http-log.ts
+  = (frame: Uint8Array, options: { signal: AbortSignal; }) => Promise<Uint8Array>
 
 AppLogToken@app-host/log-token-cache.ts
   readonly expires: number
@@ -3011,7 +3056,7 @@ AppReplicaOwnerError@app-host/owner.ts
   cause?: unknown
   message: string
   name: string
-  readonly reason: 'unavailable' | 'busy' | 'invalid_scope' | 'aborted' | 'initialization_failed' | 'shutdown_failed'
+  readonly reason: 'unavailable' | 'busy' | 'aborted' | 'invalid_scope' | 'initialization_failed' | 'shutdown_failed'
   stack?: string | undefined
   static new (reason: 'invalid_scope' | 'unavailable' | 'busy' | 'aborted' | 'initialization_failed' | 'shutdown_failed'): AppReplicaOwnerError
   static captureStackTrace: (targetObject: object, constructorOpt?: Function) => void
@@ -3061,6 +3106,7 @@ AppSaveState@app-host/status.ts
 
 AppServerProblem@app-host/cp-problem.ts
   readonly code: string | null
+  readonly details?: Readonly<{ limit: number; used: number; plan: string | null; }> | undefined
   readonly reason: string | null
   readonly retryAfterMs: number | null
   readonly status: number
@@ -3173,6 +3219,7 @@ AppWasmRuntime@app-host/wasm-runtime.ts
   requestLogHead: () => boolean
   resourceRejected: (port: ReturnType<WasmRuntime['connect']>, mutationId: string) => boolean
   retireLog: () => void
+  setLogStreamLink: (up: boolean) => boolean
   setupAccountKeyDeviceConsuming: (pin: AppAccountKeyPin, secret: Uint8Array) => AppAccountKeyDeviceSetupState
   setupResources: { (port: ReturnType<WasmRuntime['connect']>, operation: 'assess', manifest: unknown, expectedDigest?: undefined, decisions?: AppResourceDecisions): AppResourceAssessment; (port: ReturnType<WasmRuntime['connect']>, operation: 'apply', manifest: unknown, expectedDigest: string, decisions?: AppResourceDecisions): ModelResourcePlan; }
   shutdown: () => boolean
@@ -3480,7 +3527,7 @@ ApplicationFixtureOptions@testing/application.ts
   readonly connections: readonly MdbaseApplicationConnection[]
   readonly declaration: MdbaseApplicationDeclaration
   readonly initialSnapshot: MdbaseApplicationSnapshot
-  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
+  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
   readonly unsynced?: MdbaseApplicationConnection | undefined
 
 ApplicationFixtureSnapshot@testing/application.ts
@@ -3492,7 +3539,7 @@ ApplicationJson@application/declaration.ts
 ApplicationPhaseOptions@application/phase.ts
   readonly connection?: MdbaseApplicationConnection | null | undefined
   readonly cpOrigin?: string | undefined
-  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
+  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
   readonly openingUnsynced?: boolean | undefined
   readonly previous?: MdbasePhase | null | undefined
   readonly slow?: boolean | undefined
@@ -3672,6 +3719,7 @@ ClientKey@keys.ts
 ClientOptions@client.ts
   app: { name: string; version: string; }
   connector: Connector
+  drafts?: RecordCheckpointStore | undefined
   features?: string[] | undefined
   ledger?: WriteLedgerStore | undefined
   onWaiting?: ((why: MdbaseError) => void) | undefined
@@ -3880,7 +3928,7 @@ DaemonIdentity@node.ts
 
 DescribeErrorOptions@describe-error.ts
   readonly cpOrigin?: string | undefined
-  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', MdbaseProblemMessages>>> | undefined
+  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', MdbaseProblemMessages>>> | undefined
   readonly recoveryAccountLabel?: string | undefined
 
 DescribeHoldOptions@holds.ts
@@ -3976,6 +4024,9 @@ FenceReportEntry@wire.ts
   dirty: boolean
   path: string
 
+FileAccessCancellationReason@application/file-access.ts
+  = 'closed' | 'expired' | 'aborted'
+
 FileAction@files.ts
   = 'delete' | 'list' | 'read' | 'add' | 'replace' | 'move'
 
@@ -4039,6 +4090,7 @@ FilesApi@files.ts
   listPage: (o?: { folder?: string; media?: MediaClass[]; cursor?: string; limit?: number; signal?: AbortSignal; }) => Promise<ListFilesResult>
   move: (f: FileView, to: string, o?: WriteOptions & { updateRefs?: boolean; ifRevision?: string; }) => Promise<Write>
   setMaterialization: (v: Materialization) => Promise<void>
+  settle: (write: FileWrite, options?: { timeoutMs?: number; signal?: AbortSignal; }) => Promise<FileView>
   upload: (path: string, source: UploadSource, o?: UploadOptions) => Promise<FileWrite>
   watch: (onChanges: (batch: ChangesResult) => void, options?: { cursor?: string; }) => ChangesWatch
   static new (client: MdbaseClient): FilesApi
@@ -4169,7 +4221,7 @@ HoldResolution@wire.ts
   = 'delete' | 'keep_mine' | 'take_theirs' | 'use' | 'keep_both'
 
 INTERNAL_PROBLEM_CODES@describe-error.ts
-  : readonly ['duplicate_key', 'float', 'hash', 'indefinite', 'int', 'mixed_map_keys', 'non_canonical_head', 'simple', 'tag', 'too_deep', 'too_long', 'trailing_bytes', 'tstr', 'uint', 'unencodable', 'unexpected_end', 'unsorted_keys', 'utf8', 'uuid', 'value', 'unknown_method', 'unknown_variant', 'unsupported', 'storage', 'noise', 'declared_setup_codec', 'body', 'cursor_stale', 'data_contract_ambiguous', 'data_contract_field_conflict', 'data_contract_field_unmapped', 'data_contract_not_found', 'data_contract_not_implemented', 'data_contract_promote_typed', 'digest_mismatch', 'invalid_type_definition', 'path_taken', 'revision', 'size_mismatch', 'transfer_expired', 'type_conflict', 'account_secret_length', 'access_invalid', 'access_no_collection', 'application_sign_in_opener', 'change_entity_unsupported', 'click_target_cross_origin', 'context_required', 'context_type_mismatch', 'cursor_expired', 'file_upload_identity_mismatch', 'invalid_autosave', 'invalid_binding', 'invalid_call', 'invalid_push_payload', 'invalid_query', 'invalid_query_cursor', 'invalid_sas', 'invalid_scope', 'invalid_submit_response', 'invalid_timeout', 'invalid_timer_response', 'invalid_typing_response', 'invalid_validation_result', 'invalid_view', 'key_id_changed', 'query_cursor_required', 'read_many_bounds', 'read_many_identity_mismatch', 'read_many_selection', 'record_identity_mismatch', 'record_lease_policy', 'record_links_bounds', 'record_links_missing', 'record_links_response', 'record_links_unsupported', 'record_recovery_mismatch', 'record_session_budget', 'record_validation_stale', 'record_witness_required', 'strength', 'strict_mode', 'typing_bounds', 'unsupported_push_version', 'validation_bounds', 'validation_selection', 'unsynced_transfer_needs_collection', 'unsynced_transfer_plan_stale', 'unlock_not_locked', 'unlock_secret_invalid', 'application_registration_binding', 'view_not_found', 'view_source_changed', 'view_source_witness_required', 'bases_read_backpressure', 'bases_row_properties_unsupported', 'backlinks_unsupported', 'resolve_links_unsupported', 'contract_query_response', 'contract_query_version', 'contract_query_order_unsupported', 'contract_query_order_mtime_unsupported', 'contract_records_unsupported', 'describe_definitions_unsupported', 'prefix_response', 'type_pack_contract_setups_unsupported', 'type_packs_unsupported', 'resource_setup_unavailable', 'resource_setup_unsupported', 'timer_operation_recovery_unavailable', 'declared_setup_unsupported', 'setup_outcome_unknown', 'cleanup_failed', 'opfs_unavailable', 'probe_failed', 'sync_handle_unavailable', 'worker_required', 'shutdown_failed', 'sync_stalled', 'authorization_binding', 'authorization_callback', 'authorization_cancelled', 'authorization_denied', 'authorization_signature', 'authorization_start', 'authorization_timed_out', 'client_key_required', 'collection_mismatch', 'control_error', 'control_unreachable', 'daemon_not_running', 'grant_invalid', 'grant_storage', 'key_storage', 'redirect_uri', 'relay_insecure', 'relay_unauthenticated', 'relay_unavailable', 'relay_url', 'route_mismatch', 'token_error', 'token_response', 'untrusted_identity', 'code_not_sent']
+  : readonly ['duplicate_key', 'float', 'hash', 'indefinite', 'int', 'mixed_map_keys', 'non_canonical_head', 'simple', 'tag', 'too_deep', 'too_long', 'trailing_bytes', 'tstr', 'uint', 'unencodable', 'unexpected_end', 'unsorted_keys', 'utf8', 'uuid', 'value', 'unknown_method', 'unknown_variant', 'unsupported', 'storage', 'noise', 'declared_setup_codec', 'body', 'cursor_stale', 'data_contract_ambiguous', 'data_contract_field_conflict', 'data_contract_field_unmapped', 'data_contract_not_found', 'data_contract_not_implemented', 'data_contract_promote_typed', 'digest_mismatch', 'external_op', 'invalid_type_definition', 'path_taken', 'revision', 'size_mismatch', 'transfer_expired', 'type_conflict', 'body_base_unavailable', 'removed', 'room_checkpoint', 'room_checkpoint_unsettled', 'room_records', 'room_sessions', 'account_secret_length', 'access_invalid', 'access_no_collection', 'application_sign_in_opener', 'change_entity_unsupported', 'click_target_cross_origin', 'context_required', 'context_type_mismatch', 'cursor_expired', 'file_upload_identity_mismatch', 'invalid_autosave', 'invalid_binding', 'invalid_call', 'invalid_push_payload', 'invalid_query', 'invalid_query_cursor', 'invalid_sas', 'invalid_scope', 'invalid_submit_response', 'invalid_timeout', 'invalid_timer_response', 'invalid_typing_response', 'invalid_validation_result', 'invalid_view', 'key_id_changed', 'query_cursor_required', 'read_many_bounds', 'read_many_identity_mismatch', 'read_many_selection', 'record_identity_mismatch', 'record_lease_policy', 'record_links_bounds', 'record_links_missing', 'record_links_response', 'record_links_unsupported', 'record_recovery_mismatch', 'record_room', 'record_session_budget', 'record_validation_stale', 'record_witness_required', 'strength', 'strict_mode', 'typing_bounds', 'unsupported_push_version', 'validation_bounds', 'validation_selection', 'unsynced_transfer_needs_collection', 'unsynced_transfer_plan_stale', 'unlock_not_locked', 'unlock_secret_invalid', 'application_registration_binding', 'view_not_found', 'view_source_changed', 'view_source_witness_required', 'bases_read_backpressure', 'bases_row_properties_unsupported', 'backlinks_unsupported', 'resolve_links_unsupported', 'contract_query_response', 'contract_query_version', 'contract_query_order_unsupported', 'contract_query_order_mtime_unsupported', 'external_source_unsupported', 'contract_records_unsupported', 'describe_definitions_unsupported', 'prefix_response', 'type_pack_contract_setups_unsupported', 'type_packs_unsupported', 'resource_setup_unavailable', 'resource_setup_unsupported', 'timer_operation_recovery_unavailable', 'declared_setup_unsupported', 'setup_outcome_unknown', 'cleanup_failed', 'opfs_unavailable', 'probe_failed', 'sync_handle_unavailable', 'worker_required', 'shutdown_failed', 'sync_stalled', 'authorization_binding', 'authorization_callback', 'authorization_cancelled', 'authorization_denied', 'authorization_signature', 'authorization_start', 'authorization_timed_out', 'client_key_required', 'collection_mismatch', 'control_error', 'control_unreachable', 'daemon_not_running', 'grant_invalid', 'grant_storage', 'key_storage', 'redirect_uri', 'relay_insecure', 'relay_unauthenticated', 'relay_unavailable', 'relay_url', 'route_mismatch', 'token_error', 'token_response', 'untrusted_identity', 'code_not_sent']
 
 IkInitiator@transport/noise.ts
   readMessage2: (msg: Uint8Array) => Promise<{ payload: Uint8Array; transport: NoiseTransport; }>
@@ -4424,7 +4476,7 @@ MdbaseAccessRequestOptions@application/file-access.ts
   readonly signal?: AbortSignal | undefined
 
 MdbaseAccessResult@application/file-access.ts
-  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; }
+  = { readonly status: 'granted'; readonly actions: readonly FileAction[]; } | { readonly status: 'declined'; } | { readonly status: 'cancelled'; readonly reason: FileAccessCancellationReason; } | { readonly status: 'outcome_unknown'; readonly requestId: string | null; } | { readonly status: 'unavailable'; readonly reason: 'private_relay' | 'until_connected'; }
 
 MdbaseAppGrants@app-grant/client.ts
   authorize: (o: MdbaseAuthorizeOptions) => Promise<{ collectionId: string; }>
@@ -4436,6 +4488,7 @@ MdbaseAppGrants@app-grant/client.ts
   people: (collection: string, client: Pick<MdbaseClient, 'queryContract' | 'readyForRead' | 'currentSession'>) => MdbasePeopleClient
   prepareAuthorization: (o?: MdbasePrepareAuthorizationOptions) => Promise<MdbasePreparedAuthorization>
   setup: (client: MdbaseClient) => MdbasePrivateSetup
+  timers: (client: Pick<MdbaseClient, 'collection' | 'currentSession'>, options: { readonly scope: Readonly<AppReplicaScope>; readonly generation: string; readonly criteria: readonly string[]; readonly signal: AbortSignal; isCurrent(): boolean; }) => Promise<TimersApi>
   verifiedStoredNativeGrant: (completion: NativeCompletion) => Promise<boolean>
   waitForAvailable: (collection: string, o?: MdbaseWaitOptions) => Promise<CollectionAvailability>
   static new (options: MdbaseAppGrantsOptions): MdbaseAppGrants
@@ -4648,6 +4701,7 @@ MdbaseError@errors.ts
   readonly issues?: Issue[] | undefined
   message: string
   readonly mutationId?: string | undefined
+  readonly mutationIds?: readonly string[] | undefined
   name: string
   readonly reason?: string | undefined
   readonly recovery: 'fix_request' | 'refresh' | 'resolve_conflict' | 'reauthorize' | 'repair_collection' | 'retry' | 'free_space' | 'upgrade' | 'resolve_outcome' | 'none' | 'contact_support'
@@ -4666,6 +4720,7 @@ MdbaseErrorAction@describe-error.ts
 MdbaseErrorContext@errors.ts
   cause?: unknown
   mutationId?: string | undefined
+  mutationIds?: readonly string[] | undefined
 
 MdbaseErrorDescription@describe-error.ts
   readonly action: MdbaseErrorAction
@@ -4718,7 +4773,7 @@ MdbaseNotificationRegistration@notifications.ts
 
 MdbaseOptions@application/entry.ts
   readonly followVisibility?: boolean | undefined
-  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
+  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
   readonly privateCollections?: boolean | undefined
   readonly readiness?: { readonly typeIssues?: 'block' | 'degrade'; } | undefined
   readonly session?: { readonly build: string; readonly host?: boolean; } | undefined
@@ -4758,6 +4813,7 @@ MdbasePrivateCollection@app-grant/client.ts
   readonly availability: CollectionAvailability
   readonly collectionId: string
   readonly displayName: string
+  readonly fileActions?: readonly FileAction[] | undefined
   readonly operations: readonly string[]
   readonly role: MdbaseCollectionRole | null
 
@@ -4827,6 +4883,7 @@ MdbaseSetupRefusalCode@application/setup.ts
   = 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'setup_records_forbidden' | 'installed_newer' | 'setup_downgrade'
 
 MdbaseSetupResult@application/front-door.ts
+  readonly mutationId?: string | undefined
   readonly outcome: 'unknown' | 'changed' | 'applied'
   readonly snapshot: MdbaseSnapshot
 
@@ -4985,7 +5042,7 @@ MemoryReplica@testing/memory-replica.ts
   connector: () => Connector
   deleteElsewhere: (ref: string) => void
   dropConnections: () => void
-  editElsewhere: (ref: string, change: { body?: string; frontmatter?: Record<string, PlainValue>; }) => void
+  editElsewhere: (ref: string, change: { body?: string; frontmatter?: Record<string, PlainValue>; }, o?: { snapshot?: boolean; }) => void
   failNextRead: (method: MemoryReplicaRead, p?: w.Problem) => void
   failNextWrite: (p?: w.Problem) => void
   hold: (ref: string, o?: { reason?: w.HoldReason; mine?: string; theirs?: string; }) => w.Uuid
@@ -5012,8 +5069,10 @@ MemoryReplicaOptions@testing/memory-replica.ts
   fileFolders?: string[] | undefined
   grant?: string | undefined
   parse?: ((document: string) => { frontmatter: Record<string, PlainValue>; body: string; }) | undefined
+  presence?: false | undefined
   refuse?: w.Problem | undefined
   role?: 'owner' | 'editor' | 'viewer' | undefined
+  rooms?: false | undefined
   runtimeVersion?: string | undefined
   settings?: Record<string, PlainValue> | undefined
   typing?: ((types: string[], path: string) => w.TemporalHint) | undefined
@@ -5102,8 +5161,11 @@ ModelSetupScope@app-host/collection-setup-types.ts
   readonly collection: string
   readonly installation: string
 
+MutationSource@wire.ts
+  = 'api' | 'external'
+
 NON_PROBLEM_CODES@describe-error.ts
-  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted']
+  : readonly ['application_registration_id_superseded', 'application_closing', 'cancelled', 'aborted', 'private_relay', 'until_connected']
 
 NextBridge@transport/next-relay.ts
   openPipe: (collection: string, target: NextRouteTarget, options?: { signal?: AbortSignal; }) => Promise<AuthenticatedRelayByteDuplex>
@@ -5202,7 +5264,7 @@ PERSON_CONTRACT@people.ts
   : Readonly<{ id: 'mdbase.person'; version: '2.0.0'; }>
 
 PROBLEM_CODES@describe-error.ts
-  : readonly ['device_offline', 'device_not_serving', 'desktop_update_required', 'old_connector_running', 'sync_required', 'no_device_registered', 'access_removed', 'read_only', 'capability_missing', 'collection_deleted', 'collection_unavailable', 'moved_to_next_runtime', 'device_approval_required', 'collection_migrating', 'collection_not_yet_migrated', 'account_suspended', 'update_required', 'account_collection_quota_exceeded', 'invalid_request', 'invalid_record', 'not_found', 'conflict', 'unauthenticated', 'forbidden', 'collection_invalid', 'unavailable', 'rate_limited', 'quota_exceeded', 'too_large', 'outcome_unknown', 'internal', 'refused', 'expired', 'approval_window_closed', 'private_authorization_failed', 'account_confirmation_required', 'recovery_required', 'installation_removed', 'open_failed', 'device_keys_unavailable', 'busy', 'open_in_another_tab', 'not_authorized', 'sign_out_pending_writes', 'sign_out_failed', 'application_popup_blocked', 'sign_in_window', 'application_not_yet_available', 'application_failed', 'application_worker_unavailable', 'browser_unsupported', 'application_storage_unavailable', 'storage_may_be_evicted', 'application_registration_unsupported', 'application_registration_refused', 'application_selection_not_approved', 'application_selection_invalid', 'installation_scope_removed', 'recovery_account_mismatch', 'assets', 'setup_required', 'incompatible', 'approval_required', 'contract_mismatch', 'contract_missing', 'implementation_missing', 'catalog_invalid', 'catalog_response', 'type_invalid', 'readiness_budget', 'readiness_unsupported', 'notifications_consent_required', 'timer_channel_reapproval_required', 'notifications_unsupported', 'people_unsupported', 'people_permission_declined', 'people_access', 'history_unsupported', 'configuration_conflict', 'configuration_unavailable', 'configuration_unsupported', 'configuration_busy_timeout', 'readiness_busy_timeout', 'setup_forbidden', 'setup_conflict', 'setup_unresolved', 'collection_setup_conflict', 'collection_setup_namespace_conflict', 'setup_records_forbidden', 'setup_changed', 'installed_newer', 'type_pack_conflict', 'invalid_type_pack', 'access_required', 'access_declined', 'access_undeclared', 'files_access_missing', 'files_scope_missing', 'file_read_failed', 'file_read_idle', 'collection_delete_name_mismatch', 'collection_delete_not_owner', 'collection_delete_not_found', 'collection_delete_frozen', 'collection_delete_busy', 'collection_delete_not_approved', 'collection_delete_sign_in', 'collection_delete_invalid', 'collection_delete_outcome_unknown', 'collection_delete_failed', 'wrong_secret', 'locked', 'weak_password', 'already_set_up', 'no_account_key', 'invalid_recovery_key', 'unlock_strict', 'unlock_unavailable', 'unlock_failed', 'private_device_limit', 'private_device_not_allowed']
+  : readonly ['device_offline', 'device_not_serving', 'desktop_update_required', 'old_connector_running', 'sync_required', 'no_device_registered', 'access_removed', 'read_only', 'edit_access_required', 'capability_missing', 'collection_deleted', 'collection_unavailable', 'moved_to_next_runtime', 'device_approval_required', 'collection_migrating', 'collection_not_yet_migrated', 'account_suspended', 'update_required', 'account_collection_quota_exceeded', 'invalid_request', 'invalid_record', 'not_found', 'conflict', 'unauthenticated', 'forbidden', 'collection_invalid', 'unavailable', 'rate_limited', 'quota_exceeded', 'too_large', 'outcome_unknown', 'internal', 'refused', 'expired', 'approval_window_closed', 'private_authorization_failed', 'account_confirmation_required', 'recovery_required', 'installation_removed', 'open_failed', 'device_keys_unavailable', 'busy', 'open_in_another_tab', 'not_authorized', 'sign_out_pending_writes', 'sign_out_failed', 'sign_out_unconfirmed', 'application_popup_blocked', 'sign_in_window', 'application_not_yet_available', 'application_failed', 'application_worker_unavailable', 'browser_unsupported', 'application_storage_unavailable', 'storage_may_be_evicted', 'application_registration_unsupported', 'application_registration_refused', 'application_selection_not_approved', 'application_selection_invalid', 'installation_scope_removed', 'recovery_account_mismatch', 'assets', 'setup_required', 'incompatible', 'approval_required', 'contract_mismatch', 'contract_missing', 'implementation_missing', 'catalog_invalid', 'catalog_response', 'type_invalid', 'readiness_budget', 'readiness_unsupported', 'notifications_consent_required', 'timer_channel_reapproval_required', 'notifications_unsupported', 'people_unsupported', 'people_permission_declined', 'people_access', 'history_unsupported', 'configuration_conflict', 'configuration_unavailable', 'configuration_unsupported', 'configuration_busy_timeout', 'readiness_busy_timeout', 'setup_forbidden', 'setup_conflict', 'setup_unresolved', 'collection_setup_conflict', 'collection_setup_namespace_conflict', 'setup_records_forbidden', 'setup_changed', 'installed_newer', 'type_pack_conflict', 'invalid_type_pack', 'access_required', 'access_declined', 'access_undeclared', 'files_access_missing', 'files_scope_missing', 'file_read_failed', 'file_read_idle', 'collection_delete_name_mismatch', 'collection_delete_not_owner', 'collection_delete_not_found', 'collection_delete_frozen', 'collection_delete_busy', 'collection_delete_not_approved', 'collection_delete_sign_in', 'collection_delete_invalid', 'collection_delete_outcome_unknown', 'collection_delete_failed', 'wrong_secret', 'locked', 'weak_password', 'already_set_up', 'no_account_key', 'invalid_recovery_key', 'unlock_strict', 'unlock_unavailable', 'unlock_failed', 'private_device_limit', 'private_device_not_allowed']
 
 PagesOptions@client.ts
   onReset?: ((reset: PagesReset) => void | Promise<void>) | undefined
@@ -5291,6 +5353,7 @@ PresenceApi@presence.ts
   join: (record: Uuid, state: PlainValue) => Promise<void>
   leave: (record: Uuid) => Promise<void>
   subscribe: (record: Uuid, fn: (peers: Peer[]) => void) => () => void
+  supported: () => Promise<boolean>
   update: (record: Uuid, state: PlainValue) => void
   static new (client: MdbaseClient): PresenceApi
 
@@ -5348,7 +5411,7 @@ Problem@wire.ts
   traceId?: string | undefined
 
 ProblemCode@describe-error.ts
-  = 'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed'
+  = 'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed'
 
 Progress@wire.ts
   done: number
@@ -5438,6 +5501,19 @@ ReceiptListener@client.ts
 ReceiptState@wire.ts
   = 'unknown' | 'pending' | 'confirmed' | 'rejected'
 
+RecordCheckpointEntry@records/types.ts
+  readonly revision: string
+  readonly value: string
+
+RecordCheckpointOptions@records/types.ts
+  importDraft?: { baseBody: string | null; baseRevision?: string; baseFrontmatter?: JsonObject; body: string; fields?: { [key: string]: JsonValue | undefined; }; recovery?: RecordRecoveryRef; } | undefined
+  scope: string
+  store?: RecordCheckpointStore | undefined
+
+RecordCheckpointStore@records/types.ts
+  read: (key: string) => Promise<RecordCheckpointEntry | null>
+  replace: (key: string, expected: string | null, next: RecordCheckpointEntry | null) => Promise<void>
+
 RecordFlushOptions@records/types.ts
   signal?: AbortSignal | undefined
   timeoutMs?: number | undefined
@@ -5457,8 +5533,10 @@ RecordLease@records/types.ts
 
 RecordOpenOptions@records/types.ts
   autosave?: false | { idleMs: number; } | undefined
+  checkpoint?: RecordCheckpointOptions | undefined
   recovery?: RecordRecoveryRef | undefined
   requireLive?: boolean | undefined
+  room?: RoomProvider | undefined
   signal?: AbortSignal | undefined
   timeoutMs?: number | undefined
 
@@ -5488,16 +5566,26 @@ RecordRef@client.ts
 RecordResolution@records/types.ts
   = { readonly keep: 'mine' | 'theirs'; } | { readonly body: string; }
 
+RecordRoom@records/room.ts
+  readonly status: RecordRoomStatus
+  readonly text: unknown
+
+RecordRoomStatus@records/room.ts
+  = 'joining' | 'live' | 'moving'
+
 RecordSession@records/types.ts
   flush: (options?: RecordFlushOptions) => Promise<RecordFlushResult>
   getSnapshot: () => RecordSessionSnapshot
+  keepDraft: () => Promise<void>
   patchFrontmatter: (patch: Map<string, PlainValue> | { [key: string]: PlainValue | undefined; }) => void
   resolve: (choice: RecordResolution) => void
+  reviewDraft: (keep: 'mine' | 'theirs') => Promise<void>
   setBody: (body: string) => void
   subscribe: (listener: () => void) => () => void
 
 RecordSessionSnapshot@records/types.ts
   readonly body: string
+  readonly checkpoint?: { readonly stored: boolean; readonly baseFrontmatter: JsonObject; readonly needsReview: boolean; readonly baseBody: string | null; readonly baseRevision: string | null; readonly problem: Problem | null; } | undefined
   readonly dirty: boolean
   readonly frontmatter: JsonObject
   readonly lastReceipt: Receipt | null
@@ -5505,6 +5593,7 @@ RecordSessionSnapshot@records/types.ts
   readonly record: RecordView
   readonly recovery: RecordRecovery | null
   readonly remote: RecordView | null
+  readonly room: RecordRoom | null
   readonly state: RecordSessionState
 
 RecordSessionState@records/types.ts
@@ -5652,6 +5741,44 @@ Resyncing@wire.ts
 RetainedCollectionRecoveries@app-host/installation-sign-in.ts
   = { [x: string]: Record<string, string>; }
 
+RoomEvents@records/room.ts
+  changed: () => void
+  ended: (unsaved: RoomUnsaved | null) => void
+  typed?: (() => void) | undefined
+
+RoomFlight@records/room.ts
+  body: string
+  mutation: string
+  outcome: Promise<boolean>
+
+RoomHandle@records/room.ts
+  close: () => RoomUnsaved | null
+  readonly draft: RoomUnsaved | null
+  flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
+  readonly saved: boolean
+  readonly status: RecordRoomStatus
+  readonly text: unknown
+
+RoomHandle@room/live.ts
+  close: () => RoomUnsaved | null
+  readonly draft: RoomUnsaved | null
+  flush: () => Promise<void>
+  listen: (events: RoomEvents) => void
+  readonly saved: boolean
+  readonly status: RecordRoomStatus
+  readonly text: Y.Text | null
+  readonly writer: boolean
+
+RoomProvider@records/room.ts
+  readonly feature: 'room-v1'
+  join: (client: MdbaseClient, record: Uuid) => Promise<RoomHandle>
+
+RoomUnsaved@records/room.ts
+  base: string
+  body: string
+  flight?: RoomFlight | undefined
+
 RuntimeInfo@runtime/wasm.ts
   abiMajor: number
   runtimeVersion: string
@@ -5742,7 +5869,7 @@ SetupResult@private-account.ts
   recoveryKey: string
 
 Snapshot@application/phase.ts
-  = Pick<MdbaseApplicationSnapshot, 'status' | 'signIn' | 'collections' | 'selectedCollectionId' | 'problem' | 'readiness' | 'selection'> & Partial<Pick<MdbaseApplicationSnapshot, 'problemDetail' | 'removedScopeIds' | 'recoveryAccountLabel' | 'openingProgress' | 'unsynced' | 'unlock'>>
+  = Pick<MdbaseApplicationSnapshot, 'status' | 'signIn' | 'collections' | 'selectedCollectionId' | 'problem' | 'readiness' | 'selection'> & Partial<Pick<MdbaseApplicationSnapshot, 'problemDetail' | 'removedScopeIds' | 'recoveryAccountLabel' | 'openingProgress' | 'unsynced' | 'unlock' | 'signOutResult'>>
 
 SqlBinding@app-host/wasm-runtime.ts
   exports: (() => AppSqlMemory) | null
@@ -5819,6 +5946,7 @@ StoredAppGrant@app-grant/grant-store.ts
   readonly refreshExpiresAt: number
   readonly refreshKey: CryptoKey
   readonly signingPrivateKey?: CryptoKey | undefined
+  readonly timerChannel?: AppInstallationTimerChannel | undefined
   readonly version: 1
 
 StoredAppIdentity@app-grant/grant-store.ts
@@ -5857,6 +5985,8 @@ SubmitParams@wire.ts
   mutationId?: string | undefined
   mutationIds?: string[] | undefined
   ops: Op[]
+  room?: Uint8Array<ArrayBufferLike> | undefined
+  source?: MutationSource | undefined
   timezone?: string | undefined
   validation?: ValidationLevel | undefined
   wait?: 'published' | 'pending' | 'confirmed' | undefined
@@ -5924,7 +6054,7 @@ TestAppFault@testing/test-app.ts
 TestAppOptions@testing/test-app.ts
   readonly collections?: readonly TestAppCollection[] | undefined
   readonly declaration?: MdbaseApplicationDeclaration | undefined
-  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
+  readonly messages?: Readonly<Partial<Record<'refused' | 'not_found' | 'conflict' | 'device_offline' | 'device_not_serving' | 'desktop_update_required' | 'old_connector_running' | 'sync_required' | 'no_device_registered' | 'access_removed' | 'read_only' | 'edit_access_required' | 'capability_missing' | 'collection_deleted' | 'collection_unavailable' | 'moved_to_next_runtime' | 'device_approval_required' | 'collection_migrating' | 'collection_not_yet_migrated' | 'account_suspended' | 'update_required' | 'account_collection_quota_exceeded' | 'invalid_request' | 'invalid_record' | 'unauthenticated' | 'forbidden' | 'collection_invalid' | 'unavailable' | 'rate_limited' | 'quota_exceeded' | 'too_large' | 'outcome_unknown' | 'internal' | 'expired' | 'approval_window_closed' | 'private_authorization_failed' | 'account_confirmation_required' | 'recovery_required' | 'installation_removed' | 'open_failed' | 'device_keys_unavailable' | 'busy' | 'open_in_another_tab' | 'not_authorized' | 'sign_out_pending_writes' | 'sign_out_failed' | 'sign_out_unconfirmed' | 'application_popup_blocked' | 'sign_in_window' | 'application_not_yet_available' | 'application_failed' | 'application_worker_unavailable' | 'browser_unsupported' | 'application_storage_unavailable' | 'storage_may_be_evicted' | 'application_registration_unsupported' | 'application_registration_refused' | 'application_selection_not_approved' | 'application_selection_invalid' | 'installation_scope_removed' | 'recovery_account_mismatch' | 'assets' | 'setup_required' | 'incompatible' | 'approval_required' | 'contract_mismatch' | 'contract_missing' | 'implementation_missing' | 'catalog_invalid' | 'catalog_response' | 'type_invalid' | 'readiness_budget' | 'readiness_unsupported' | 'notifications_consent_required' | 'timer_channel_reapproval_required' | 'notifications_unsupported' | 'people_unsupported' | 'people_permission_declined' | 'people_access' | 'history_unsupported' | 'configuration_conflict' | 'configuration_unavailable' | 'configuration_unsupported' | 'configuration_busy_timeout' | 'readiness_busy_timeout' | 'setup_forbidden' | 'setup_conflict' | 'setup_unresolved' | 'collection_setup_conflict' | 'collection_setup_namespace_conflict' | 'setup_records_forbidden' | 'setup_changed' | 'installed_newer' | 'type_pack_conflict' | 'invalid_type_pack' | 'access_required' | 'access_declined' | 'access_undeclared' | 'files_access_missing' | 'files_scope_missing' | 'file_read_failed' | 'file_read_idle' | 'collection_delete_name_mismatch' | 'collection_delete_not_owner' | 'collection_delete_not_found' | 'collection_delete_frozen' | 'collection_delete_busy' | 'collection_delete_not_approved' | 'collection_delete_sign_in' | 'collection_delete_invalid' | 'collection_delete_outcome_unknown' | 'collection_delete_failed' | 'wrong_secret' | 'locked' | 'weak_password' | 'already_set_up' | 'no_account_key' | 'invalid_recovery_key' | 'unlock_strict' | 'unlock_unavailable' | 'unlock_failed' | 'private_device_limit' | 'private_device_not_allowed' | 'unknown', import("src/describe-error").MdbaseProblemMessages>>> | undefined
   readonly people?: readonly { readonly name: string; readonly role?: AppInstallationCollection['role']; }[] | undefined
   readonly phase?: TestAppPreset | undefined
 
@@ -6152,6 +6282,7 @@ UpdateInput@client.ts
   add?: { [field: string]: PlainValue[]; } | undefined
   body?: string | undefined
   bodyBase?: string | undefined
+  bodyBaseText?: string | undefined
   bodyEdits?: BodyEdit[] | undefined
   contract?: ContractSelector | undefined
   ifRevision?: string | undefined
@@ -6237,7 +6368,9 @@ ViewSourceWriteOptions@view-sources.ts
   include?: Include | undefined
   intent?: string | undefined
   mutationId: string
+  room?: Uint8Array<ArrayBufferLike> | undefined
   signal?: AbortSignal | undefined
+  source?: MutationSource | undefined
   timezone?: string | undefined
   validation?: ValidationLevel | undefined
   wait?: 'published' | 'pending' | 'confirmed' | undefined
@@ -6295,6 +6428,7 @@ WriteLedgerEntry@write-ledger.ts
   readonly state: 'pending' | 'rejected'
 
 WriteLedgerSnapshot@write-ledger.ts
+  readonly deferred: boolean
   readonly pending: readonly WriteLedgerEntry[]
   readonly rejected: readonly WriteLedgerEntry[]
   readonly restored: boolean
@@ -6317,7 +6451,9 @@ WriteOptions@client.ts
   include?: Include | undefined
   intent?: string | undefined
   mutationId?: string | undefined
+  room?: Uint8Array<ArrayBufferLike> | undefined
   signal?: AbortSignal | undefined
+  source?: MutationSource | undefined
   timezone?: string | undefined
   validation?: ValidationLevel | undefined
   wait?: 'published' | 'pending' | 'confirmed' | undefined
@@ -6589,11 +6725,17 @@ isReadyPhase@application/phase.ts
 isValid@cbor.ts
   : (bytes: Uint8Array) => boolean
 
+joinRoom@room/live.ts
+  : { (client: MdbaseClient, record: Uuid): Promise<RoomHandle>; (port: MessagePort): Promise<RoomHandle>; }
+
 keyId@account-key.ts
   : (secret: Uint8Array) => Uint8Array
 
 keyPairFromSecret@transport/noise.ts
   : (secretKey: Uint8Array) => KeyPair
+
+liveRooms@room/live.ts
+  : RoomProvider
 
 loadOrCreateClientKey@keys.ts
   : (name: string, o?: LoadKeyOptions) => Promise<ClientKey>
@@ -6733,6 +6875,9 @@ resolveRecordLinks@read-helpers.ts
 revisionOf@values.ts
   : (text: string | Uint8Array) => string
 
+roomText@room/live.ts
+  : (snapshot: { readonly room: RecordRoom | null; }) => Y.Text | null
+
 routeFromControl@transport/control-route.ts
   : (res: ControlRouteResponse, accessToken: string) => RelayRoute | null
 
@@ -6747,6 +6892,9 @@ selectAppEnvironment@app-host/app-environment.ts
 
 serveNoise@testing/noise-server.ts
   : (carrier: MessageCarrier, backend: Connector, o: ServeNoiseOptions) => void
+
+serveRoomPort@room-port.ts
+  : (client: MdbaseClient, record: Uuid, port: MessagePort) => () => void
 
 showMdbaseNotification@notifications.ts
   : (registration: MdbaseNotificationRegistration, value: unknown, options?: MdbaseNotificationDisplayOptions) => Promise<MdbaseNotification>

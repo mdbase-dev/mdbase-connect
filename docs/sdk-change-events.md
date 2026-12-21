@@ -1,5 +1,7 @@
 # Collection change events
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [reading and observing changes](sdk-reading.md).
+
 The client normalizes existing authority changes; this feature adds no new wire
 operation, capability requirement, authorization rule, or protocol version.
 The unchanged version-3 `CollectionChange` envelope accepts arbitrary event IDs

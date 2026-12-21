@@ -473,6 +473,8 @@ fn compacted_snapshot_log(dir: &Path) -> (r::fake::FakeLogService, u64) {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
+                    room: None,
                 },
             )
             .unwrap();

@@ -415,6 +415,16 @@ pub(super) async fn run_command(
             )
             .await
         }
+        Command::Device(DeviceCmd::AskAgain { collection }) => {
+            simple(
+                profile,
+                out,
+                Method::DEVICE_ASK_AGAIN,
+                &collection,
+                json!({}),
+            )
+            .await
+        }
         Command::Device(DeviceCmd::Pending { collection }) => {
             let collection = match collection {
                 Some(c) => Some(resolve(profile, &c).await?),

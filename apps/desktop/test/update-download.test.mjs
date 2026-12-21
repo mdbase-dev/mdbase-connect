@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
 
@@ -159,6 +160,41 @@ test("the overall check signal cancels signature and artifact bodies before thei
     await assert.rejects(readFile(destination), { code: "ENOENT" });
     assert.deepEqual(await readdir(directory), []);
   }
+});
+
+test("an archive can make steady progress for longer than one request timeout", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "mdbase-update-download-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bytes = Buffer.from("abcdefghijklmnopqrstuvwx");
+  const destination = join(directory, "update.zip");
+  const transport = async (_url, { signal }) => {
+    let offset = 0;
+    return response(new ReadableStream({
+      async pull(stream) {
+        await delay(50, undefined, { signal });
+        stream.enqueue(bytes.subarray(offset, offset + 1));
+        offset++;
+        if (offset === bytes.length) stream.close();
+      }
+    }));
+  };
+  // At least 1.2 seconds of transfer, with just 50 ms between chunks.
+  await downloadArtifact(artifact(bytes), destination, () => {}, transport, 1_000);
+  assert.deepEqual(await readFile(destination), bytes);
+});
+
+test("an archive that stops sending bytes times out and discards its partial file", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "mdbase-update-download-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const transport = async (_url, { signal }) => response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(Buffer.from("a"));
+      signal.addEventListener("abort", () => stream.error(signal.reason), { once: true });
+    }
+  }));
+  await assert.rejects(downloadArtifact(artifact(Buffer.from("ab")), join(directory, "update.zip"),
+    () => {}, transport, 50), { name: "AbortError" });
+  assert.deepEqual(await readdir(directory), []);
 });
 
 test("cached artifacts are rehashed rather than trusted by filename or length", async () => {

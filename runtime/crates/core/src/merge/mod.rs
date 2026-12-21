@@ -187,10 +187,10 @@ pub fn merge_records(
             f.frontmatter_block_source(),
             s.frontmatter_block_source(),
         );
-        let block = if ft == st || st == bt {
-            ft
+        let selected = if ft == st || st == bt {
+            &f
         } else if ft == bt {
-            st
+            &s
         } else {
             conflicts.push(Conflict {
                 kind: ConflictKind::Frontmatter,
@@ -199,15 +199,14 @@ pub fn merge_records(
                 first: ConflictValue::Text(ft.to_owned()),
                 second: ConflictValue::Text(st.to_owned()),
             });
-            ft
+            &f
         };
-        let mut out = String::new();
-        if f.has_bom() {
-            out.push('\u{feff}');
-        }
-        out.push_str(block);
-        out.push_str(&body);
-        out
+        writer::with_existing_delimiters(
+            selected,
+            f.bom_prefix(),
+            selected.frontmatter_source().unwrap_or_default(),
+            &body,
+        )
     };
     // Field conflicts come first; order the rest frontmatter, body, path.
     conflicts.sort_by_key(|c| c.kind);

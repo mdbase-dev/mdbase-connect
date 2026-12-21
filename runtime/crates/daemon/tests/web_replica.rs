@@ -200,7 +200,7 @@ fn hello() -> HelloParams {
         client_version: "0".into(),
         features: Some(
             [
-                "presence",
+                "presence-v1",
                 "validate-page-v1",
                 "declared-collection-setup-v1",
                 "attachment-v1",

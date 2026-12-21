@@ -35,14 +35,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Bytes as Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
+use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use futures_util::{SinkExt, StreamExt};
 use mdbn_log_service::auth::{
-    NonceCache, collection_from_params, http_nonce, verify_http_claims, verify_token_with_budget,
+    NonceCache, collection_from_params, http_nonce, parse_fresh_http_nonce, verify_http_claims,
+    verify_token_with_budget,
 };
 use mdbn_log_service::backend::{Backend, Mode, Txn};
 use mdbn_log_service::decode::Budget;
@@ -102,11 +103,17 @@ struct ConnOut {
     closed: AtomicBool,
     /// The hello token expired: the writer closes with [`CLOSE_EXPIRED`].
     expired: AtomicBool,
+    /// The outbox overflowed: the reader stops, and the writer closes with
+    /// [`CLOSE_OVERFLOW`].
+    overflow: tokio::sync::Notify,
 }
 
 /// The socket's hello token expired (the Durable Object's close code). The client
 /// reconnects with a fresh token.
 const CLOSE_EXPIRED: u16 = 4401;
+/// The connection fell too far behind on pushes it may not drop (Try Again
+/// Later). The client reconnects and joins its streams again.
+const CLOSE_OVERFLOW: u16 = 1013;
 
 /// A gateway: the service plus connection state.
 pub struct Gateway {
@@ -137,7 +144,11 @@ impl HubHost for Gateway {
         for p in pushes {
             if let Some(c) = conns.get(&p.to) {
                 self.metrics.pushes.fetch_add(1, Ordering::Relaxed);
-                c.outbox.lock().unwrap().push(&p);
+                let mut outbox = c.outbox.lock().unwrap();
+                outbox.push(&p);
+                if outbox.overflowed() {
+                    c.overflow.notify_one();
+                }
                 c.wake.notify_one();
             }
         }
@@ -282,25 +293,33 @@ impl Gateway {
         let pushes = self.with_hub(&n.collection, |h| h.on_commit(&n, &items));
         self.deliver(pushes);
     }
-
-    fn expire_streams(&self) {
-        let now = now_ms();
-        let pushes: Vec<Push> = self
-            .hubs
-            .lock()
-            .unwrap()
-            .values_mut()
-            .flat_map(|h| h.expire(now))
-            .collect();
-        self.deliver(pushes);
-    }
 }
 
-async fn ws_upgrade(State(gw): State<Arc<Gateway>>, ws: WebSocketUpgrade) -> Response {
-    let nonce = random32();
-    let mut resp = ws
-        .max_message_size(8 << 20)
-        .on_upgrade(move |socket| conn_loop(gw, socket, nonce));
+async fn ws_upgrade(
+    State(gw): State<Arc<Gateway>>,
+    Query(query): Query<Vec<(String, String)>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let browser_nonce = query.iter().find(|(key, _)| key == "n");
+    let nonce = match browser_nonce {
+        Some((_, encoded)) => {
+            let now = now_ms();
+            let Some(nonce) =
+                with_svc!(&gw.svc, s => parse_fresh_http_nonce(&s.config.url_secret, encoded, now))
+                    .filter(|n| gw.http_nonces.first_use(n, now))
+            else {
+                return (StatusCode::UNAUTHORIZED, "unauthenticated").into_response();
+            };
+            nonce
+        }
+        None => random32(),
+    };
+    let mut session = Session::new(gw.next.fetch_add(1, Ordering::Relaxed), nonce);
+    session.push_only = browser_nonce.is_some();
+    let mut resp = ws.max_message_size(8 << 20).on_upgrade(move |socket| {
+        let (sink, stream) = socket.split();
+        conn_io(gw, sink, stream, session)
+    });
     resp.headers_mut().insert(
         "x-mdbase-nonce",
         HeaderValue::from_str(&hex(&nonce)).unwrap(),
@@ -308,52 +327,63 @@ async fn ws_upgrade(State(gw): State<Arc<Gateway>>, ws: WebSocketUpgrade) -> Res
     resp
 }
 
-async fn conn_loop(gw: Arc<Gateway>, socket: WebSocket, nonce: [u8; 32]) {
-    let (sink, stream) = socket.split();
-    conn_io(gw, sink, stream, nonce).await;
-}
-
 /// One connection. It lasts as long as its hello token: at the token's expiry the
 /// socket is closed with [`CLOSE_EXPIRED`], so no frame or push outlives it. A
 /// re-hello with a fresh token moves the expiry.
-async fn conn_io<W, R>(gw: Arc<Gateway>, mut sink: W, mut stream: R, nonce: [u8; 32])
+async fn conn_io<W, R>(gw: Arc<Gateway>, mut sink: W, mut stream: R, mut sess: Session)
 where
     W: futures_util::Sink<Message> + Unpin + Send + 'static,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
 {
-    let id = gw.next.fetch_add(1, Ordering::Relaxed);
+    let id = sess.id;
     let out = Arc::new(ConnOut {
         outbox: Mutex::new(Outbox::default()),
         wake: tokio::sync::Notify::new(),
         closed: AtomicBool::new(false),
         expired: AtomicBool::new(false),
+        overflow: tokio::sync::Notify::new(),
     });
     gw.conns.lock().unwrap().insert(id, out.clone());
     gw.metrics.connections.fetch_add(1, Ordering::Relaxed);
     let w = out.clone();
+    let (pong, mut pongs) = tokio::sync::mpsc::channel(1);
     let writer = tokio::spawn(async move {
         loop {
-            let next = w.outbox.lock().unwrap().pop();
-            match next {
-                Some(f) => {
-                    if sink.send(Message::Binary(f.into())).await.is_err() {
-                        break;
-                    }
+            let next = {
+                let mut outbox = w.outbox.lock().unwrap();
+                if outbox.overflowed() {
+                    break;
                 }
+                outbox.pop()
+            };
+            let msg = match next {
+                Some(f) => Message::Binary(f.into()),
                 None if w.closed.load(Ordering::Acquire) => break,
-                None => w.wake.notified().await,
+                None => tokio::select! {
+                    _ = w.wake.notified() => continue,
+                    Some(()) = pongs.recv() => Message::Text("pong".into()),
+                },
+            };
+            if sink.send(msg).await.is_err() {
+                break;
             }
         }
-        if w.expired.load(Ordering::Acquire) {
+        let close = if w.expired.load(Ordering::Acquire) {
+            Some((CLOSE_EXPIRED, "expired"))
+        } else if w.outbox.lock().unwrap().overflowed() {
+            Some((CLOSE_OVERFLOW, "overflow"))
+        } else {
+            None
+        };
+        if let Some((code, reason)) = close {
             let frame = axum::extract::ws::CloseFrame {
-                code: CLOSE_EXPIRED,
-                reason: "expired".into(),
+                code,
+                reason: reason.into(),
             };
             let _ = sink.send(Message::Close(Some(frame))).await;
         }
         let _ = sink.close().await;
     });
-    let mut sess = Session::new(id, nonce);
     // Kept across a failed re-hello, which keeps the earlier principal.
     let mut expires_at: Option<i64> = None;
     loop {
@@ -364,6 +394,7 @@ where
                 out.expired.store(true, Ordering::Release);
                 break;
             }
+            _ = out.overflow.notified() => break,
             m = stream.next() => m,
         };
         match msg {
@@ -374,6 +405,11 @@ where
                 }
                 if let Some(caller) = sess.verified_caller() {
                     expires_at = Some(caller.expires_at());
+                }
+            }
+            Some(Ok(Message::Text(t))) if sess.push_only && t == "ping" => {
+                if pong.send(()).await.is_err() {
+                    break;
                 }
             }
             Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -740,16 +776,8 @@ pub fn testkit_config(label: &str, public_base: &str) -> mdbn_log_service::Confi
     }
 }
 
-/// Serve until the listener fails. Also runs the stream idle sweep.
+/// Serve until the listener fails.
 pub async fn serve(gw: Arc<Gateway>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
-    let g = gw.clone();
-    tokio::spawn(async move {
-        let mut t = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            t.tick().await;
-            g.expire_streams();
-        }
-    });
     axum::serve(listener, router(gw)).await
 }
 
@@ -815,7 +843,7 @@ mod conn_tests {
         let sent = Recorded::default();
         tokio::time::timeout(
             Duration::from_secs(5),
-            conn_io(gw.clone(), sent.clone(), frames, nonce),
+            conn_io(gw.clone(), sent.clone(), frames, Session::new(1, nonce)),
         )
         .await
         .expect("the connection outlived its token");

@@ -1,3 +1,4 @@
+import { navigateToEditor, openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const) for (const motion of ["no-preference", "reduce"] as const) {
@@ -6,7 +7,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const)
 
     test("uses one keyboard vocabulary, named peek and shared shortcut hints", async ({ page }, testInfo) => {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: motion });
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const body = page.getByRole("textbox", { name: "Note body", exact: true });
       await expect(body).toBeVisible();
       if (width === 390) {
@@ -23,7 +24,7 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const)
       await page.keyboard.type("gtscx");
       await expect(page.getByRole("combobox", { name: "Search notes and files" })).toHaveValue("gtscx");
       await page.getByRole("combobox", { name: "Search notes and files" }).fill("");
-      await expect(page.locator(".list-header p")).toHaveText("41 notes · 2 files");
+      await expect(page.locator(".list-header p")).toHaveText("41 notes · 0 files");
       await list.click({ position: { x: 20, y: 10 } });
       await expect(list).toBeFocused();
       await page.keyboard.press("g"); await page.keyboard.press("t");
@@ -90,9 +91,9 @@ for (const width of [1440, 390]) for (const theme of ["light", "dark"] as const)
       await page.emulateMedia({ colorScheme: theme, reducedMotion: motion });
       await page.route("**/assets/*.js", async route => {
         await new Promise(resolve => setTimeout(resolve, 500));
-        await route.continue();
+        await route.fallback();
       });
-      await page.goto("?demo=4", { waitUntil: "commit" });
+      await navigateToEditor(page, 4, "", { waitUntil: "commit" });
       await expect(page.locator("[data-opening-page] .mdbase-opening-mark")).toBeVisible();
       await expect(page.getByRole("status")).toContainText("Opening collection");
       await page.screenshot({ path: testInfo.outputPath("opening.png") });

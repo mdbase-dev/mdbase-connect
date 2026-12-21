@@ -46,6 +46,8 @@ pub struct Session {
     pub principal: Option<Principal>,
     /// The nonce the client must sign in its next `hello`.
     pub nonce: [u8; 32],
+    /// Browser sockets carry only subscriptions and connection-bound streams.
+    pub push_only: bool,
     /// Collections with hub state for this session: only ones it was authorized
     /// for (`subscribe`, `stream_join`). Every later hub access is limited to them.
     pub collections: BTreeSet<Uuid>,
@@ -61,6 +63,7 @@ impl Session {
             id,
             principal: None,
             nonce,
+            push_only: false,
             collections: BTreeSet::new(),
             verified_caller: None,
         }
@@ -181,6 +184,14 @@ async fn dispatch<B: Backend, O: ObjectStore, H: HubHost>(
     fresh_nonce: [u8; 32],
     budget: &Budget,
 ) -> Result<Cbor> {
+    if sess.push_only
+        && !matches!(
+            method,
+            "hello" | "subscribe" | "unsubscribe" | "stream_join" | "stream_leave" | "stream_send"
+        )
+    {
+        return Err(ServiceError::reason(Code::Forbidden, "push_only"));
+    }
     let bad =
         |e: mdbn_wire::SchemaError| ServiceError::invalid("shape").msg(format!("params: {e}"));
     if method == "hello" {

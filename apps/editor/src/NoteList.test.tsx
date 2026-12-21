@@ -310,7 +310,7 @@ describe("NoteList search presentation", () => {
     const props = {
       entries: notes.map((note) => ({ kind: "note" as const, path: note.path, note })),
       noteCount: notes.length, fileCount: 0, types: [], statuses: new Map(),
-      search: "needle", searchQuery: "needle", searchContexts, sort: { key: "path", direction: "asc" } as const, getSortFields: () => [],
+      search: "needle", searchQuery: "needle", searchContexts, sort: { key: "modified", direction: "desc" } as const, getSortFields: () => [],
       collectionName: "Test", loading: false, structureLoading: false, filesLoading: false,
       searchPending: false,
       onSearch: noop, onSort: noop, onClearScope: noop,

@@ -126,6 +126,7 @@ struct MetaStage {
 struct OwnResolution {
     own: bool,
     own_match: bool,
+    own_submitted: bool,
     relocated_from: Option<u64>,
     local_web_owner: Option<Uuid>,
 }
@@ -160,6 +161,10 @@ impl<S: Store> Replica<S> {
         for it in items {
             if it.seq <= self.head.seq {
                 continue;
+            }
+            // Keyed now: the snapshot ahead installs instead (`bootstrap_install`).
+            if self.bootstrap_due() {
+                break;
             }
             if self.hosted_reindex_pending() && !repair_independent(&it) {
                 self.hosted_reindex_hold();
@@ -279,6 +284,8 @@ impl<S: Store> Replica<S> {
         }
         self.close_sessions_with_problems(revoked_sessions);
         self.close_revoked_sessions();
+        // A control item may have changed what a session or a device may do.
+        self.room_notify_all();
         if self.head.seq >= self.head_known {
             self.head_known = self.head.seq;
             self.flush_query_index();
@@ -857,7 +864,12 @@ impl<S: Store> Replica<S> {
         why: String,
     ) -> String {
         self.discard_staged_key_grants();
-        if mutated && let Err(reason) = checkpoint.restore(self, true) {
+        // A bootstrap install's earlier pages are in memory only: its refusal
+        // restores the state it began from (`BootstrapInstall`).
+        if mutated
+            && self.install_bootstrap.is_none()
+            && let Err(reason) = checkpoint.restore(self, true)
+        {
             self.terminal_store_fault(&format!("{reason}: {why}"));
         }
         why
@@ -949,7 +961,9 @@ impl<S: Store> Replica<S> {
         if let Some(at) = genesis_head {
             meta.extend(self.genesis_meta(at));
         }
-        if let Err(e) = self.store.commit(Tx {
+        if let Some(bootstrap) = self.install_bootstrap.as_mut() {
+            bootstrap.meta.extend(meta);
+        } else if let Err(e) = self.store.commit(Tx {
             meta,
             ..Tx::default()
         }) {
@@ -1415,6 +1429,7 @@ impl<S: Store> Replica<S> {
             &t,
             catalog_changed,
             own.own_match,
+            own.own_submitted,
             changed,
             &mut tx,
         )?;
@@ -1915,6 +1930,7 @@ impl<S: Store> Replica<S> {
             .and_then(super::local_web::pending_owner);
         let own_match = own
             && (!hosted || pending.as_ref().map(|r| r.grant) == Some(payload.mutation.on_behalf));
+        let own_submitted = pending.as_ref().is_some_and(|r| r.submitted);
         let relocated_from = if own_match {
             self.resurrected_resolution(&payload.mutation.id)
                 .map(|(old, meta)| {
@@ -1952,6 +1968,7 @@ impl<S: Store> Replica<S> {
         Ok(OwnResolution {
             own,
             own_match,
+            own_submitted,
             relocated_from,
             local_web_owner,
         })
@@ -1968,6 +1985,7 @@ impl<S: Store> Replica<S> {
         t: &impl Fn(&Text) -> CResult<String>,
         catalog_changed: bool,
         own_match: bool,
+        own_submitted: bool,
         changed: &mut BTreeSet<String>,
         tx: &mut Tx,
     ) -> Result<ChangeStage, StoreError> {
@@ -2006,7 +2024,7 @@ impl<S: Store> Replica<S> {
                 changed.insert(resource_key(p));
             }
         }
-        if own_match && payload.mutation.origin == self.cfg.replica_id {
+        if own_match && !own_submitted && payload.mutation.origin == self.cfg.replica_id {
             self.prepare_conflict_holds(&payload.mutation, conflicts, tx, &t)?;
         }
         // A confirmed change of a record whose refused bytes the disk keeps.
@@ -2054,6 +2072,7 @@ impl<S: Store> Replica<S> {
         let OwnResolution {
             own,
             own_match,
+            own_submitted: _,
             relocated_from,
             local_web_owner,
         } = resolution;
@@ -2066,7 +2085,8 @@ impl<S: Store> Replica<S> {
         for (key, shown) in before {
             self.before.entry(key).or_insert(shown);
         }
-        self.capture_effects(&legacy_effects);
+        let extra = self.capture_effects(&legacy_effects)?;
+        self.before.extend(extra);
         self.policy.note_entry(p, payload.sem.major, instant);
         tx.meta.push(self.policy_meta());
         // Pure trusted projection observes EXACT post-resource effects and is
@@ -2082,6 +2102,7 @@ impl<S: Store> Replica<S> {
                 other => other,
             })?;
         let deferred_projection = query_context.is_some() && tx.query_index.is_none();
+        let room_changes = self.room_changes(&tx, &payload.mutation)?;
         if self.local_only() {
             let temporary_blob = if let Some(owner) = local_web_owner {
                 self.stage_local_web_publish(owner, &payload.mutation.id, &mut tx)?
@@ -2107,25 +2128,45 @@ impl<S: Store> Replica<S> {
                 })?;
             }
         } else {
+            // Confirming the same capture does not ask the editor to apply it
+            // again: it may already have saved a later view of the same record.
+            if !tx
+                .own_retained_put
+                .iter()
+                .any(|(_, pending)| pending.effects == legacy_effects)
+            {
+                self.stage_editor_writes(&mut tx, &legacy_effects, payload.mutation.id)?;
+            }
+            let mut releases = Vec::new();
+            self.stage_room_history(&mut tx, &mut releases)?;
+            let editor_writes = self.editor_changes(&mut tx)?;
+            let pruned = tx.prune.is_some();
             self.commit_retained(head, tx, Verdict::Applied)?;
+            self.remember_editor_writes(editor_writes);
+            self.end_released_room_members(releases);
+            if pruned {
+                self.prune_editor_receipts()?;
+            }
         }
         if self.apply_fault.is_some() {
             // The head/receipt/own handover committed, but a defensive read
             // failed. No follow-up indexing/hold writes or queued output now.
             return Ok(Outcome::Applied);
         }
-        self.query_context = query_context;
-        if let Some(rest) = refused {
-            self.refused_applied(rest);
-        }
-        self.log_time = log_time;
-        self.sem_ratchet_set(ratchet);
         // The entry is committed: a later typed abort cannot certify that the
         // apply changed nothing.
         let committed = |error| match error {
             StoreError::CommitAborted(reason) => StoreError::Io(reason),
             other => other,
         };
+        // Queued like every push of this window: delivered after its barrier.
+        let room_delivery = self.room_applied(p, payload.mutation.id, room_changes);
+        self.query_context = query_context;
+        if let Some(rest) = refused {
+            self.refused_applied(rest);
+        }
+        self.log_time = log_time;
+        self.sem_ratchet_set(ratchet);
         if catalog_changed {
             self.catalog = catalog;
             if let Some(hosted) = self.hosted.as_mut() {
@@ -2141,9 +2182,13 @@ impl<S: Store> Replica<S> {
             // Every pending row plans under the new catalog.
             changed.extend(self.pending_keys.values().flatten().cloned());
         }
-        // A device whose rebuild met a value too long for an index key narrows
-        // the index here.
-        if deferred_projection || (catalog_changed && !self.is_hosted()) {
+        if self.is_hosted() {
+            // A catalog change or an omitted projection can leave coverage
+            // incomplete. Let the alarm inspect it after replay catches up.
+            self.query_index_wakeup_at = self.query_context.as_ref().map(|_| self.now());
+        } else if deferred_projection || catalog_changed {
+            // A device whose rebuild met a value too long for an index key
+            // narrows the index here.
             self.backfill_query_index_within_budget()
                 .map_err(committed)?;
         }
@@ -2185,6 +2230,7 @@ impl<S: Store> Replica<S> {
             }
             self.hosted_resolve(&receipt);
         }
+        room_delivery.map_err(committed)?;
         Ok(Outcome::Applied)
     }
 

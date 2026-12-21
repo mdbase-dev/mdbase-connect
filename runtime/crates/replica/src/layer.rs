@@ -112,11 +112,35 @@ impl Layer {
         }
     }
 
+    /// Apply a slice/iterator of effects, recompiling the catalog at most once
+    /// after any resource updates instead of once per effect.
+    pub fn apply_effects<'a>(
+        &mut self,
+        base: &dyn StateView,
+        effects: impl IntoIterator<Item = &'a Effect>,
+    ) {
+        let mut catalog_changed = false;
+        for effect in effects {
+            catalog_changed |= self.apply_effect_inner(base, effect);
+        }
+        if catalog_changed {
+            self.recompile(base);
+        }
+    }
+
     /// Apply one effect.
     pub fn apply_effect(&mut self, base: &dyn StateView, effect: &Effect) {
+        if self.apply_effect_inner(base, effect) {
+            self.recompile(base);
+        }
+    }
+
+    /// Apply one effect without recompiling; returns `true` when resources changed.
+    fn apply_effect_inner(&mut self, base: &dyn StateView, effect: &Effect) -> bool {
         match effect {
             Effect::PutRecord { id, path, doc } => {
                 self.put_record_source(base, *id, path, doc);
+                false
             }
             Effect::RemoveRecord { id, .. } => {
                 if let Some(old) = self.view(base).record(id) {
@@ -130,14 +154,17 @@ impl Layer {
                     );
                 }
                 self.records.insert(*id, None);
+                false
             }
             Effect::PutFile { id, path, blob } => {
                 self.put_file_content(base, *id, path, FileContent::Blob(*blob));
+                false
             }
             Effect::PutAttachmentFile {
                 id, path, content, ..
             } => {
                 self.put_file_content(base, *id, path, FileContent::AttachmentV1(*content));
+                false
             }
             Effect::PutUnindexedMarkdown { id, path, content } => {
                 // An Op15 transition drops the live record without a record tombstone.
@@ -149,12 +176,14 @@ impl Layer {
                     *content,
                     FileKind::UnindexedOversizedMarkdown,
                 );
+                false
             }
             Effect::ReindexUnindexedMarkdown { id, path, doc }
             | Effect::ReindexOrdinaryFile { id, path, doc } => {
                 // Reindex transitions drop the live file without a file tombstone.
                 self.drop_file_holder(base, id);
                 self.put_record_source(base, *id, path, doc);
+                false
             }
             Effect::RemoveFile { id, .. } => {
                 if let Some(old) = self.view(base).file(id) {
@@ -169,17 +198,21 @@ impl Layer {
                     );
                 }
                 self.files.insert(*id, None);
+                false
             }
             Effect::PutResource { path, doc } => {
                 self.resources
                     .insert(path.clone(), Some(Arc::from(doc.as_str())));
-                self.recompile(base);
+                true
             }
             Effect::RemoveResource { path } => {
                 self.resources.insert(path.clone(), None);
-                self.recompile(base);
+                true
             }
-            Effect::PutSettings(s) => self.settings = Some(s.clone()),
+            Effect::PutSettings(s) => {
+                self.settings = Some(s.clone());
+                false
+            }
         }
     }
 

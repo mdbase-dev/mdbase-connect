@@ -1,9 +1,10 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
 for (const theme of ["light", "dark"] as const) {
   test(`shared controls keep keyboard state and respect reduced motion in ${theme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await page.goto("?demo=12");
+    await openLocalCollection(page, 12);
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const toggle = page.getByRole("switch", { name: "Vim key bindings" });
     await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -32,7 +33,7 @@ for (const theme of ["light", "dark"] as const) {
 
 test("controls retain a non-color state cue in forced colors", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
-  await page.goto("?demo=12");
+  await openLocalCollection(page, 12);
   await page.getByRole("button", { name: "Types (1)" }).click();
   const checkbox = page.getByRole("checkbox", { name: "Required", exact: true }).first();
   await checkbox.check();

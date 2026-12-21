@@ -309,6 +309,8 @@ export interface ManagementOverview {
   grants: Array<{
     id: string;
     operations: string[];
+    /** Optional file actions shown at Private relay approval. Older servers omit this field. */
+    reviewed_file_actions?: string[] | null;
     scope: { contracts: CollectionContractDescriptor[]; access: "contract" | "full_collection" };
     created_at: string;
     revoked_at: string | null;

@@ -2,11 +2,13 @@
 //! authoritative writes. Storage errors are never recategorized as optional.
 use super::Replica;
 use crate::plan::QueryProjectionContext;
-use crate::store::{Head, RecordRow, Store, StoreResult, Tx};
+use crate::store::{Head, Page, RecordRow, Store, StoreError, StoreResult, Tx, meta_keys};
 use crate::store_query::{MAX_TX_BODY_BYTES, QueryIndexTx, QueryIndexedRow};
 use mdbn_core::query::FieldRef;
-use mdbn_wire::common::Sem;
+use mdbn_wire::client::IncidentKind;
+use mdbn_wire::common::{B16, Sem, Value};
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 /// Deliberately bounded initial profile, not an ALL-field feature declaration.
@@ -17,12 +19,20 @@ use std::sync::Arc;
 fn capture(
     resources: &[(String, String)],
     excluded: &[FieldRef],
+    hosted: bool,
 ) -> Option<Arc<QueryProjectionContext>> {
     let sem = mdbn_core::semantics::SEM;
     let sem = Sem {
         major: sem.major,
         minor: sem.minor,
     };
+    if hosted {
+        // Keep hosted maintenance to paths, modification times and type
+        // membership. Field and full-text projections remain device work.
+        return QueryProjectionContext::capture(resources, sem, &[], MAX_KEY_BYTES)
+            .ok()
+            .map(|context| Arc::new(context.without_body()));
+    }
     let preferred = [
         FieldRef::Effective(vec!["priority".into()]),
         FieldRef::Effective(vec!["points".into()]),
@@ -60,7 +70,10 @@ impl<S: Store> Replica<S> {
         &self,
         tx: &mut Tx,
     ) -> StoreResult<Option<Arc<QueryProjectionContext>>> {
-        if self.query_index_deferred || (self.is_hosted() && !self.store.query_index_supported()) {
+        let hosted = self.is_hosted();
+        if (hosted && !self.store.query_index_supported())
+            || (!hosted && self.query_index_wakeup_at.is_some())
+        {
             return Ok(None);
         }
         let resources_changed =
@@ -80,6 +93,7 @@ impl<S: Store> Replica<S> {
             capture(
                 &resources.into_iter().collect::<Vec<_>>(),
                 &self.query_index_excluded,
+                hosted,
             )
         } else {
             self.query_context.clone()
@@ -133,11 +147,14 @@ impl<S: Store> Replica<S> {
             || existing.as_ref().is_none_or(|s| {
                 s.generation != context.generation() || s.fields != context.fields()
             });
+        // Only the alarm backfill may publish a hosted generation that was
+        // unready. Otherwise replay would verify all SQL coverage per entry.
+        let publish = !hosted || (!replace && existing.is_some_and(|s| s.ready));
         tx.query_index = Some(QueryIndexTx {
             generation: context.generation(),
             replace_specs: replace.then(|| context.fields().to_vec()),
             rows,
-            publish_at: Some(tx.head.unwrap_or(self.head)),
+            publish_at: publish.then_some(tx.head.unwrap_or(self.head)),
             completes_backfill: false,
         });
         Ok(Some(context))
@@ -148,6 +165,10 @@ impl<S: Store> Replica<S> {
 /// SqlStore transports them in byte-bounded groups, but this requested page is
 /// still retained in memory. Record admission and heap bounds remain separate.
 const BACKFILL_PAGE: u32 = 32;
+/// A store refusal can clear on the next wake. Keep it off the immediate
+/// backfill schedule so a persistent refusal does not run a tight alarm loop.
+const HOSTED_BACKFILL_RETRY_MS: i64 = 30_000;
+const HOSTED_BACKFILL_INCIDENT: &str = "store: hosted query index backfill: ";
 /// Records per page of a device's catalog rebuild, which always held this many.
 const REINDEX_PAGE: u32 = 128;
 /// Documents one transaction may rewrite or project. A hosted request carries at
@@ -228,10 +249,10 @@ impl<S: Store> Replica<S> {
     /// leaves the index unready, so queries keep the per-record path, and is
     /// reported as an integrity incident.
     pub(super) fn flush_query_index(&mut self) {
-        if !self.query_index_flushable() {
+        if self.is_hosted() || !self.query_index_flushable() {
             return;
         }
-        self.query_index_deferred = false;
+        self.query_index_wakeup_at = None;
         if let Err(e) = self.backfill_query_index() {
             self.query_context = None;
             self.incident(
@@ -243,16 +264,20 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    /// A deferred index waits for the tail only while it is being read: an
-    /// offline device, or one whose reading has stopped (stalled, waiting for
-    /// a source), builds it on its next tick.
-    pub(super) fn query_index_flush_due(&self) -> bool {
-        self.query_index_flushable()
-            && (!self.reading || self.connection == mdbn_wire::client::Connection::Offline)
+    /// A caught-up hosted replica can backfill another slice. A device waits
+    /// while the tail is being read, then builds the index on its next tick.
+    pub(super) fn query_index_wakeup(&self) -> Option<i64> {
+        let at = self.query_index_wakeup_at?;
+        if self.is_hosted() {
+            return self.hosted_serving().then_some(at);
+        }
+        (self.query_index_flushable()
+            && (!self.reading || self.connection == mdbn_wire::client::Connection::Offline))
+            .then_some(at)
     }
 
     fn query_index_flushable(&self) -> bool {
-        self.query_index_deferred && self.install.is_none() && self.apply_fault.is_none()
+        self.query_index_wakeup_at.is_some() && self.install.is_none() && self.apply_fault.is_none()
     }
 
     pub(super) fn backfill_query_index_within_budget(&mut self) -> StoreResult<()> {
@@ -271,6 +296,143 @@ impl<S: Store> Replica<S> {
         }
     }
 
+    pub(super) fn open_hosted_query_index(&mut self, repaired_metadata: bool) -> StoreResult<()> {
+        if self.install.is_none() && self.store.query_index_supported() {
+            self.query_context = capture(&self.store.resources()?, &[], true);
+            self.query_index_wakeup_at = self.query_context.as_ref().map(|_| self.now());
+            // Make progress even when each alarm opens a fresh engine. Give
+            // the open only one derived-data slice, as on a warm alarm.
+            if self.query_index_wakeup_at.is_some() && !repaired_metadata {
+                self.hosted_query_index_step();
+            }
+        }
+        Ok(())
+    }
+
+    /// Hosted alarms project one bounded slice. Cursor and rows commit together
+    /// so eviction resumes the pass, and SQL invalidation discards both.
+    pub(super) fn hosted_query_index_step(&mut self) {
+        self.query_index_wakeup_at = None;
+        match self.hosted_query_index_page() {
+            Ok(true) => self.query_index_wakeup_at = Some(self.now()),
+            Ok(false) => {
+                let failure = self.incidents.get(&IncidentKind::Integrity.value());
+                if matches!(failure.and_then(|i| i.details.as_ref()),
+                    Some(Value::Text(message)) if message.starts_with(HOSTED_BACKFILL_INCIDENT))
+                {
+                    self.clear_incident(IncidentKind::Integrity);
+                }
+            }
+            Err(e) => {
+                if matches!(e, StoreError::Io(_) | StoreError::CommitAborted(_)) {
+                    self.query_index_wakeup_at =
+                        Some(self.now().saturating_add(HOSTED_BACKFILL_RETRY_MS));
+                }
+                self.incident(
+                    IncidentKind::Integrity,
+                    Some(Value::Text(format!("{HOSTED_BACKFILL_INCIDENT}{e}"))),
+                );
+            }
+        }
+    }
+
+    fn hosted_query_index_page(&mut self) -> StoreResult<bool> {
+        if self.query_context.is_none() {
+            // A snapshot cleared the old resource capture.
+            self.query_context = capture(&self.store.resources()?, &[], true);
+        }
+        let Some(context) = self.query_context.clone() else {
+            return Ok(false);
+        };
+        let generation = context.generation();
+        let state = self.store.query_index_state()?;
+        let current = state.filter(|s| s.generation == generation && s.head == self.head);
+        if current.as_ref().is_some_and(|s| s.ready) {
+            return Ok(false);
+        }
+        let cursor = self.store.meta(meta_keys::HOSTED_QUERY_INDEX_CURSOR)?;
+        let after = cursor
+            .as_deref()
+            .filter(|_| current.is_some())
+            .and_then(|value| value.strip_prefix(generation.as_slice()))
+            .map(|id| {
+                id.try_into()
+                    .map(B16)
+                    .map_err(|_| StoreError::Corrupt("hosted query index cursor".into()))
+            })
+            .transpose()?;
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        let deadline = self.host.clock.now_ms().saturating_add(50);
+        let scanned = self.store.records_visit(
+            Page {
+                after,
+                limit: BACKFILL_PAGE,
+            },
+            &mut |row| {
+                let size = row.doc.len() + row.path.len();
+                if !rows.is_empty()
+                    && (bytes + size > TX_DOCUMENT_BYTES || self.host.clock.now_ms() >= deadline)
+                {
+                    return ControlFlow::Break(Ok(()));
+                }
+                match context.project_row(&row) {
+                    Ok(projected) => rows.push(projected),
+                    Err(e) => {
+                        return ControlFlow::Break(Err(StoreError::Corrupt(format!(
+                            "query projection: {e:?}"
+                        ))));
+                    }
+                }
+                bytes += size;
+                ControlFlow::Continue(())
+            },
+        )?;
+        let done = match scanned {
+            ControlFlow::Continue(()) => rows.len() < BACKFILL_PAGE as usize,
+            ControlFlow::Break(result) => {
+                result?;
+                false
+            }
+        };
+        let checkpoint = (!done).then(|| {
+            let last = rows
+                .last()
+                .expect("a bounded slice visits at least one record");
+            [generation.as_slice(), &last.id.0].concat()
+        });
+        self.store.commit(Tx {
+            query_index: Some(QueryIndexTx {
+                generation,
+                replace_specs: after.is_none().then(Vec::new),
+                rows,
+                publish_at: done.then_some(self.head),
+                completes_backfill: done,
+            }),
+            meta: vec![(
+                meta_keys::HOSTED_QUERY_INDEX_CURSOR.into(),
+                checkpoint.clone(),
+            )],
+            ..Tx::default()
+        })?;
+        // Optional SQL admission can discard projections while committing the
+        // authoritative part of a transaction. Never loop on the same page.
+        if done {
+            if !self
+                .store
+                .query_index_state()?
+                .is_some_and(|state| state.ready)
+            {
+                return Err(StoreError::Corrupt(
+                    "hosted query index coverage is incomplete".into(),
+                ));
+            }
+        } else if self.store.meta(meta_keys::HOSTED_QUERY_INDEX_CURSOR)? != checkpoint {
+            return Err(StoreError::Full);
+        }
+        Ok(!done)
+    }
+
     /// Make the maintained index complete for the current confirmed state, when it
     /// is absent, unready, or under another generation (a pre-index store, a
     /// snapshot install, an invalidating transaction). Index-only transactions:
@@ -285,13 +447,13 @@ impl<S: Store> Replica<S> {
     /// raw pages are never served for it.
     pub(crate) fn backfill_query_index(&mut self) -> StoreResult<()> {
         if self.install.is_some()
-            || self.query_index_deferred
+            || self.query_index_wakeup_at.is_some()
             || !self.store.query_index_supported()
         {
             return Ok(());
         }
         let resources = self.store.resources()?;
-        let Some(mut context) = capture(&resources, &self.query_index_excluded) else {
+        let Some(mut context) = capture(&resources, &self.query_index_excluded, false) else {
             self.query_context = None;
             return Ok(());
         };
@@ -319,7 +481,7 @@ impl<S: Store> Replica<S> {
                     continue;
                 }
                 let excluded = [self.query_index_excluded.clone(), left_out].concat();
-                if let Some(narrower) = capture(&resources, &excluded)
+                if let Some(narrower) = capture(&resources, &excluded, false)
                     && narrower.generation() == s.generation
                 {
                     self.query_index_excluded = excluded;
@@ -351,7 +513,7 @@ impl<S: Store> Replica<S> {
             r.backfill_pass(Some(&context), head, None, BACKFILL_PAGE)
         })? {
             self.query_index_excluded.extend(wide);
-            let Some(narrower) = capture(&resources, &self.query_index_excluded) else {
+            let Some(narrower) = capture(&resources, &self.query_index_excluded, false) else {
                 self.query_context = None;
                 return Ok(());
             };
@@ -372,12 +534,12 @@ impl<S: Store> Replica<S> {
     pub(super) fn reindex(&mut self, rederive: Option<Reindex>) -> StoreResult<()> {
         self.with_deferred_durability(|r| {
             let context = if r.install.is_some()
-                || r.query_index_deferred
+                || r.query_index_wakeup_at.is_some()
                 || !r.store.query_index_supported()
             {
                 None
             } else {
-                capture(&r.store.resources()?, &r.query_index_excluded)
+                capture(&r.store.resources()?, &r.query_index_excluded, false)
             };
             if rederive.is_none() && context.is_none() {
                 return Ok(());

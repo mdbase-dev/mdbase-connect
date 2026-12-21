@@ -19,7 +19,7 @@ describe("Open original", () => {
   ] as const)("opens inert %s in a new tab", (path, mediaClass, mediaType) => {
     const asset = { status: "ready", file: upload(path, mediaClass, mediaType), url: "blob:original" } as const;
     for (const element of [
-      <FileWorkspace file={asset.file} asset={asset} onBack={() => {}} onRetry={() => {}} />,
+      <FileWorkspace gateway={{ downloadFile: async () => {} }} file={asset.file} asset={asset} onBack={() => {}} onRetry={() => {}} />,
       <FileViewer asset={asset} onClose={() => {}} />
     ]) {
       const view = render(element);
@@ -38,7 +38,7 @@ describe("Open original", () => {
   ] as const)("downloads %s instead of opening it at the editor origin", (path, mediaClass, mediaType) => {
     const asset = { status: "ready", file: upload(path, mediaClass, mediaType), url: "blob:original" } as const;
     for (const element of [
-      <FileWorkspace file={asset.file} asset={asset} onBack={() => {}} onRetry={() => {}} />,
+      <FileWorkspace gateway={{ downloadFile: async () => {} }} file={asset.file} asset={asset} onBack={() => {}} onRetry={() => {}} />,
       <FileViewer asset={asset} onClose={() => {}} />
     ]) {
       const view = render(element);

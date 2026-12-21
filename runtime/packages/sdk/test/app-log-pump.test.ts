@@ -236,4 +236,22 @@ describe("app log pump (immutable authenticated binding)", () => {
     expect(f.pump.transportHealth).toBeNull();
     await f.pump.close();
   });
+  it("stream calls neither set nor clear what is known about the HTTPS path", async () => {
+    const stream = (id: number) => call(id, "stream_send");
+    const f = fixture([call(1, "head"), stream(2)]);
+    vi.mocked(f.transport.send)
+      .mockRejectedValueOnce(new AppHttpLogError("unavailable"))
+      .mockResolvedValueOnce(Uint8Array.of(1));
+    await f.pump.pump();
+    expect(f.runtime.logNoResponse).toHaveBeenCalledWith(1n);
+    expect(f.runtime.acceptLogReply).toHaveBeenCalledWith(2n, expect.any(Uint8Array));
+    expect(f.pump.transportHealth).not.toBeNull();
+    // A stream call with no socket to travel on is unanswered, and that is all.
+    const g = fixture([stream(3)]);
+    vi.mocked(g.transport.send).mockRejectedValueOnce(new AppHttpLogError("no_stream"));
+    await g.pump.pump();
+    expect(g.runtime.logNoResponse).toHaveBeenCalledWith(3n);
+    expect(g.pump.transportHealth).toBeNull();
+    expect(appLogHealth(new AppHttpLogError("no_stream"), true)).toBeNull();
+  });
 });

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDatabase } from "../../db.js";
 import type { DatabasePool } from "../../database-types.js";
+import type { NextRelayDevices } from "../next/devices.js";
 import { RelayHub } from "./relay.js";
 import { LocalRelayBroker } from "./relay-broker.js";
 import { POLICY_PUSH_SIGNAL, POLICY_PUSH_TIMEOUT_MS } from "./relay-policy-session.js";
@@ -255,6 +256,36 @@ describe("exact-session policy renewal scheduler", () => {
     await relay.fenceConnector(connectorId, "2");
     expect(socket.closeCode).toBe(4003);
     expect(relay.isConnected(connectorId)).toBe(false);
+  });
+
+  it("closes a session whose device message fails so the connector can reconnect", async () => {
+    const { relay, connectorId } = await fixture();
+    const handleMessage = vi.fn(async () => { throw new Error("broker unavailable"); });
+    relay.useNextDevices({
+      handlesMessage: (type: unknown) => type === "device_bind",
+      handleMessage,
+      negotiated: () => false,
+      welcome: () => ({})
+    } as unknown as NextRelayDevices);
+    const socket = new PolicySocket();
+    await attach(relay, connectorId, socket);
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "device_bind" })), false);
+    await eventually(() => expect(socket.closeCode).toBe(1011));
+    expect(handleMessage).toHaveBeenCalledTimes(1);
+    expect(relay.isConnected(connectorId)).toBe(false);
+    await attach(relay, connectorId, new PolicySocket());
+    expect(relay.isConnected(connectorId)).toBe(true);
+  });
+
+  it("counts sessions and the largest relay socket send backlog for the heap gauge", async () => {
+    const { relay, connectorId } = await fixture();
+    expect(relay.stats()).toEqual({
+      connectors: 0, pending: 0, file_pending: 0, detached_policy_pushes: 0, max_socket_buffered_bytes: 0
+    });
+    await attach(relay, connectorId, Object.assign(new PolicySocket(), { bufferedAmount: 3_000 }));
+    expect(relay.stats()).toEqual({
+      connectors: 1, pending: 0, file_pending: 0, detached_policy_pushes: 0, max_socket_buffered_bytes: 3_000
+    });
   });
 
   it("reports whether an actual socket close follows session readiness", async () => {

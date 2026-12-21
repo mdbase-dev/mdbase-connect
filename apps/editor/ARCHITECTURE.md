@@ -18,7 +18,7 @@ React composition (App, feature views)
         ├── note session store            ├── narrow gateway contracts
         └── operation coordinator ────────┘
                                               │
-                                  @mdbase-dev/connect or demo adapter
+                                  NativeEditorGateway over @mdbase-dev/sdk
 
 Open Connect command ── collection-context link ── Connect portal (account APIs only)
 ```
@@ -33,6 +33,10 @@ Views may depend on model types and pure domain helpers. They do not own remote
 request generations, snapshot tokens, mutation queues, or authoritative note
 documents. Infrastructure implements `CollectionGateway`; it does not reach
 into React.
+
+Editor formats SDK error codes in the active locale and preserves field
+diagnostics. Errors created within Editor carry their translated operation-specific
+message through the same gateway boundary.
 
 ## Collection index
 
@@ -51,20 +55,29 @@ An accepted mutation is overlaid onto older results so stale pagination cannot
 roll the UI backwards. The overlay is retired after a refresh that began after
 that mutation; otherwise an old local value could hide a later remote edit.
 
+A pending delete owns one removal overlay. Confirmation commits that overlay,
+and refusal rolls it back to reveal the latest observed row.
+
 Structure and content are intentionally separate. The complete folder and
 metadata index becomes usable first. Note bodies hydrate only on demand: for
-titles taken from note text and for unlinked mentions. Both the connect and demo
-gateways implement these semantics. Hydration requires an explicit successful
+titles taken from note text and for unlinked mentions. Hydration requires an explicit successful
 structure-completion state; a stopped or failed list request is not treated as
 complete.
+
+Upload progress renews the Editor’s 45-second wait. When that wait expires,
+the SDK retains the original transfer and mutation ID. User cancellation
+reaches the SDK separately.
 
 ## Collection files
 
 Files are a collection-scoped index and an on-demand asset pipeline, not note
 fields. `FileInventoryController` progressively lists descriptors, owns request
-identity and cancellation, exposes failures instead of silently dropping
-them, and overlays descriptor upserts and removals received during a request
-on every page and its final result. The next request reads a fresh inventory. Native file changes
+identity and cancellation, and exposes failures. It applies uploads and
+removals received during a request to each progress page and the final
+result by file ID. A new request starts with a fresh inventory. The native
+gateway follows file cursors until the runtime marks the inventory complete.
+A full terminal page without a cursor is ambiguous on older runtimes, so
+the gateway logs a warning and stops. Native file changes
 carry no descriptor, so the Editor coalesces them into a file inventory refresh
 instead of rereading their IDs as notes. Notes and files
 share the virtualized collection browser and folder tree while retaining
@@ -80,7 +93,10 @@ Markdown embed discovery uses the CodeMirror Markdown syntax tree so examples
 inside code are not fetched. One resolver handles standard image destinations,
 relative paths, and wiki embeds with deterministic normalized matching; unsafe
 schemes, traversal, and ambiguous basenames remain unresolved. The attachment menu, clipboard images and file drops share one upload pipeline
-and the same note-relative attachment location. Paste/drop uses view-local,
+and the same note-relative attachment location. For an installation collection, each picker, drop or paste
+gesture asks the SDK for `files:add` before any upload. The SDK owns the
+decision for that collection. A declined or cancelled request ends the batch.
+Relay grants and work before connecting use their existing file grants. Paste/drop uses view-local,
 edit-mapped insertion anchors (drop coordinates, not the current selection).
 Image upload widgets occupy their own block even mid-paragraph; completed image
 references are separated from prose by line breaks. Upload and failure widgets
@@ -102,19 +118,46 @@ while the SDK retains custody of the original transfer and mutation identity.
 
 ## Note editing
 
-`NoteSessionStore` owns one session per open or background-saving note. A
-session contains the authoritative remote document, persisted draft, live
-draft, save state, conflict state, and mutation activity. React state mirrors
-the active session only for rendering; it is not a second source of truth.
+The outline, excerpts and word count share a line scanner in `note.ts` that
+skips fenced code and lets a bounded excerpt stop as soon as it has enough text.
 
-`NoteOperationCoordinator` serializes writes per session. Autosave, explicit
-flushes, property updates, rename, and delete cannot race each other. A change
-made during an active save schedules exactly one follow-up save. Navigation and
-collection switching flush through the same coordinator.
+`NoteSessionStore` keeps SDK record leases by record ID while a note is open,
+has a save due, or has writing awaiting a decision. The SDK record session owns
+the current record, edits, checkpoints, conflicts and autosave. The Editor
+projects its Markdown into title and body controls.
+
+Opening an editable note loads the room module when its replica serves rooms.
+While joining, the pane shows the confirmed note read-only. A live body uses
+the shared CodeMirror range binding. A heading shown in the title field is
+outside the bound range. Each view keeps its own undo history. Presence
+publishes a relative selection for the focused view and withdraws it on blur.
+The SDK owns room checkpoints and hands unsaved text back to the same session
+when a room ends. Frontmatter uses the record session throughout.
+While online, a crash or reload can lose typing since the last room save.
+After connection loss, a person who retypes or undoes back to exactly the last
+confirmed text can lose that change if the page closes before the earlier room
+save settles (#2493). Other offline typing becomes an ordinary recoverable
+draft after the timed flush.
+
+In a room, two people changing the same field at the same moment get the later
+write, shown to both (#2497).
+Withdrawing a comment clears its confirmed text and marks it withdrawn in one write. A peer’s uncheckpointed typing in that comment’s own note survives on the next room checkpoint.
+
+`runNoteOperation` queues explicit commands for each open session. Commands
+that replace text use the revision shown. Moving a note uses its ID and source
+path. Leaving a note lets its scheduled save finish. A collection switch drains
+these saves before releasing the leases.
+
+When a peer renames a note, its session follows the record ID. The open pane
+keeps the draft and shows the new path.
 
 Optimistic index changes are made only through `CollectionIndexController`.
 Delete uses a staged tombstone until the remote operation succeeds and restores
 the summary on failure.
+
+The native record adapter preserves an unknown receipt’s mutation ID when passing
+it to Editor save and rename recovery. A missing record on reread marks the
+session deleted and keeps the draft available to copy.
 
 ## Search
 
@@ -223,6 +266,10 @@ outside it:
   notes and writes each one once, after which it is an ordinary note session;
 - `Brand.tsx` and the dialog/menu components are reusable presentation.
 
+The Types list stays readable with collection read access. Editors whose grant
+lacks the declared `definitions.manage` capability can request an access update
+from that list. Viewers keep the read-only view.
+
 Heavy editor and type workspaces are lazy-loaded. The metadata-icon glyph CSS
 is owned by `PhosphorIcon`, whose only consumer is the lazy Types workspace;
 the writing/loading shell uses SVG icons and does not load the icon-picker font
@@ -231,6 +278,9 @@ source when the collection becomes ready; loaded/dirty drafts and failed reads
 are not automatically replaced or retried. Pending source is a loading state,
 not a YAML validation error. An application error boundary
 contains unexpected render failures and offers recovery.
+
+Accepted uploads and deletes publish their completion while the collection still owns
+their scope token, including while the chooser drains. A freeze blocks the next write.
 
 Portal `ConnectApp.tsx` owns account navigation and control-plane actions.
 Its management client sends browser credentials only to its own Connect
@@ -249,7 +299,7 @@ as an application grant.
 5. At most one write pipeline runs for a note session.
 6. Switching collections cancels index work and clears every collection-scoped
    store before loading the next collection.
-7. Demo mode follows production pagination and hydration semantics.
+7. The browser behaviour suite uses the signed-out SDK collection and native gateway.
 8. No Connect account response contains record bodies, collection paths, or
    reusable collection credentials.
 9. File bytes are fetched on demand, bounded in memory, and never treated as
@@ -261,7 +311,7 @@ as an application grant.
 
 `pnpm typecheck` uses strict TypeScript with unused code checks. `pnpm test`
 covers domain logic, controllers, components, race conditions, and recovery.
-The Playwright suite covers production-shaped user flows, accessibility,
+The Playwright suite covers browser-local record workflows,
 responsive behavior, and a 10,000-note collection. CI runs all three and
 builds the app before deployment. Bundle sizes are recorded for the performance
 report, not gated.

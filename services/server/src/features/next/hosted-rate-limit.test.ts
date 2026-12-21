@@ -1,7 +1,9 @@
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { globalRateLimitKeying } from "./hosted-routes.js";
+import { registerErrorHandler } from "../../platform/error-handler.js";
+import type { DatabasePool } from "../../database-types.js";
+import { globalRateLimitKeying, registerNextHostedRoutes } from "./hosted-routes.js";
 
 const PUBLIC_REQUESTS_PER_MINUTE = 600;
 const SERVICE_REQUESTS_PER_MINUTE = 12_000;
@@ -10,19 +12,32 @@ const tokens = { hosted: "h".repeat(32), escrow: "e".repeat(32) };
 const apps: Array<ReturnType<typeof Fastify>> = [];
 afterEach(async () => { while (apps.length) await apps.pop()!.close(); });
 
-async function build() {
+async function build(ceiling = SERVICE_REQUESTS_PER_MINUTE) {
   const app = Fastify();
   apps.push(app);
-  await app.register(rateLimit, { global: true, ...globalRateLimitKeying(tokens), timeWindow: "1 minute" });
-  app.get("/internal/v1/next/collections/:id/service-devices/:kind", async () => ({ ok: true }));
+  registerErrorHandler(app);
+  const global = globalRateLimitKeying(tokens);
+  await app.register(rateLimit, { global: true, ...global, timeWindow: "1 minute",
+    max: (request, key) => Math.min(global.max(request, key), ceiling) });
+  app.get("/internal/v1/other", async () => ({ ok: true }));
   app.get("/internal/v1/limited", { config: { rateLimit: { max: 2, timeWindow: "1 minute" } } }, async () => ({ ok: true }));
+  // Empty directory: each admitted device lookup reaches the real handler's 409.
+  const query = async () => ({ rows: [] });
+  const db = { query, connect: async () => ({ query, release() {} }) } as unknown as DatabasePool;
+  registerNextHostedRoutes(app, { db, tokens });
   app.get("/v1/public", async () => ({ ok: true }));
   return app;
 }
 
-const internal = (app: Awaited<ReturnType<typeof build>>, token?: string) => app.inject({
-  method: "GET", url: "/internal/v1/next/collections/c/service-devices/hosted",
+type FastifyApp = Awaited<ReturnType<typeof build>>;
+const internal = (app: FastifyApp, token?: string) => app.inject({
+  method: "GET", url: "/internal/v1/other",
   headers: token ? { authorization: `Bearer ${token}` } : {}
+});
+
+const read = (app: FastifyApp, id: string, kind: keyof typeof tokens) => app.inject({
+  method: "GET", url: `/internal/v1/next/collections/${id}/service-devices/${kind}`,
+  headers: { authorization: `Bearer ${tokens[kind]}` }
 });
 
 describe("global rate limit keying", () => {
@@ -49,4 +64,26 @@ describe("global rate limit keying", () => {
     expect((await limited()).statusCode).toBe(200);
     expect((await limited()).statusCode).toBe(429);
   });
+});
+
+it("isolates service-device reads by authenticated service and canonical collection", async () => {
+  const app = await build();
+  const collection = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  for (let i = 0; i < 60; i++) expect((await read(app, collection, "hosted")).statusCode).toBe(409);
+  expect((await read(app, collection.toUpperCase(), "hosted")).statusCode).toBe(429);
+  expect((await read(app, collection, "escrow")).statusCode).toBe(409);
+  expect((await read(app, collection.replace("aaaa-", "bbbb-"), "hosted")).statusCode).toBe(409);
+  const other = await internal(app, tokens.hosted);
+  // 61 admitted device reads plus this request. A local refusal consumes no shared capacity.
+  expect(Number(other.headers["x-ratelimit-remaining"])).toBe(SERVICE_REQUESTS_PER_MINUTE - 62);
+});
+
+it("applies the shared service ceiling across distinct collections and other internal routes", async () => {
+  const ceiling = 75, app = await build(ceiling);
+  const id = (i: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${i.toString(16).padStart(12, "0")}`;
+  expect((await internal(app, tokens.hosted)).statusCode).toBe(200);
+  for (let i = 1; i < ceiling; i++) expect((await read(app, id(i), "hosted")).statusCode).toBe(409);
+  expect((await read(app, id(ceiling), "hosted")).statusCode).toBe(429);
+  expect((await internal(app, tokens.hosted)).statusCode).toBe(429);
+  expect((await read(app, id(ceiling), "escrow")).statusCode).toBe(409);
 });

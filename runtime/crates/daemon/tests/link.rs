@@ -8,10 +8,10 @@
     clippy::result_large_err
 )]
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use mdbn_daemon as daemon;
 use mdbn_daemon::client::{self, ControlClient};
 use mdbn_daemon::confirm::{Answer, Confirmer, Prompt};
 use mdbn_daemon::control::{CollectionStatus, Method};
@@ -24,37 +24,15 @@ use mdbn_wire::client::{ClientFrame, ClientRequest, HelloParams};
 use mdbn_wire::common::Version;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+#[path = "link/client.rs"]
+mod link_client;
+use link_client::{Ws, link_payload, open_link, ws};
 
 #[path = "fixtures/pairing.rs"]
 mod pairing;
 
-fn scratch(tag: &str) -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{tag}{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap();
-    p
-}
-
-async fn ws(
-    port: u16,
-    origin: Option<&str>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    u16,
-> {
-    let mut req = format!("ws://127.0.0.1:{port}/v1/plugin")
-        .into_client_request()
-        .unwrap();
-    if let Some(o) = origin {
-        req.headers_mut().insert("origin", o.parse().unwrap());
-    }
-    match tokio_tungstenite::connect_async(req).await {
-        Ok((s, _)) => Ok(s),
-        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
-        Err(e) => panic!("{e}"),
-    }
-}
+#[path = "fixtures/scratch.rs"]
+mod scratch;
 
 /// Answers in order; records how often it was asked.
 struct Scripted {
@@ -72,40 +50,6 @@ impl Confirmer for Scripted {
             .pop_front()
             .unwrap_or(Answer::No);
         Box::pin(async move { a })
-    }
-}
-
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// One link session: the hello response and, when accepted, the transport.
-async fn open_link(
-    port: u16,
-    prologue: &[u8],
-    noise_pk: &[u8; 32],
-    token: &[u8],
-    static_sk: &[u8; 32],
-    hello: &HelloParams,
-) -> (
-    mdbn_wire::client::ClientResponse,
-    Ws,
-    mdbn_daemon::noise::Transport,
-) {
-    let mut s = ws(port, Some("app://obsidian.md")).await.unwrap();
-    s.send(Message::binary(prologue.to_vec())).await.unwrap();
-    let mut ini = mdbn_daemon::noise::Initiator::new(static_sk, noise_pk, prologue);
-    let m1 = ini
-        .write_message_1(&[9; 32], &link_payload(token, hello.to_cbor()))
-        .unwrap();
-    s.send(Message::binary(m1)).await.unwrap();
-    let m2 = match s.next().await.unwrap().unwrap() {
-        Message::Binary(b) => b,
-        other => panic!("{other:?}"),
-    };
-    let (resp, t) = ini.read_message_2(&m2).unwrap();
-    match ClientFrame::from_bytes(&resp).unwrap() {
-        ClientFrame::Response(r) => (r, s, t),
-        other => panic!("{other:?}"),
     }
 }
 
@@ -142,31 +86,17 @@ async fn call(
     }
 }
 
-fn link_payload(token: &[u8], params: Cbor) -> Vec<u8> {
-    mdbn_wire::cbor::encode(&Cbor::Map(vec![
-        (Cbor::Uint(0), Cbor::Bytes(token.to_vec())),
-        (Cbor::Uint(1), params),
-    ]))
-    .unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn localhost_link() {
-    let root = scratch("lk");
-    let profile = Profile::isolated(&root.join("state")).unwrap();
-    let keys = std::sync::Arc::new(MemoryStore::default());
-    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // No (first link request), Yes (approve key A), then No for everything else.
-    let confirmer = Scripted {
-        answers: std::sync::Mutex::new([Answer::No, Answer::Yes].into_iter().collect()),
-        asked: asked.clone(),
-    };
+async fn start_paired(
+    profile: &Profile,
+    keys: &std::sync::Arc<MemoryStore>,
+    confirmer: Box<dyn Confirmer>,
+) -> (
+    ControlClient,
+    tokio::task::JoinHandle<Result<(), server::RunError>>,
+) {
     let (p, k2) = (profile.clone(), keys.clone());
     let daemon =
-        tokio::spawn(
-            async move { server::run_with(p, Some(Box::new(k2)), Box::new(confirmer)).await },
-        );
-    let asked_now = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::spawn(async move { server::run_with(p, Some(Box::new(k2)), confirmer).await });
     for _ in 0..200 {
         if matches!(client::ping(&profile.control).await, Ok(r) if r.ready)
             && profile.local_link_file().exists()
@@ -175,10 +105,15 @@ async fn localhost_link() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    pairing::pair(&profile, &keys).await;
-    let mut c = ControlClient::connect(&profile.control).await.unwrap();
-    let vault = root.join("vault");
-    std::fs::create_dir_all(&vault).unwrap();
+    pairing::pair(profile, keys).await;
+    (
+        ControlClient::connect(&profile.control).await.unwrap(),
+        daemon,
+    )
+}
+
+async fn add_collection(c: &mut ControlClient, vault: &std::path::Path) -> CollectionStatus {
+    std::fs::create_dir_all(vault).unwrap();
     let col: CollectionStatus = serde_json::from_value(
         c.call(Method::COLLECTION_ADD, json!({ "path": vault }))
             .await
@@ -194,10 +129,28 @@ async fn localhost_link() {
             .iter()
             .any(|x| x.id == col.id && x.state == mdbn_daemon::control::CollectionState::Ready)
         {
-            break;
+            return col;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    panic!("collection {} never became ready", col.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn localhost_link() {
+    let root = scratch::Scratch::new("link");
+    let profile = Profile::isolated(&root.0.join("state")).unwrap();
+    let keys = std::sync::Arc::new(MemoryStore::default());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // No (first link request), Yes (approve key A), then No for everything else.
+    let confirmer = Scripted {
+        answers: std::sync::Mutex::new([Answer::No, Answer::Yes].into_iter().collect()),
+        asked: asked.clone(),
+    };
+    let (mut c, daemon) = start_paired(&profile, &keys, Box::new(confirmer)).await;
+    let asked_now = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    let col = add_collection(&mut c, &root.0.join("vault")).await;
 
     let link: Value =
         serde_json::from_slice(&std::fs::read(profile.local_link_file()).unwrap()).unwrap();
@@ -309,26 +262,7 @@ async fn localhost_link() {
     );
     assert_eq!(asked_now(), 3);
     // Linking is per collection: key A on a second collection asks again.
-    let vault2 = root.join("vault2");
-    std::fs::create_dir_all(&vault2).unwrap();
-    let col2: CollectionStatus = serde_json::from_value(
-        c.call(Method::COLLECTION_ADD, json!({ "path": vault2 }))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    for _ in 0..500 {
-        let list: Vec<CollectionStatus> =
-            serde_json::from_value(c.call(Method::COLLECTION_LIST, json!({})).await.unwrap())
-                .unwrap();
-        if list
-            .iter()
-            .any(|x| x.id == col2.id && x.state == mdbn_daemon::control::CollectionState::Ready)
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let col2 = add_collection(&mut c, &root.0.join("vault2")).await;
     let prologue2 = mdbn_daemon::pipes::prologue(
         &mdbn_daemon::attest::uuid_bytes(&col2.id).unwrap(),
         &[0; 16],
@@ -347,5 +281,44 @@ async fn localhost_link() {
         !profile.local_link_file().exists(),
         "link file removed at shutdown"
     );
-    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Run in Runtime CI after building the SDK. Both sessions attach to the
+/// isolated daemon's local collection using the one key approved for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by Runtime CI with the built SDK"]
+async fn obsidian_daemon_link_presence_and_room() {
+    let root = scratch::Scratch::new("link-room");
+    let profile = Profile::isolated(&root.0.join("s")).unwrap();
+    let keys = std::sync::Arc::new(MemoryStore::default());
+    let (mut c, daemon) = start_paired(
+        &profile,
+        &keys,
+        Box::new(mdbn_daemon::confirm::Fixed(Answer::Yes)),
+    )
+    .await;
+    let col = add_collection(&mut c, &root.0.join("vault")).await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::process::Command::new("node")
+            .arg("../../packages/sdk/scripts/local-link-room-pair.mjs")
+            .arg(&profile.state_dir)
+            .arg(&col.id)
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await;
+    c.call(Method::SHUTDOWN, json!({})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), daemon)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        status
+            .expect("SDK link clients timed out")
+            .unwrap()
+            .success(),
+        "SDK link clients failed"
+    );
 }

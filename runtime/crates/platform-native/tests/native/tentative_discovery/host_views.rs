@@ -243,6 +243,8 @@ fn write_file(app: &mut App, session: SessionId, id: B16, path: &str, doc: &str,
                 include: None,
                 wait: None,
                 validation: Some(w::intent::Level::Off),
+                source: None,
+                room: None,
             },
         )
         .unwrap();
@@ -395,6 +397,8 @@ fn bases_row_properties_projects_effective_fields_and_types_for_windowed_unwindo
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();
@@ -609,6 +613,8 @@ fn perf_10k_bases_window_and_ordered_contract_query_microbenchmark() {
                 include: None,
                 wait: None,
                 validation: None,
+                source: None,
+                room: None,
             },
         )
         .unwrap();
@@ -658,6 +664,8 @@ fn perf_10k_bases_window_and_ordered_contract_query_microbenchmark() {
                     include: None,
                     wait: None,
                     validation: None,
+                    source: None,
+                    room: None,
                 },
             )
             .unwrap();

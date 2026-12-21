@@ -12,14 +12,13 @@ beforeEach(() => {
   vi.doMock("./App", () => appChunk());
   vi.doMock("./CodeEditor", () => codeEditorChunk());
   document.body.innerHTML = '<div id="root"></div>';
-  vi.stubEnv("VITE_MDBASE_EDITOR_DEMO", "0");
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 
 // Exercise the actual entry's choice and declaration, not a copied selector.
 // SDK registration/authentication and native admission are outside this double.
 describe("native Editor target entry", () => {
-  it("defaults the ordinary non-demo build to production", async () => {
+  it("defaults the ordinary build to production", async () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("VITE_MDBASE_ENV", undefined);
     vi.stubGlobal("location", new URL("https://editor.mdbase.dev"));
@@ -58,23 +57,7 @@ describe("native Editor target entry", () => {
     await expect(import("./main")).rejects.toThrow(/environment/);
     expect(createEditorMdbase).not.toHaveBeenCalled();
   });
-  it("preserves the explicit demo-only E2E entry at loopback without constructing a native SDK", async () => {
-    vi.stubEnv("VITE_MDBASE_ENV", "production");
-    vi.stubEnv("VITE_MDBASE_EDITOR_DEMO", "1");
-    vi.stubGlobal("location", new URL("http://127.0.0.1:42873/?demo=12"));
-    await import("./main");
-    expect(createEditorMdbase).not.toHaveBeenCalled();
-    expect(renderRoot).toHaveBeenCalledOnce();
-  });
-  it.each([["0", "?demo=12"], ["1", ""]])("does not exempt the native entry for demo flag %s and query %s", async (flag, query) => {
-    vi.stubEnv("DEV", false);
-    vi.stubEnv("VITE_MDBASE_ENV", "production");
-    vi.stubEnv("VITE_MDBASE_EDITOR_DEMO", flag);
-    vi.stubGlobal("location", new URL(`http://127.0.0.1:42873/${query}`));
-    await import("./main");
-    expect(createEditorMdbase).not.toHaveBeenCalled();
-    expect(renderRoot).toHaveBeenCalledOnce();
-  });
+
 });
 
 // The SDK double never opens, and the root renders nothing: a chunk requested
@@ -83,13 +66,9 @@ describe("editor chunk preload", () => {
   // A mocked module resolves asynchronously; a refused page gets the same
   // window to (wrongly) request one.
   const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
-  it.each([
-    ["the native SDK", "production", "https://editor.mdbase.dev/", "0"],
-    ["the demo entry", "production", "http://127.0.0.1:42873/?demo=12", "1"],
-  ])("starts the editor chunks before anything renders on %s", async (_entry, environment, href, demo) => {
-    vi.stubEnv("VITE_MDBASE_ENV", environment);
-    vi.stubEnv("VITE_MDBASE_EDITOR_DEMO", demo);
-    vi.stubGlobal("location", new URL(href));
+  it("starts the editor chunks before the native workspace renders", async () => {
+    vi.stubEnv("VITE_MDBASE_ENV", "production");
+    vi.stubGlobal("location", new URL("https://editor.mdbase.dev/"));
     await import("./main");
     await vi.waitFor(() => {
       expect(appChunk).toHaveBeenCalledOnce();

@@ -1,0 +1,4 @@
+## Breaking
+
+- Behaviour change. SDK reads, receipt queries and control calls time out after 30 seconds, submits after 60 seconds, connection and reconnect waits after 90 seconds, and setup and file-consent requests after 120 seconds. Finite application Worker calls use the same budgets through queueing and reply. An explicit longer receipt wait extends the deadline. A timeout reports `outcome_unknown` with the original mutation ID when assigned. Raw partial submits return the supplied IDs in operation order in `mutationIds`. Setup apply returns its `unknown` result with that ID.
+- Managed uploads can continue while they make progress. After two minutes of inactivity, the SDK returns `unavailable` before commit dispatch or `outcome_unknown` after dispatch, with reason `upload_stalled` and the original mutation ID. Post-transfer verification with `files.settle` has its own 30-second default.

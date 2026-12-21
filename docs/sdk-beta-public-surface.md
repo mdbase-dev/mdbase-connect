@@ -1,5 +1,7 @@
 # Candidate beta SDK public surface
 
+> **Historical.** This page describes the retired Connect client. For the current SDK, see [SDK entry points](sdk-entries.md).
+
 Status: implemented beta candidate. The compile-only candidate path is an
 unexported alias of the real root entry point, so consumer fixtures cannot drift
 onto a parallel handwritten interface.

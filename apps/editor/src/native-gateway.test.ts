@@ -1,6 +1,8 @@
+import { NoteSession } from "./note-session";
+import { pendingNoteRequestId } from "./pending-note-mutation";
 import { isMdbaseError, MdbaseError } from "@mdbase-dev/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { editorPermissions } from "./gateway";
+import { editorPermissions, gatewayError } from "./gateway";
 import { CollectionIndexController } from "./collection-index-controller";
 import { FileAssetStore } from "./file-asset-store";
 import { FileInventoryController } from "./file-inventory-controller";
@@ -61,14 +63,35 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(await f.gateway.checkDirectAccess()).toBeNull();
   });
 
-  it("marks a Private collection so the editor keeps its text out of plain browser storage", async () => {
-    const f = await fixture();
+  it("reads delivery and connection notices from the open collection's SDK snapshot", async () => {
+    const { mdbase, connection } = await readyFixture();
+    const ready = mdbase.getSnapshot();
+    if (ready.phase.kind !== "ready" || !ready.sync) throw new Error("Expected an open collection");
+    const offline = { ...ready.sync, connection: "offline", state: "saved_on_device", pending: 1 } as const;
+    let snapshot = { ...ready, sync: offline } as typeof ready;
+    const gateway = new NativeEditorGateway({ ...mdbase, getSnapshot: () => snapshot }, connection);
+    gateways.push(gateway);
+
+    expect(gateway.syncState()).toBe("offline");
+    snapshot = { ...ready, sync: { ...offline, pendingFor: "long" } };
+    expect(gateway.syncState()).toBe("sync_delayed");
+    snapshot = ready;
+    expect(gateway.syncState()).toBe("synced");
+  });
+
+  it("opens a Private note without a plaintext draft checkpoint", async () => {
+    const f = await fixture({}, seedNotes);
     const before = f.gateway.sessionSnapshot();
     expect(before.status === "ready" && before.connection.private).toBeUndefined();
     const snapshot = f.mdbase.getSnapshot();
     f.controls.publishSnapshot({ ...snapshot, collections: snapshot.collections.map((entry) => ({ ...entry, kind: "private" as const })) });
     const after = f.gateway.sessionSnapshot();
     expect(after.status === "ready" && after.connection.private).toBe(true);
+    const lease = await f.gateway.openNote("notes/plan.md");
+    lease.session.setBody("Private edit");
+    await lease.session.keepDraft();
+    expect(lease.session.getSnapshot().checkpoint).toBeUndefined();
+    lease.release();
   });
 
   it("a Viewer grant exposes no write operations or misleading access-update prompts", async () => {
@@ -108,12 +131,13 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const type = { name: "note", path: "_types/note.md", revision: "sha256:test", document: "source" };
     for (const write of [
       () => f.gateway.create({ path: "new.md", title: "New", body: "viewer", properties: {} }),
-      () => f.gateway.restore(base),
+      () => f.gateway.duplicate(base, "copy.md", crypto.randomUUID()),
+      () => f.gateway.restore({ ...base, recordId: crypto.randomUUID(), restoreIntent: crypto.randomUUID() }),
       () => f.gateway.update(base, { body: "viewer" }),
-      () => f.gateway.updateDocument(base.path, "viewer", base.revision),
-      () => f.gateway.updateProperties(base.path, { title: "viewer" }, base.revision),
-      () => f.gateway.rename(base.path, "renamed.md", base.revision),
-      () => f.gateway.delete(base.path, base.revision),
+      () => f.gateway.updateDocument(base, "viewer", base.revision),
+      () => f.gateway.updateProperties(base, { title: "viewer" }, base.revision),
+      () => f.gateway.rename(base, "renamed.md"),
+      () => f.gateway.delete(base, base.revision),
       () => f.gateway.createType("invalid type"),
       () => f.gateway.updateType(type, "invalid type"),
       () => f.gateway.uploadFile("attachments/viewer.txt", new Blob(["viewer"]))
@@ -138,7 +162,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const hello = vi.spyOn(f.client, "hello", "get").mockReturnValue({ ...original, version: { major: 1, minor: 3 }, grant: { role: "viewer", capabilities: ["collection.read"] } });
     f.replica.setOnline(false);
     await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ connection: expect.objectContaining({ role: "viewer" }) })));
-    await expect(f.gateway.updateDocument(base.path, "downgraded", base.revision)).rejects.toMatchObject({ reason: "read_only" });
+    await expect(f.gateway.updateDocument(base, "downgraded", base.revision)).rejects.toMatchObject({ reason: "read_only" });
     expect((await f.gateway.read(base.path)).body).toBe(base.body);
     expect(f.client.ledger.getSnapshot()).toMatchObject({ pending: [], rejected: [] });
     hello.mockReturnValue({ ...original, version: { major: 1, minor: 3 }, grant: { role: "editor", capabilities: ["collection.read", "records.edit"] } });
@@ -279,6 +303,69 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     await expect(f.gateway.describe()).resolves.toMatchObject({ configuration: { settings: null } });
   });
 
+  it("keeps a native save attached to its original unknown receipt", async () => {
+    const f = await fixture({}, seedNotes);
+    const session = new NoteSession(await f.gateway.openNote("notes/plan.md"), () => []);
+    const receipt = vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    try {
+      session.edit({ ...session.draft, body: "A pending edit" });
+      expect((await session.save()).ok).toBe(false);
+      const mutation = session.pendingRequestId;
+      expect(mutation).toBeDefined();
+      expect(f.gateway.pendingNoteMutations()).toHaveLength(0);
+      expect((await session.save()).ok).toBe(true);
+      expect(receipt.mock.calls.map(([id]) => id)).toEqual([mutation, mutation]);
+      expect(session.pendingRequestId).toBeUndefined();
+    } finally { session.release(); }
+  });
+
+  it("recognizes a native not-found on reread without a watch notification", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    const session = new NoteSession(await f.gateway.openNote(base.path), () => []);
+    try {
+      f.replica.deleteElsewhere(base.path);
+      await expect(session.sync()).rejects.toBeDefined();
+      expect(session.deletedElsewhere).toBe(true);
+    } finally { session.release(); }
+  });
+
+  it("identifies an unconfirmed native rename for exact recovery", async () => {
+    const f = await fixture({}, seedNotes);
+    const base = await f.gateway.read("notes/plan.md");
+    vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => ({ mutation, state: "unknown" }));
+    const error: unknown = await f.gateway.rename(base, "notes/final.md").catch(error => error);
+    const [mutation] = f.gateway.pendingNoteMutations();
+    expect(mutation).toBeDefined();
+    expect(pendingNoteRequestId(error)).toBe(mutation!.requestId);
+  });
+
+  it("refreshes the exact deferred note after its receipt settles without a fresh watch batch", async () => {
+    const f = await fixture({ confirmDelayMs: null }, seedNotes);
+    const watch = f.client.watchChanges.bind(f.client);
+    vi.spyOn(f.client, "watchChanges").mockImplementation((_callback, options) => watch(() => {}, options));
+    const observation = f.gateway.observe();
+    try {
+      await observation.ready;
+      const changed = vi.fn();
+      observation.subscribeChanges(changed);
+      const plan = await f.gateway.read("notes/plan.md");
+      f.replica.setOnline(false);
+      const local = await f.gateway.update(plan, { body: "Offline edit" });
+      expect(local.pendingSync).toBe(true);
+      f.replica.setOnline(true);
+      await vi.waitFor(() => expect(f.client.ledger.getSnapshot().saveState).toBe("saving"));
+      expect(changed).not.toHaveBeenCalled();
+      f.replica.confirmAll();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "record.updated", path: plan.path
+      })));
+      const confirmed = await f.gateway.read(plan.path);
+      expect(confirmed.pendingSync).toBeUndefined();
+      expect(confirmed.body).toBe("Offline edit");
+    } finally { observation.close(); }
+  });
+
   it("indexes complete native pages and reports exact record changes from the SDK watch", async () => {
     const f = await fixture({}, seedNotes);
     const observation = f.gateway.observe();
@@ -294,12 +381,12 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(observation.getSnapshot().total).toBe(3);
     expect(changes).toContainEqual({ source: "native", kind: "record.created", path: "notes/draft.md", revision: created.revision });
 
-    const renamed = await f.gateway.rename("notes/draft.md", "notes/final.md", created.revision);
+    const renamed = await f.gateway.rename(created, "notes/final.md");
     await settled(observation, (snapshot) => snapshot.records.some((record) => record.path === "notes/final.md")
       && !snapshot.records.some((record) => record.path === "notes/draft.md"));
     expect(changes).toContainEqual({ source: "native", kind: "record.renamed", from: "notes/draft.md", to: "notes/final.md", revision: renamed.revision });
 
-    await f.gateway.delete("notes/final.md", renamed.revision);
+    await f.gateway.delete(renamed, renamed.revision);
     await settled(observation, (snapshot) => !snapshot.records.some((record) => record.path === "notes/final.md"));
     expect(observation.getSnapshot().total).toBe(2);
     expect(changes).toContainEqual({ source: "native", kind: "record.deleted", path: "notes/final.md" });
@@ -322,7 +409,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
       await vi.waitFor(() => expect(index.getSnapshot().notes).toHaveLength(4));
       expect(index.getSnapshot().total).toBe(4);
 
-      await f.gateway.delete(first.path, first.revision);
+      await f.gateway.delete(first, first.revision);
       await vi.waitFor(() => expect(index.getSnapshot().notes).toHaveLength(3));
       expect(index.getSnapshot().total).toBe(3);
       await index.reload();
@@ -413,6 +500,23 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect(new Set(asked)).toEqual(new Set(['file.hasTag("inlinemarker")']));
   });
 
+  it("keeps incomplete backlinks out of the Linked from panel", async () => {
+    const f = await fixture({}, seedNotes);
+    const backlinks = vi.spyOn(f.connection.records, "backlinks");
+    backlinks.mockResolvedValueOnce({ backlinks: [], cursor: "more", complete: true, asOf: 1 });
+    backlinks.mockResolvedValueOnce({ backlinks: [], complete: false, asOf: 1 });
+    await expect(f.gateway.backlinks("notes/plan.md")).rejects.toThrow();
+    expect(backlinks).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not confirm a missing link while its target could still be arriving", async () => {
+    const f = await fixture({}, seedNotes);
+    vi.spyOn(f.connection.records, "resolveLinks").mockResolvedValueOnce({
+      resolutions: [{ kind: "not_found" }], complete: false, asOf: 1
+    });
+    await expect(f.gateway.resolveLinks("notes/plan.md", ["[[target]]"])).rejects.toThrow();
+  });
+
   it("reports the properties a backlink is written in, each once", async () => {
     const f = await fixture({}, replica => {
       replica.seed({ path: "notes/target.md", types: ["note"], frontmatter: {}, body: "# Target" });
@@ -495,6 +599,29 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     observation.close();
   });
 
+  it.each(["confirmed", "refused"] as const)("reconciles a %s native note deletion with the next collection read", async outcome => {
+    const { gateway } = await fixture({}, seedNotes);
+    const index = new CollectionIndexController(gateway);
+    const path = "notes/plan.md";
+    try {
+      await index.reload();
+      const base = await gateway.read(path);
+      const removal = index.stageRemoval(path);
+      if (outcome === "confirmed") {
+        await gateway.delete(base, base.revision);
+        removal?.commit();
+        await index.reload();
+        expect(index.getSnapshot().notes.map(note => note.path)).toEqual(["notes/ideas.md"]);
+      } else {
+        const revised = await gateway.updateDocument(base, "---\ntitle: Revised plan\n---\nPlan", base.revision);
+        await expect(gateway.delete(base, base.revision)).rejects.toThrow();
+        await index.reload();
+        removal?.rollback();
+        expect(index.getSnapshot().notes.find(note => note.path === path)?.revision).toBe(revised.revision);
+      }
+    } finally { index.reset(); }
+  });
+
   it("an upserted note is published once, not again when it commits", async () => {
     const f = await fixture({}, seedNotes);
     const index = new CollectionIndexController(f.gateway);
@@ -516,7 +643,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     try {
       await index.reload();
       const base = await f.gateway.read("notes/plan.md");
-      const saved = await f.gateway.updateDocument(base.path, `${base.document}\nA saved line.\n`, base.revision);
+      const saved = await f.gateway.updateDocument(base, `${base.document}\nA saved line.\n`, base.revision);
       // A native save waits for its receipt and readback; the watch reread lands first.
       for (let i = 0; i < 100 && index.getSnapshot().notes.find((note) => note.path === base.path)?.revision !== saved.revision; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -552,7 +679,8 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
 
     f.replica.editElsewhere(plan, { body: "# Plan, revised\n" });
     await f.gateway.create({ title: "Draft", body: "Draft body", path: "notes/draft.md", properties: {} });
-    await f.gateway.delete("notes/ideas.md", (await f.gateway.read("notes/ideas.md")).revision);
+    const ideasNote = await f.gateway.read("notes/ideas.md");
+    await f.gateway.delete(ideasNote, ideasNote.revision);
     const draft = (await f.client.find({ path: "notes/draft.md" }))!;
     const revisedPlan = (await f.client.find(plan))!;
     deliver({ cursor: "fixture", reset: false, changes: [plan, draft.id, ideas].map((id, version) => ({ id, path: "", kind: "put" as const, version })) });
@@ -638,6 +766,36 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     observation.close();
   });
 
+  it("explains an incomplete note list when uploads interrupt consecutive scans", async () => {
+    const f = await fixture({ fileFolders: ["attachments"] }, replica => {
+      for (let i = 0; i < 2000; i++) {
+        replica.seed({ path: `notes/${i}.md`, body: "" });
+      }
+    });
+    const query = f.client.query.bind(f.client);
+    let uploads = 0;
+    vi.spyOn(f.client, "query").mockImplementation(async (request, options) => {
+      if (request.cursor && uploads < 2) {
+        uploads++;
+        await f.gateway.uploadFile(`attachments/${uploads}.bin`, new Uint8Array([uploads]));
+      }
+      return query(request, options);
+    });
+    const index = new CollectionIndexController(f.gateway, gatewayError);
+    try {
+      await expect(index.reload()).rejects.toMatchObject({ code: "invalid_request", reason: "cursor_stale" });
+      expect(uploads).toBe(2);
+      expect(index.getSnapshot().notes.length).toBeGreaterThan(0);
+      expect(index.getSnapshot().notes.length).toBeLessThan(2000);
+      expect(index.getSnapshot().structureError).toBe("The collection changed while its notes were loading. Reload to try again.");
+      await index.reload();
+      expect(index.getSnapshot().notes).toHaveLength(2000);
+      expect(index.getSnapshot().structureError).toBeUndefined();
+    } finally {
+      index.reset();
+    }
+  });
+
   it("keeps complete metadata when the optional body upgrade fails", async () => {
     const f = await fixture({}, seedNotes);
     const observation = f.gateway.observe();
@@ -718,7 +876,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const index = new CollectionIndexController(f.gateway);
     const files = new FileInventoryController(f.gateway);
     const input = { phase: "ready", index, files, assets: new FileAssetStore(f.gateway),
-      refreshCachedNote: vi.fn(async () => {}), noteDeleted: vi.fn(), refreshDescription: vi.fn(async () => {}),
+      refreshDescription: vi.fn(async () => {}),
       setConnectionState: vi.fn(), setConnectionIssue: vi.fn(), setNotice: vi.fn() };
     const hook = renderHook(() => useCollectionWatch(input));
     const paths = () => files.getSnapshot().files.map(file => file.path);
@@ -771,7 +929,7 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     const source = new Uint8Array([0, 104, 105, 0]).subarray(1, 3);
     const file = await f.gateway.uploadFile("attachments/hi.txt", source, { transferId, onProgress: progress });
     expect(upload).toHaveBeenCalledTimes(1);
-    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: expect.any(AbortSignal) }));
+    expect(upload).toHaveBeenCalledWith("attachments/hi.txt", source, expect.objectContaining({ transferId, signal: undefined }));
     expect(file).toMatchObject({ path: "attachments/hi.txt", size: 2 });
     expect(await (await f.gateway.readFile(file)).text()).toBe("hi");
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", transferredBytes: 2, totalBytes: 2 }));
@@ -798,6 +956,74 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     expect((await f.client.awaitReceipt(thirdWrite.mutationId)).mutation).toBe(thirdWrite.mutationId);
   });
 
+  it("finishes a native upload that progresses for more than 45 seconds", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    const source = new Uint8Array(2 * 1024 * 1024);
+    const progress = vi.fn();
+    vi.useFakeTimers();
+    // Native AbortSignal.timeout uses a host clock outside Vitest's fake timers.
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const releases: Array<() => void> = [];
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "upload_chunk") {
+        await new Promise<void>(resolve => releases.push(resolve));
+        options?.signal?.throwIfAborted();
+      }
+      return request(method, params, options);
+    });
+    try {
+      const done = vi.fn();
+      void f.gateway.uploadFile("attachments/slow.bin", source, { onProgress: progress }).then(done, done);
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[0]!();
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: 1024 * 1024 })));
+      await vi.advanceTimersByTimeAsync(25_000);
+      releases[1]!();
+      await vi.waitFor(() => expect(done).toHaveBeenCalled());
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ path: "attachments/slow.bin", size: source.byteLength }));
+      expect(progress).toHaveBeenCalledWith(expect.objectContaining({ transferredBytes: source.byteLength }));
+    } finally { deadline.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it("stops waiting on an idle upload while its original SDK transfer can still finish", async () => {
+    const f = await fixture();
+    const transfer = f.client.currentSession();
+    const request = transfer.request.bind(transfer);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let submitting = false;
+    vi.spyOn(transfer, "request").mockImplementation(async (method, params, options) => {
+      if (method === "commit_upload") { submitting = true; await gate; }
+      return request(method, params, options);
+    });
+    const upload = vi.spyOn(f.client.files, "upload");
+    vi.useFakeTimers();
+    try {
+      const outcome = vi.fn();
+      void f.gateway.uploadFile("attachments/stalled.txt", new Uint8Array([1])).then(outcome, outcome);
+      await vi.waitFor(() => expect(submitting).toBe(true));
+      await vi.advanceTimersByTimeAsync(45_001);
+      expect(outcome).toHaveBeenCalledWith(expect.objectContaining({
+        code: "outcome_unknown", mutationId: upload.mock.calls[0]![2]!.mutationId
+      }));
+      release();
+      const write = await upload.mock.results[0]!.value;
+      const confirmed = vi.fn();
+      void outcome.mock.calls[0]![0].confirmation.then(confirmed, confirmed);
+      await vi.waitFor(() => expect(confirmed).toHaveBeenCalledWith(expect.objectContaining({
+        fileId: write.fileId, path: "attachments/stalled.txt", size: 1
+      })));
+      expect(upload).toHaveBeenCalledTimes(1);
+    } finally { release(); vi.useRealTimers(); }
+  });
+
   it("handles an abort before the first upload race observes it", async () => {
     const f = await fixture();
     const controller = new AbortController();
@@ -812,15 +1038,13 @@ describe("NativeEditorGateway over the public SDK (MemoryReplica, not LAB)", () 
     await new Promise<void>(resolve => setImmediate(resolve));
   });
 
-  it("maps native preflight rewrites and broken links", async () => {
+  it("maps native rename preflight rewrites", async () => {
     const f = await fixture({}, (replica) => {
       replica.seed({ path: "notes/target.md", body: "Target\n" });
       replica.seed({ path: "notes/source.md", body: "See [[target]]\n" });
     });
     const target = await f.gateway.read("notes/target.md");
-    const rename = await f.gateway.preflightRename("notes/target.md", "notes/moved.md", target.revision);
+    const rename = await f.gateway.preflightRename(target, "notes/moved.md");
     expect(rename.affectedPaths).toEqual(["notes/source.md"]);
-    const removal = await f.gateway.preflightDelete("notes/target.md", target.revision);
-    expect(removal.brokenLinkPaths).toEqual(["notes/source.md"]);
   });
 });

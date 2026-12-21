@@ -661,6 +661,20 @@ pub(crate) fn open_item_bytes_bounded(
     super::seal::open_with_salt_bounded(key, &salt.0, &aad, &item.body.0, max_plain)
 }
 
+/// Open an ephemeral stream message (`sealed-envelope.md` §9) from its exact
+/// received bytes. Ephemeral messages are sealed without compression, so a
+/// DEFLATE frame is refused, and nothing larger than `max_plain` opens.
+pub(crate) fn open_ephemeral_bytes(
+    key: &[u8; 32],
+    raw: &[u8],
+    max_plain: usize,
+) -> Result<Vec<u8>, CryptoError> {
+    let item = Item::from_bytes(raw).map_err(|_| CryptoError::Open)?;
+    let salt = item.salt.ok_or(CryptoError::Open)?;
+    let aad = aad_from_bytes(raw)?;
+    super::seal::open_with_salt_stored(key, &salt.0, &aad, &item.body.0, max_plain)
+}
+
 #[cfg(test)]
 #[path = "raw_metadata_tests.rs"]
 mod metadata_tests;

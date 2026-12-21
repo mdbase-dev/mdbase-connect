@@ -247,6 +247,50 @@ enum Source {
     Layered(mdbn_core::state::StoredRecord, Option<RecordPosition>),
 }
 
+/// Evaluate a hydrated candidate once, using Core for defaults, file fields
+/// and selection values. A residual lookahead never retains selection values.
+fn evaluated_view(
+    catalog: &mdbn_core::types::Catalog,
+    plan: &QueryPlan,
+    env: &QueryEnv,
+    include: &Include,
+    row: &RecordRow,
+    retained_left: &mut u64,
+    lookahead: bool,
+) -> ApiResult<Option<RecordView>> {
+    let doc = mdbn_core::doc::Document::parse_at(&row.path, &row.doc);
+    let types = catalog.membership(&row.path, doc.frontmatter()).types;
+    let evaluated = plan.evaluate(
+        &QueryRecord {
+            path: &row.path,
+            types: &types,
+            frontmatter: doc.frontmatter(),
+            body: Some(doc.body()),
+            mtime: row.mtime,
+        },
+        env,
+        None,
+    );
+    if evaluated.verdict != Verdict::Match {
+        return Ok(None);
+    }
+    let mut view = parsed_record_view(
+        catalog,
+        &row.id,
+        &row.path,
+        &doc,
+        types,
+        (row.modified_seq, row.mtime),
+        false,
+        include,
+    );
+    if !plan.query.select.is_empty() && !lookahead {
+        super::client::projected_query::retain_match(retained_left, &evaluated)?;
+        view.values = Some(convert::wmap(&evaluated.values));
+    }
+    Ok(Some(view))
+}
+
 impl<S: Store> Replica<S> {
     /// One page of a query whose `where` the index cannot express (a body
     /// search), on a host whose per-record scan has a request budget.
@@ -322,6 +366,7 @@ impl<S: Store> Replica<S> {
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut budget = QueryBudget::new(MAX_SELECTED as u32, MAX_BYTES);
         let mut records = Vec::new();
+        let mut retained_left = MAX_BYTES;
         let mut read = 0;
         let mut full = false;
         // Read in small chunks so a page that fills early reads little more.
@@ -343,25 +388,21 @@ impl<S: Store> Replica<S> {
             }
             for id in &ids {
                 let row = by_id.remove(id).expect("hydrated above");
-                let doc = mdbn_core::doc::Document::parse_at(&row.path, &row.doc);
-                let types = catalog.membership(&row.path, doc.frontmatter()).types;
-                let record = QueryRecord {
-                    path: &row.path,
-                    types: &types,
-                    frontmatter: doc.frontmatter(),
-                    body: Some(doc.body()),
-                    mtime: row.mtime,
-                };
-                if plan.matches(&record, env) == Verdict::Match {
+                if let Some(view) = evaluated_view(
+                    catalog,
+                    plan,
+                    env,
+                    include,
+                    &row,
+                    &mut retained_left,
+                    records.len() == limit,
+                )? {
                     if records.len() == limit {
                         // A further match: the next page starts with it.
                         full = true;
                         break 'chunks;
                     }
-                    let position = (row.modified_seq, row.mtime);
-                    records.push(parsed_record_view(
-                        catalog, &row.id, &row.path, &doc, types, position, false, include,
-                    ));
+                    records.push(view);
                 }
                 read += 1;
             }
@@ -610,7 +651,7 @@ impl<S: Store> Replica<S> {
             return Ok(Err(Decline::Installing));
         }
         if !q.projections.is_empty()
-            || !q.select.is_empty()
+            || (!q.select.is_empty() && window_mode != Window::BudgetBounded)
             || !q.group_by.is_empty()
             || !q.summaries.is_empty()
         {
@@ -846,7 +887,24 @@ impl<S: Store> Replica<S> {
         self.trace_query("project_start");
         // A merged keyset page ends at its last record, confirmed or layered.
         let mut merged_frontier = None;
-        let records: Vec<RecordView> = if layered.is_empty() {
+        let records: Vec<RecordView> = if !q.select.is_empty() {
+            let mut retained_left = MAX_BYTES;
+            ids.iter()
+                .map(|id| {
+                    let row = by_id.remove(id).ok_or_else(|| {
+                        ErrorCode::Unavailable
+                            .err_with_reason("query_index_stale", "missing selected record")
+                    })?;
+                    evaluated_view(catalog, plan, env, include, &row, &mut retained_left, false)?
+                        .ok_or_else(|| {
+                            ErrorCode::Unavailable.err_with_reason(
+                                "query_index_stale",
+                                "selected record no longer matches",
+                            )
+                        })
+                })
+                .collect::<ApiResult<_>>()?
+        } else if layered.is_empty() {
             ids.iter()
                 .filter_map(|id| by_id.remove(id))
                 .map(|r| confirmed_view(&r))

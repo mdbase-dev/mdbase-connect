@@ -5,6 +5,10 @@
 //!   pushes of that collection are dropped and one `head` push with the latest head
 //!   stays: a head is idempotent state, so nothing is lost; the replica reads.
 //! - Ephemeral messages have their own 256 KiB budget and drop oldest first.
+//! - Stream membership events are never dropped: a session that missed a
+//!   `left` would never correct it. They have their own 256 KiB budget; a
+//!   connection that falls further behind than that is closed instead
+//!   ([`Outbox::overflowed`]), and its client joins again from a fresh one.
 
 use std::collections::VecDeque;
 
@@ -13,7 +17,7 @@ use mdbn_wire::log_service::{LsFrame, LsPush};
 use mdbn_wire::schema::Wire;
 
 use crate::hub::{Push, PushClass};
-use crate::limits::{EPH_BUFFER_BYTES, PUSH_QUEUE_BYTES};
+use crate::limits::{EPH_BUFFER_BYTES, MEMBERSHIP_QUEUE_BYTES, PUSH_QUEUE_BYTES};
 
 #[derive(Debug)]
 struct Queued {
@@ -28,6 +32,8 @@ pub struct Outbox {
     q: VecDeque<Queued>,
     log_bytes: usize,
     eph_bytes: usize,
+    membership_bytes: usize,
+    overflowed: bool,
     /// Pushes dropped or coalesced so far (observability).
     pub dropped: u64,
 }
@@ -61,6 +67,9 @@ impl Outbox {
 
     /// Queue a push, applying the budgets.
     pub fn push(&mut self, p: &Push) {
+        if self.overflowed {
+            return;
+        }
         let bytes = encode(&p.push);
         let col = collection_of(&p.push);
         match p.class {
@@ -78,6 +87,13 @@ impl Outbox {
                     self.dropped += 1;
                 }
                 self.eph_bytes += bytes.len();
+            }
+            PushClass::Membership => {
+                if self.membership_bytes + bytes.len() > MEMBERSHIP_QUEUE_BYTES {
+                    self.overflowed = true;
+                    return;
+                }
+                self.membership_bytes += bytes.len();
             }
             PushClass::Items | PushClass::State => {
                 if self.log_bytes + bytes.len() > PUSH_QUEUE_BYTES {
@@ -123,10 +139,17 @@ impl Outbox {
         let e = self.q.pop_front()?;
         match e.class {
             Some(PushClass::Ephemeral) => self.eph_bytes -= e.bytes.len(),
-            Some(_) => self.log_bytes -= e.bytes.len(),
+            Some(PushClass::Items | PushClass::State) => self.log_bytes -= e.bytes.len(),
+            Some(PushClass::Membership) => self.membership_bytes -= e.bytes.len(),
             None => {}
         }
         Some(e.bytes)
+    }
+
+    /// A membership event did not fit: the connection must close, because
+    /// a push it can no longer be sent was lost. Nothing more is queued.
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// Queued frames.

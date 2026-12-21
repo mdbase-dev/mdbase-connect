@@ -179,6 +179,8 @@ fn verified_legacy_blob_source_uses_the_same_frozen_provider_and_assessment() {
             include: None,
             wait: None,
             validation: None,
+            source: None,
+            room: None,
         },
     )
     .unwrap();

@@ -9,11 +9,16 @@ import { nonceFromHex, nonceRefusal, SpareNonces } from "./spare-nonces.js";
 
 const MAX_FRAME = 16 * 1024 * 1024, MAX_OBJECT = 9 * 1024 * 1024;
 const METHODS = new Set(["append", "read", "head", "subscribe", "unsubscribe", "put_object", "get_object", "has_objects", "put_snapshot", "get_snapshot", "endorse_snapshot", "stream_join", "stream_leave", "stream_send"]);
+/** Ephemeral stream calls: a stream membership belongs to a connection, and
+ * unary HTTPS has none, so these go to the push socket (`setStreamRoute`). */
+const STREAM_METHODS = new Set(["stream_join", "stream_leave", "stream_send"]);
 const FORBIDDEN = new Set(["host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "expect", "range", "cookie", "authorization", "proxy-authorization", "origin", "referer", "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "date", "dnt", "permissions-policy", "set-cookie", "via"]);
 const utf8 = new TextEncoder();
 type MapValue = Map<CborValue, CborValue>;
 export class AppHttpLogError extends Error {
-  constructor(readonly reason: "binding" | "fenced" | "shape" | "unavailable" | "integrity" | AppServerOutcome, readonly server?: AppServerProblem) { super(`app log transport: ${reason}`); this.name = "AppHttpLogError"; }
+  /** `no_stream`: a stream call had no live push socket to travel on or got no
+   * answer there. It says nothing about the HTTPS path to the log. */
+  constructor(readonly reason: "binding" | "fenced" | "shape" | "unavailable" | "integrity" | "no_stream" | AppServerOutcome, readonly server?: AppServerProblem) { super(`app log transport: ${reason}`); this.name = "AppHttpLogError"; }
 }
 const error = (reason: AppHttpLogError["reason"]) => new AppHttpLogError(reason);
 /** A domain-specific proof, never a generic device signer reachable by grant clients. */
@@ -88,6 +93,8 @@ function proof(endpoint: number | bigint, originalCallId: bigint, method: string
   const digest = sha256(pre); pre.fill(0);
   return Object.freeze({ endpoint, originalCallId, frame: frame.slice(), token, method, path: "/v1/rpc", collection, nonce: nonce.slice(), bodyHash, tokenHash, digest });
 }
+/** Sends one stream call frame on the push socket and resolves with its response frame. */
+export type AppLogStreamRoute = (frame: Uint8Array, options: { signal: AbortSignal }) => Promise<Uint8Array>;
 interface Request { id: bigint; method: string; params: MapValue }
 interface Direct { url: string; headers: Headers; expires: number }
 
@@ -108,6 +115,10 @@ export class AppHttpLogTransport implements AppLogTransport {
   private readonly spares: SpareNonces;
   private responseId = 0;
   private readonly receiving = new Map<number, number>();
+  private streams: AppLogStreamRoute | null = null;
+  /** HOST ONLY: the push socket of this same authenticated generation, or null
+   * when there is none. Stream calls fail as unanswered without it. */
+  setStreamRoute(route: AppLogStreamRoute | null): void { this.streams = route; }
   /** Only active logical sends, with bytes admitted under the existing body /
    * range caps. Provisional network activity, never authenticated sync progress. */
   responseProgress(): readonly { id: number; bytes: number }[] {
@@ -200,7 +211,7 @@ export class AppHttpLogTransport implements AppLogTransport {
     const raw = await this.read(nr, 128, signal, receive);
     try { this.check(signal); const nonce = nonceFromHex(new TextDecoder("utf-8", { fatal: true }).decode(raw).trim()); if (!nonce) throw error("shape"); return nonce; } finally { raw.fill(0); }
   }
-  private async rpc(frame: Uint8Array, method: string, id: bigint, signal: AbortSignal, receive: (bytes: number) => void, originalId = id, allowSpare = true): Promise<Uint8Array> {
+  private async rpc(frame: Uint8Array, method: string, id: bigint, signal: AbortSignal, receive: (bytes: number) => void, originalId = id, allowSpare = true): Promise<{ bytes: Uint8Array; response: MapValue }> {
     this.check(signal); const token = await this.authority.accessToken({ signal }); this.check(signal);
     if (typeof token !== "string" || !token || token.length > 16 * 1024 || /[\r\n]/.test(token)) throw error("shape");
     // Steady state: the previous response's piggybacked nonce, so one request per RPC.
@@ -217,11 +228,11 @@ export class AppHttpLogTransport implements AppLogTransport {
       if (r.status === 401) this.authority.invalidateToken?.(token);
       if (!r.ok) throw await this.refusal(r, signal, receive);
       const reply = await this.read(r, method === "append" ? 64 * 1024 : MAX_FRAME, signal, receive);
-      let refused: boolean;
-      try { this.check(signal); refused = nonceRefusal(this.response(reply, id)); } catch (e) { reply.fill(0); throw e; }
+      let response: MapValue;
+      try { this.check(signal); response = this.response(reply, id); } catch (e) { reply.fill(0); throw e; }
       // A refused spare (clock skew, or reused) was rejected before dispatch: retry once fresh.
-      if (spare && refused) { reply.fill(0); return await this.rpc(frame, method, id, signal, receive, originalId, false); }
-      return reply;
+      if (spare && nonceRefusal(response)) { reply.fill(0); return await this.rpc(frame, method, id, signal, receive, originalId, false); }
+      return { bytes: reply, response };
     } finally { signature?.fill(0); p.frame.fill(0); p.nonce.fill(0); p.bodyHash.fill(0); p.tokenHash.fill(0); p.digest.fill(0); }
   }
   private direct(value: CborValue | undefined, checksum: Uint8Array): Direct {
@@ -294,14 +305,24 @@ export class AppHttpLogTransport implements AppLogTransport {
       frame = call.frame.slice(); sidecar = call.sidecar?.slice() ?? null;
       const request = this.request(frame);
       if (sidecar && request.method !== "put_object") throw error("shape");
+      if (STREAM_METHODS.has(request.method)) {
+        const route = this.streams;
+        if (!route) throw error("no_stream");
+        try { reply = await route(frame, options); } catch { throw error(options.signal.aborted || !this.isCurrent() ? "fenced" : "no_stream"); }
+        this.check(options.signal);
+        this.response(reply, request.id);
+        const out = reply; reply = null; return out;
+      }
       if (request.method === "put_object") {
         const size = number(request.params.get(3), MAX_OBJECT), ck = bytes(request.params.get(4), 32), inline = request.params.get(5);
         if (size === 0 || (sidecar !== null && (inline !== undefined || sidecar.length <= 1024 * 1024)) || (sidecar === null && size > 1024 * 1024)) throw error("shape");
         const body = sidecar ?? bytes(inline);
         if (body.length !== size || !equal(sha256(body), ck)) throw error("integrity");
       }
-      reply = await this.rpc(frame, request.method, request.id, options.signal, receive); this.check(options.signal);
-      const response = this.response(reply, request.id);
+      const result = await this.rpc(frame, request.method, request.id, options.signal, receive);
+      reply = result.bytes;
+      this.check(options.signal);
+      const response = result.response;
       if (response.has(3)) { const result = reply; reply = null; return result; }
       if (request.method === "put_object") {
         const result = map(response.get(2)), status = result.get(0);
@@ -317,10 +338,10 @@ export class AppHttpLogTransport implements AppLogTransport {
         const committed = await this.rpc(commit, "commit_object", id, options.signal, receive, request.id);
         try {
           this.check(options.signal);
-          const c = this.response(committed, id), result = c.get(2);
+          const c = committed.response, result = c.get(2);
           if (c.has(3) || !(result instanceof Map) || result.size !== 1 || (result as Map<number, CborValue>).get(0) !== true) throw error("unavailable");
         }
-        finally { committed.fill(0); }
+        finally { committed.bytes.fill(0); }
         const normalized = new Map(result); normalized.delete(1); normalized.set(0, 0);
         response.set(2, struct(normalized)); return encode(struct(response));
       }

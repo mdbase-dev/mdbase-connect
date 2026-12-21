@@ -143,7 +143,7 @@ const REFUSALS: Record<string, [number, string]> = {
 function refuse(reply: FastifyReply, error: unknown) {
   if (error instanceof CreateError && REFUSALS[error.code]) {
     const [status, message] = REFUSALS[error.code]!;
-    return reply.code(status).send(apiError(error.code, message));
+    return reply.code(status).send(apiError(error.code, message, error.details));
   }
   if (error instanceof CreateError && error.status !== 503 || error instanceof ServiceDeviceError) {
     return reply.code(409).send(apiError("starter_unavailable", REFUSALS.starter_unavailable![1]));

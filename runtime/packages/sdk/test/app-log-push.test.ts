@@ -114,4 +114,56 @@ describe("log push channel",()=>{
     expect(d.push.available).toBe(false);
     d.push.nudge();expect(d.push.available).toBe(true);
   });
+  it("carries the replica's stream calls once live and hands back the raw answer; IDs 1 and 2 are the replica's then",async()=>{
+    const c=channel();c.push.start();await vi.waitFor(()=>expect(FakeSocket.all).toHaveLength(1));
+    const socket=FakeSocket.all[0]!,signal=new AbortController().signal;
+    const call=(id:number|bigint,method="stream_join")=>encode(new Map<number,CborValue>([[0,0],[1,id],[2,method],[3,new Map<number,CborValue>([[0,new Uint8Array(16)],[1,new Uint8Array(16).fill(5)]])]]));
+    // Not before the subscription: there is no membership to speak of yet.
+    await expect(c.push.request(call(7),{signal})).rejects.toThrow("not live");
+    await subscribed(socket);
+    // The replica numbers its own calls: 1 and 2 are not hello and subscribe any more.
+    const first=c.push.request(call(1),{signal}),second=c.push.request(call(2,"stream_send"),{signal}),big=c.push.request(call(2n**63n),{signal});
+    expect(socket.requests().slice(2).map(r=>[r.get(1),r.get(2)])).toEqual([[1,"stream_join"],[2,"stream_send"],[2n**63n,"stream_join"]]);
+    socket.reply(2,new Map<number,CborValue>([[0,1]]));
+    socket.refuse(1,"rate_limited","sessions_per_stream");
+    socket.onmessage?.({data:encode(new Map<number,CborValue>([[0,1],[1,2n**63n],[2,new Map<number,CborValue>([[0,[]]])]])).buffer});
+    const frames=(await Promise.all([first,second,big])).map(b=>decode(b) as Frame);
+    expect(frames.map(f=>f.get(1))).toEqual([1,2,2n**63n]);
+    expect((frames[0]!.get(3) as Frame).get(0)).toBe("rate_limited");
+    expect(c.push.live).toBe(true);expect(c.lives).toEqual([true]);expect(socket.closed).toBe(null);
+    // An answer nobody is waiting for, and a stream push, change nothing here.
+    socket.reply(99,new Map());
+    socket.push("stream_event",new Map<number,CborValue>([[0,new Uint8Array(16)]]));
+    expect(c.pushes.map(p=>p.get(1))).toEqual(["head","stream_event"]);
+    // Only stream calls, and only one per ID.
+    await expect(c.push.request(call(3,"append"),{signal})).rejects.toThrow("call");
+    const open=c.push.request(call(4),{signal});
+    await expect(c.push.request(call(4),{signal})).rejects.toThrow("call");
+    socket.reply(4,new Map<number,CborValue>([[0,[]]]));await open;
+  });
+  it("a stream call the socket loses, never answers or that is aborted rejects; the socket is not retried for it",async()=>{
+    vi.useFakeTimers({shouldAdvanceTime:true});
+    const c=channel();c.push.start();await vi.waitFor(()=>expect(FakeSocket.all).toHaveLength(1));
+    const socket=FakeSocket.all[0]!;await subscribed(socket);
+    const call=(id:number)=>encode(new Map<number,CborValue>([[0,0],[1,id],[2,"stream_send"],[3,new Map<number,CborValue>([[0,new Uint8Array(16)]])]]));
+    const stop=new AbortController();
+    const aborted=c.push.request(call(1),{signal:stop.signal});stop.abort();
+    await expect(aborted).rejects.toThrow("aborted");
+    const silent=c.push.request(call(2),{signal:new AbortController().signal});
+    const unanswered=expect(silent).rejects.toThrow("no reply");
+    await vi.advanceTimersByTimeAsync(10_000);await unanswered;
+    expect(c.push.live).toBe(true);expect(socket.closed).toBe(null);
+    // A late answer to the call that timed out is nobody's.
+    socket.reply(2,new Map<number,CborValue>([[0,1]]));
+    const lost=c.push.request(call(3),{signal:new AbortController().signal});
+    const dropped=expect(lost).rejects.toThrow("lost");
+    socket.serverClose(1006);await dropped;
+    expect(c.lives).toEqual([true,false]);
+    await expect(c.push.request(call(4),{signal:new AbortController().signal})).rejects.toThrow("not live");
+    // The next socket starts over: its ID 1 is its hello again.
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(()=>expect(FakeSocket.all).toHaveLength(2));
+    await subscribed(FakeSocket.all[1]!);
+    expect(c.lives).toEqual([true,false,true]);
+  });
 });

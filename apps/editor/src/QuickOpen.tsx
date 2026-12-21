@@ -6,6 +6,7 @@ import { shortcutLabel, type Command } from "@mdbase-dev/ui/command-palette";
 import { noteTitle, notesByPath } from "./note";
 import type { NoteSummary } from "./model";
 import { searchNoteResults, searchTextRanges, type NoteSearchEntry, type NoteSearchResult } from "./note-search";
+import type { NotePassage } from "./code-editor-reveal";
 import { SearchMatchText } from "./SearchMatchText";
 import { commandDefinitions, commandShortcuts, filterCommands, rememberCommand, useShortcuts, type CommandDefinition, type CommandId, type EditorCommand } from "./editor-commands";
 
@@ -15,9 +16,9 @@ export function quickOpenResults({ notes, getSearchIndex, recentPaths, types, co
   recentPaths: string[];
   types: CollectionTypeDescriptor[];
   commands: EditorCommand[];
-  onSelect: (path: string) => void;
+  onSelect: (path: string, passage?: NotePassage) => void;
   /** Shift+Enter's alternative to `onSelect`. */
-  onOpenInNewTab?: ((path: string) => void) | undefined;
+  onOpenInNewTab?: ((path: string, passage?: NotePassage) => void) | undefined;
   onCreate?: ((title: string) => void) | undefined;
 }, query: string): Command[] {
   const commandMode = query.trimStart().startsWith(">");
@@ -26,6 +27,7 @@ export function quickOpenResults({ notes, getSearchIndex, recentPaths, types, co
     ? searchNoteResults(getSearchIndex(), commandQuery, RESULT_LIMIT, recentBonus(recentPaths))
     : recentNotes(notes, recentPaths);
   const entries: Command[] = results.map(result => {
+    const passage = result.context.kind === "body" ? { query: commandQuery } : undefined;
     const title = noteTitle(result.note, types);
     return {
       id: encodeURIComponent(result.note.path), label: title, group: t`Notes`, detail: result.context.text,
@@ -33,8 +35,8 @@ export function quickOpenResults({ notes, getSearchIndex, recentPaths, types, co
         {result.context.kind === "title"
           ? <small className="search-result-context path"><SearchMatchText text={result.note.path} ranges={searchTextRanges(result.note.path, commandQuery)} /></small>
           : <small className={`search-result-context ${result.context.kind}`}><SearchMatchText text={result.context.text} ranges={result.context.ranges} /></small>}</>,
-      run: () => onSelect(result.note.path),
-      alternate: onOpenInNewTab && { label: t`Open in new tab`, run: () => onOpenInNewTab(result.note.path) }
+      run: () => onSelect(result.note.path, passage),
+      alternate: onOpenInNewTab && { label: t`Open in new tab`, run: () => onOpenInNewTab(result.note.path, passage) }
     };
   });
   // A search can always become a note, unless a note already has exactly that title.

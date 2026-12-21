@@ -23,6 +23,23 @@ async function regularFile(realRoot,relPath) {
  if(!(await lstat(fullPath)).isFile() || await realpath(fullPath)!==fullPath)throw Error('Unsafe input path: '+relPath);
  return fullPath;
 }
+// A pnpm file resolution can end in adjacent or nested (name@resolution) groups.
+// The resolution token may also identify a local peer, e.g. packages+i18n.
+export function filePeerSuffix(version,file) {
+ if(version===file)return '';
+ if(!version?.startsWith(file+'('))return null;
+ const suffix=version.slice(file.length);
+ const token=/\((?:@[\w.-]+\/)?[\w.-]+@[\w.+:/-]+|\)/y;
+ let depth=0;
+ while(token.lastIndex<suffix.length) {
+  const match=token.exec(suffix);
+  if(!match)throw Error('Invalid pnpm peer suffix: '+suffix);
+  depth+=match[0]===')'?-1:1;
+  if(depth<0)throw Error('Invalid pnpm peer suffix: '+suffix);
+ }
+ if(depth!==0)throw Error('Invalid pnpm peer suffix: '+suffix);
+ return suffix;
+}
 export function productionSdkTargets(lock,productionPath) {
  if(!/^apps\/editor\/vendor\/[\w.-]+\.tgz$/.test(productionPath??'') || productionPath===STAGING_PATH)throw Error('Invalid production SDK path');
  const productionName=basename(productionPath),productionFile='file:'+productionPath,entries=[];
@@ -35,12 +52,12 @@ export function productionSdkTargets(lock,productionPath) {
   const resolvesToProduction=typeof specifier==='string' && specifier.startsWith('file:') &&
    !specifier.slice('file:'.length).startsWith('/') &&
    posix.normalize(posix.join(imp,specifier.slice('file:'.length)))===productionPath;
-  const isDirectVersion=version===productionFile || version===`@mdbase-dev/sdk@${productionFile}` ||
-   version?.startsWith(productionFile+'(') || version?.startsWith(`@mdbase-dev/sdk@${productionFile}(`);
+  const suffix=filePeerSuffix(version,productionFile);
+  const isDirectVersion=suffix!==null || filePeerSuffix(version,'@mdbase-dev/sdk@'+productionFile)!==null;
   const mentionsProduction=typeof specifier==='string' && specifier.includes(productionName);
   if(!resolvesToProduction && !isDirectVersion && !mentionsProduction)return;
   if(name!=='@mdbase-dev/sdk')throw Error('Unexpected dependency referencing vendored production SDK');
-  if(specifier!==expectedSpec || version!==productionFile)throw Error('Production install lock entry mismatch');
+  if(specifier!==expectedSpec || suffix===null)throw Error('Production install lock entry mismatch');
   entries.push({importer:imp,manifest:imp==='.'?'package.json':posix.join(imp,'package.json'),section:sec,name,expectedSpec,
    stagingSpec:'file:'+posix.relative(imp,STAGING_PATH)});
  };
@@ -112,8 +129,10 @@ export async function prepareInstall(plan,root=process.cwd(),fetchImpl=fetch) {
  const staged=lock.replace(vendored,()=>resolution(archive.sri,productionFile))
   .replaceAll(productionName,'sdk-staging.tgz')
   .replaceAll('@mdbase-dev/sdk@'+stagingFile,alias)
-  .replaceAll('version: '+stagingFile,"version: '"+alias+"'")
-  .replaceAll("'@mdbase-dev/sdk': "+stagingFile,"'@mdbase-dev/sdk': '"+alias+"'");
+  .replace(/^( +(?:version|'@mdbase-dev\/sdk'): )(['"]?file:[^\r\n]+)$/gm,(line,field,value)=>{
+   const suffix=filePeerSuffix(unquote(value),stagingFile);
+   return suffix===null?line:`${field}'${alias}${suffix}'`;
+  });
  await writeFile(stagingArchivePath,bytes);
  for(const [manifestPath,content] of rewrites)await writeFile(manifestPath,content);
  await writeFile(lockPath,staged);
