@@ -55,7 +55,6 @@ msgstr "{0, plural, other {사용할 수 없는 컬렉션 #개}}"
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, other {권한 #개}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (모바일)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} 및 {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{1} 중 {0} 사용"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "레코드 {0}개"
 
@@ -247,7 +246,7 @@ msgstr "{0}이(가) 모든 기기에서 {1}에 대한 액세스 권한을 잃습
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}, 그리고 {1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "액세스 승인됨"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "내 계정으로 액세스"
@@ -523,8 +522,10 @@ msgstr "계정 업그레이드 일시 중지됨"
 msgid "Account upgrade scheduled"
 msgstr "계정 업그레이드 예정"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "계정: {0}"
 
@@ -2167,12 +2168,12 @@ msgstr "저장된 뷰 관리"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "{0}의 기본 사본과 동기화된 Markdown 폴더를 관리합니다."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "타이머 관리"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "유형 관리"

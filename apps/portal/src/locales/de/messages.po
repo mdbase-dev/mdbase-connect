@@ -55,7 +55,6 @@ msgstr "{0, plural, one {# Sammlung ist nicht verfügbar} other {# Sammlungen si
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, one {# Berechtigung} other {# Berechtigungen}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (mobil)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} und {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{0} von {1} verwendet"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} Datensätze"
 
@@ -247,7 +246,7 @@ msgstr "{0} verliert auf allen Geräten den Zugriff auf {1}. Bereits heruntergel
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0} und {1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "Zugriff genehmigt"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "Zugriff über Ihr Konto"
@@ -523,8 +522,10 @@ msgstr "Konto-Upgrade pausiert"
 msgid "Account upgrade scheduled"
 msgstr "Konto-Upgrade geplant"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "Konto: {0}"
 
@@ -2167,12 +2168,12 @@ msgstr "Gespeicherte Ansichten verwalten"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "Hauptkopie von {0} und deren synchronisierte Markdown-Ordner verwalten."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "Timer verwalten"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "Typen verwalten"

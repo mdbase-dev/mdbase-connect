@@ -74,6 +74,35 @@ export async function revokeApplicationGroup(
   if (group.grants.length) await client.revokeApplication(group.grants.map(g => g.id), options);
 }
 
+/** What an app can do with one collection, in a line. */
+export function permissionSummary({ grants, installations }: ReturnType<typeof applicationGroups>[number]): string {
+  if (installations.length) return t(i18n)({ message: "Access as your account", context: "Connect interface" });
+  const current = grants.filter((grant) => grant.revocation_status === "active" && grant.scope.access === "full_collection" && grant.scope.contracts.length === 0);
+  if (!current.length) return grants.some((grant) => grant.revocation_status === "revoking")
+    ? t(i18n)({ message: "Revoking…", context: "Connect interface" })
+    : t(i18n)({ message: "Reauthorization required", context: "Connect interface" });
+  const operations = new Set(current.flatMap((grant) => grant.operations));
+  const verbs = [
+    operations.has("read") || operations.has("query") || operations.has("changes") ? "read" : "",
+    operations.has("create") ? "create" : "",
+    operations.has("update") || operations.has("rename") ? "update" : "",
+    operations.has("delete") ? "delete" : ""
+  ].filter(Boolean);
+  const capabilities: string[] = [];
+  if (verbs.length > 0) capabilities.push(t(i18n)`${joinWords(verbs)} records`);
+  if (["create_type", "update_type", "apply_type_pack", "create_view_source", "update_view_source", "delete_view_source"].some((operation) => operations.has(operation))) capabilities.push(t(i18n)({ message: "manage types", context: "Connect interface" }));
+  if (["put_timer", "cancel_timer", "reconcile_timers"].some((operation) => operations.has(operation))) capabilities.push(t(i18n)({ message: "manage timers", context: "Connect interface" }));
+  if (capabilities.length === 0) return t(i18n)`${plural(operations.size, { one: "# permission", other: "# permissions" })}`;
+  const summary = capabilities.join("; ");
+  return summary[0].toUpperCase() + summary.slice(1);
+}
+
+function joinWords(words: string[]): string {
+  if (words.length < 2) return words[0] ?? "";
+  if (words.length === 2) return t(i18n)`${words[0]} and ${words[1]}`;
+  return t(i18n)`${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
+}
+
 export function AppAccess({ error, groups, client, busy, perform, collectionName, editorOrigin, children }: {
   children?: ReactNode;
   groups: ReturnType<typeof applicationGroups>;
@@ -127,7 +156,7 @@ function ApplicationDisclosure({ group, collectionName, error, client, busy, per
     : undefined;
   return <details className="mdbase-disclosure connect-application" data-list-item data-command={`app:${group.applicationId}`}
     onToggle={event => { if (event.currentTarget.open) setVisited(true); }}>
-    <summary><span><strong>{group.applicationName}</strong>{!collectionName && <small>{countLabel(group.collectionCount, "collection")}</small>}</span></summary>
+    <summary><span><strong>{group.applicationName}</strong><small>{collectionName ? permissionSummary(group) : countLabel(group.collectionCount, "collection")}</small></span></summary>
     {/* Keep permission drafts mounted after the first expansion. */}
     {privateInstallations && <div className="connect-application-body">
       {installationScopes(group.installations).map(({ collectionId, entries }) => <div className="connect-grant connect-row" key={collectionId ?? "creation"}>
@@ -158,7 +187,7 @@ function ApplicationDisclosure({ group, collectionName, error, client, busy, per
           for (const applicationId of new Set(entries.map(entry => entry.application_id))) await client.removeInstallationAccess(applicationId, collectionId, options);
         }, false, undefined, t(i18n)`${group.applicationName} can no longer use ${entries[0]!.collection_name}`)} />}
       </div>)}
-      {group.grants.map(grant => <GrantEditor error={error} key={grant.id} grant={grant} client={client} busy={busy} perform={perform} />)}
+      {group.grants.map(grant => <GrantEditor error={error} key={grant.id} grant={grant} collectionPage={Boolean(collectionName)} sole={group.grants.length === 1 && group.installations.length === 0} client={client} busy={busy} perform={perform} />)}
       <ConfirmAction error={error} className="mdbase-button is-danger connect-revoke-application" label={collectionName ? t(i18n)({ message: "Revoke access", context: "Connect interface" }) : t(i18n)({ message: "Revoke app", context: "Connect interface" })} question={collectionName ? t(i18n)`Revoke ${group.applicationName} access to ${collectionName}?` : t(i18n)`Revoke ${group.applicationName}?`} consequence={heldKey(group.installations)
         ? collectionName ? t(i18n)`New access will stop. Copies already downloaded by the app cannot be removed remotely. If you unlocked a Private collection in this app, it has had your account's encryption key, and revoking access doesn't take that key back. If you no longer trust this app with your encryption password, change your encryption password.` : t(i18n)`New access and collection creation will stop across all installations. Copies already downloaded cannot be removed remotely. If you unlocked a Private collection in this app, it has had your account's encryption key, and revoking access doesn't take that key back. If you no longer trust this app with your encryption password, change your encryption password.`
         : collectionName ? t(i18n)`New access will stop. Copies already downloaded by the app cannot be removed remotely.` : t(i18n)`New access and collection creation will stop across all installations. Copies already downloaded cannot be removed remotely.`} pendingLabel={t(i18n)`Revoking access…`} confirmLabel={collectionName ? t(i18n)({ message: "Revoke access", context: "Connect interface" }) : t(i18n)({ message: "Revoke app", context: "Connect interface" })} busy={busy.has(`application-${group.applicationId}`)} onConfirm={() => perform(`application-${group.applicationId}`, async options => {
@@ -179,6 +208,10 @@ type GrantEditorProps = {
   busy: BusyOperations;
   error?: string;
   perform: PerformOperation;
+  /** On a collection's own page the permissions show directly, without naming the collection again. */
+  collectionPage: boolean;
+  /** The app's only access to that collection, which its own Revoke access removes. */
+  sole: boolean;
 };
 
 function GrantEditor(props: GrantEditorProps) {
@@ -191,13 +224,14 @@ function GrantEditor(props: GrantEditorProps) {
   if (grant.scope.access !== "full_collection" || grant.scope.contracts.length > 0) {
     return <div className="connect-grant connect-row"><span><strong>{grant.collection_name}</strong><small><Trans>Legacy scoped access is revoked. Reauthorize this app for the entire collection.</Trans></small></span><b>{t(i18n)({ message: "Reauthorization required", context: "Connect interface" })}</b></div>;
   }
+  if (props.collectionPage) return <div className="connect-grant"><GrantPermissions {...props} /></div>;
   return <details className="mdbase-disclosure connect-grant" onToggle={event => { if (event.currentTarget.open) setVisited(true); }}>
     <summary><span><strong>{grant.collection_name}</strong><small>{plural(grant.operations.length, { one: "# permission", other: "# permissions" })} · {applicationAccessOriginLabel(grant.application_origin)}</small></span><b>{t(i18n)({ message: "Permissions", context: "Connect interface" })}</b></summary>
     {visited && <GrantPermissions {...props} />}
   </details>;
 }
 
-function GrantPermissions({ grant, error, client, busy, perform }: GrantEditorProps) {
+function GrantPermissions({ grant, error, client, busy, perform, collectionPage, sole }: GrantEditorProps) {
   useLocaleRevision();
   const { selected, setSelected, needsReview, acknowledge } = usePermissionSelection(grant.id, grant.operations);
   const operations = new Set(selected);
@@ -209,7 +243,7 @@ function GrantPermissions({ grant, error, client, busy, perform }: GrantEditorPr
         ? current.filter((value) => value !== operation) : [...current, operation])} /><span>{authorizationOperationLabel(operation)}</span></label>)}</div>
       <ApprovedFileActions actions={grant.reviewed_file_actions} />
       <div className="connect-grant-meta"><span><Trans>Collection ID</Trans></span><strong>{grant.collection_id}</strong><span><Trans>Scope</Trans></span><strong><Trans>Entire collection</Trans></strong><span><Trans>Origin</Trans></span><strong>{grant.application_origin}</strong></div>
-      <div className="connect-row-actions"><button className="connect-primary-action mdbase-button is-primary" disabled={needsReview || !changed || operations.size === 0 || busy.has(`grant-${grant.id}`)} onClick={() => void perform(`grant-${grant.id}`, (options) => client.updateGrant(grant.id, ordered.filter((operation) => operations.has(operation)), options), false, undefined, t(i18n)`Updated ${grant.application_name} access to ${grant.collection_name}`)}><Trans>Save narrower access</Trans></button><ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={t(i18n)({ message: "Revoke", context: "Connect interface" })} question={t(i18n)`Revoke access to ${grant.collection_name}?`} consequence={t(i18n)`New access will stop. Copies already downloaded by the app cannot be removed remotely.`} pendingLabel={t(i18n)`Revoking access…`} confirmLabel={t(i18n)({ message: "Revoke", context: "Connect interface" })} busy={busy.has(`grant-${grant.id}`)} onConfirm={() => perform(`grant-${grant.id}`, (options) => client.revokeGrant(grant.id, options), false, undefined, t(i18n)`${grant.application_name} can no longer use ${grant.collection_name}`)} /></div>
+      <div className="connect-row-actions"><button className="connect-primary-action mdbase-button is-primary" disabled={needsReview || !changed || operations.size === 0 || busy.has(`grant-${grant.id}`)} onClick={() => void perform(`grant-${grant.id}`, (options) => client.updateGrant(grant.id, ordered.filter((operation) => operations.has(operation)), options), false, undefined, t(i18n)`Updated ${grant.application_name} access to ${grant.collection_name}`)}><Trans>Save narrower access</Trans></button>{!(collectionPage && sole) && <ConfirmAction error={error} className="mdbase-button is-tertiary is-danger" label={t(i18n)({ message: "Revoke", context: "Connect interface" })} question={t(i18n)`Revoke access to ${grant.collection_name}?`} consequence={t(i18n)`New access will stop. Copies already downloaded by the app cannot be removed remotely.`} pendingLabel={t(i18n)`Revoking access…`} confirmLabel={t(i18n)({ message: "Revoke", context: "Connect interface" })} busy={busy.has(`grant-${grant.id}`)} onConfirm={() => perform(`grant-${grant.id}`, (options) => client.revokeGrant(grant.id, options), false, undefined, t(i18n)`${grant.application_name} can no longer use ${grant.collection_name}`)} />}</div>
   </div>;
 }
 

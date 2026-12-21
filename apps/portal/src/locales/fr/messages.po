@@ -55,7 +55,6 @@ msgstr "{0, plural, one {# collection est indisponible} other {# collections son
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, one {# autorisation} other {# autorisations}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (appareil mobile)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} et {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{0} sur {1} utilisés"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} documents"
 
@@ -247,7 +246,7 @@ msgstr "{0} perdra l’accès à {1} sur tous ses appareils. Les données déjà
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}, et {1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "Accès approuvé"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "Accès en tant que titulaire de votre compte"
@@ -523,8 +522,10 @@ msgstr "Mise à niveau du compte suspendue"
 msgid "Account upgrade scheduled"
 msgstr "Mise à niveau du compte programmée"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "Compte : {0}"
 
@@ -2167,12 +2168,12 @@ msgstr "Gérer les vues enregistrées"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "Gérer la copie principale de {0} et ses dossiers Markdown synchronisés."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "gérer les minuteurs"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "gérer les types"

@@ -47,7 +47,7 @@ test("W28 post-approval inspection redirects a 401 without replaying approval", 
   });
   await page.getByRole("button", { name: "Open Reader", exact: true }).click();
   await expect(page).toHaveURL(new URL(`/login?return_to=${encodeURIComponent(original)}`, original).href);
-  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to continue", exact: true })).toBeVisible();
   expect(approvals).toBe(1);
 });
 
@@ -1251,4 +1251,43 @@ test("overlays stay mounted through their exit in the built bundle", async ({ pa
   }));
   expect(exit).toBeGreaterThanOrEqual(100);
   expect(exit).toBeLessThan(300);
+});
+
+for (const width of [1280, 390]) test(`Back returns to the same place in a filtered collection list at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 700 });
+  await openScenario(page, "heavy-account");
+  const scrolled = () => page.evaluate(() => document.querySelector(".connect-main")!.scrollTop + document.documentElement.scrollTop);
+  const filter = page.getByRole("searchbox", { name: "Filter collections" });
+  await filter.fill("north coast");
+  const last = page.locator(".connect-collection-link").last();
+  await last.scrollIntoViewIfNeeded();
+  const place = await scrolled();
+  expect(place).toBeGreaterThan(200);
+  const name = await last.innerText();
+  await last.click();
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  expect(await scrolled()).toBe(0);
+  await page.goBack();
+  await expect(filter).toHaveValue("north coast");
+  await expect.poll(scrolled).toBeCloseTo(place, -1);
+});
+
+test("a phone keeps a collection's pages and the way back in view", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScenario(page, "collection-overview");
+  await page.getByRole("link", { name: "Access", exact: true }).click();
+  await expect(page.getByText("Review the access each app has to Shared research library.")).toBeVisible();
+  await page.getByRole("link", { name: "Collections", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Collections" })).toBeVisible();
+  // Elsewhere the menu holds the navigation.
+  await expect(page.getByRole("link", { name: "Access", exact: true })).toBeHidden();
+});
+
+test("a new collection opens on its own page", async ({ page }) => {
+  await openScenario(page, "empty-account");
+  await page.getByRole("button", { name: /^New collection/ }).click();
+  await page.getByRole("textbox", { name: "Collection name" }).fill("Kitchen notes");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Kitchen notes" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

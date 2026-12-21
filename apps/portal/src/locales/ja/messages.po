@@ -55,7 +55,6 @@ msgstr "{0, plural, other {# 件のコレクションを利用できません}}"
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, other {# 件の権限}}"
 
@@ -97,7 +96,7 @@ msgstr "{0}（モバイル）"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} と {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{1} 中 {0} を使用"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} 件のレコード"
 
@@ -247,7 +246,7 @@ msgstr "{0} はすべてのデバイスで {1} にアクセスできなくなり
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}、{1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "アクセスを承認しました"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "アカウントとしてアクセス"
@@ -523,8 +522,10 @@ msgstr "アカウントのアップグレードを一時停止しました"
 msgid "Account upgrade scheduled"
 msgstr "アカウントのアップグレードを予定しました"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "アカウント: {0}"
 
@@ -2167,12 +2168,12 @@ msgstr "保存済みビューを管理"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "{0} の正本と同期する Markdown フォルダーを管理します。"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "タイマーを管理"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "型を管理"

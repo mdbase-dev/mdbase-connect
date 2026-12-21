@@ -93,6 +93,8 @@ for (const failure of ["server error", "network loss", "timeout"] as const) {
       await expect(retry).toBeFocused();
       await retry.press("Enter");
       await expect(dialog).toBeHidden();
+      await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "Collections", exact: true }).click();
       await expect(page.getByRole("link", { name, exact: true })).toHaveCount(1);
       expect(requests).toHaveLength(2);
       expect(requests[1]).toEqual(requests[0]);
@@ -141,10 +143,14 @@ test("Retry in tab A reuses the creation completed by tab B", async ({ page, con
   await other.getByRole("button", { name: "Add collection", exact: true }).click();
   await other.getByRole("button", { name: "Retry creation" }).click();
   await expect(other.getByRole("dialog", { name: "Add collection" })).toBeHidden();
+  await expect(other.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  await other.getByRole("link", { name: "Collections", exact: true }).click();
   await expect(other.getByRole("link", { name, exact: true })).toHaveCount(1);
 
   await retry.click();
   await expect(first).toBeHidden();
   expect(requests.map(request => request.request_id)).toEqual(Array(3).fill(requests[0].request_id));
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Collections", exact: true }).click();
   await expect(page.getByRole("link", { name, exact: true })).toHaveCount(1);
 });

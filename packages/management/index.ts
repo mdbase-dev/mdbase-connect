@@ -504,7 +504,7 @@ export class ConnectManagementClient {
   createCollection(
     input: {accountId: string; requestId: string; displayName: string; timezone?: string | null},
     options?: ManagementRequestOptions
-  ): Promise<void> {
+  ): Promise<{ collection: { id: string; display_name: string } }> {
     return this.request("/v1/account/collections", {
       method: "POST",
       body: JSON.stringify({account_id:input.accountId, request_id:input.requestId, display_name:input.displayName, timezone:input.timezone === undefined ? browserCollectionTimezone() : input.timezone})

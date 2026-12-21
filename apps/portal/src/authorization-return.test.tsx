@@ -54,6 +54,27 @@ it("expires a pending request locally and a stale pending poll cannot reopen it"
   expect(screen.queryByText(/expires.*ago/)).not.toBeInTheDocument();
 });
 
+it("names the signed-in account beside a pending request, and works without it", async () => {
+  vi.setSystemTime(new Date("2026-11-07T00:00:00Z"));
+  let known = true;
+  vi.mocked(api).mockImplementation(async path => {
+    if (path.startsWith("/v1/me")) { if (known) return { user: { name: "Maya Chen", email: "maya@chen.example" } }; throw new ApiError(503, "Unavailable"); }
+    return path.endsWith("/status") ? { status: "pending" } : {
+      authorization: { id: requestId, application_name: "Reader", expires_at: "2026-11-07T00:10:00Z", requested_operations: [], requirements: { contracts: [], access: "full_collection" }, provisions: { type_packs: [] } },
+      collections: [], unavailable_connectors: []
+    };
+  });
+  const view = render(<Authorization requestId={requestId} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByText("Account: maya@chen.example")).toBeInTheDocument();
+  view.unmount();
+  known = false;
+  render(<Authorization requestId={requestId} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.queryByText(/^Account:/)).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Reader" })).toBeInTheDocument();
+});
+
 it("does not overflow setTimeout or expire immediately for a far-future deadline", async () => {
   vi.setSystemTime(new Date("2026-11-26T22:00:00Z"));
   const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
