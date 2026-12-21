@@ -60,16 +60,6 @@ msgstr "{0} can no longer use {1} through this computer."
 msgid "{0} can now use {where}."
 msgstr "{0} can now use {where}."
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0} now syncs privately."
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0} now syncs."
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, one {# file is waiting for you} other {# files are waiti
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "create records and files"
 msgid "Create the folder in"
 msgstr "Create the folder in"
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "Creating…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "Install each release as soon as it starts rolling out. Otherwise release
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "Installing version {target}. mdbase keeps syncing while the app restarts."
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "It does not sync, and apps cannot use it, until you resume it."
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "Needs attention"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "Needs review"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "New apps connect without asking; you are still notified."
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "New apps now wait for your approval on this computer."
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "New collection"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "Paused"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "Pausing…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDFs"
@@ -1406,6 +1415,11 @@ msgstr "Previous version restored"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "Private sync (end-to-end encrypted)"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "Private sync is on for {0}. Files already in the folder upload in the background."
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "Resume"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "Resume this collection to check its files before turning on sync."
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "Resuming…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "Sync could not be turned on: {0} {unchanged}"
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "Sync could not be turned on. Try again. {unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "Sync is on for {0}. Files already in the folder upload in the background."
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "Sync needs attention."
@@ -1742,6 +1766,14 @@ msgstr "Sync setup stopped, and the collection is paused. Close this window, the
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "Sync stopped"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "Turning on sync did not finish. Choose Turn on sync again to continue."
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "Turning on sync: uploading the files in the folder…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "Turning on sync…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "Updates are available in installed builds."
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "Updates have not been checked yet."
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "Uploading the files in the folder. Apps can use this collection when it finishes."
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "View all collections"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "View progress"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "Waiting for approval"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

@@ -60,16 +60,6 @@ msgstr "{0}이(가) 이 컴퓨터를 통해 {1}을(를) 더 이상 사용할 수
 msgid "{0} can now use {where}."
 msgstr "{0}이(가) 이제 {where}을(를) 사용할 수 있습니다."
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0}이(가) 이제 비공개로 동기화됩니다."
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0}이(가) 이제 동기화됩니다."
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, other {확인을 기다리는 파일 #개}}"
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, other {확인 대기 파일 #개}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, other {컬렉션 #개 확인 필요}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "레코드 및 파일 생성"
 msgid "Create the folder in"
 msgstr "폴더를 만들 위치"
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "만드는 중…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "각 릴리스의 배포가 시작되는 즉시 설치합니다. 끄면 �
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "버전 {target} 설치 중. 앱이 다시 시작되는 동안에도 mdbase 동기화는 계속됩니다."
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "재개할 때까지 동기화되지 않으며 앱에서도 사용할 수 없습니다."
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "확인 필요"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "검토 필요"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "새 앱이 확인 없이 연결됩니다. 알림은 계속 받습니다.
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "새 앱은 이제 이 컴퓨터에서 승인할 때까지 대기합니다."
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "새 컬렉션"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "일시 중지됨"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "일시 중지하는 중…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDF"
@@ -1406,6 +1415,11 @@ msgstr "이전 버전 복원됨"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "비공개 동기화(종단 간 암호화)"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "{0}의 비공개 동기화가 켜졌습니다. 폴더에 이미 있는 파일은 백그라운드에서 업로드됩니다."
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "재개"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "동기화를 켜기 전에 이 컬렉션을 재개하여 파일을 확인하세요."
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "재개하는 중…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "동기화를 켤 수 없습니다: {0} {unchanged}"
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "동기화를 켤 수 없습니다. 다시 시도하세요. {unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "{0}의 동기화가 켜졌습니다. 폴더에 이미 있는 파일은 백그라운드에서 업로드됩니다."
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "동기화 상태를 확인해 주세요."
@@ -1742,6 +1766,14 @@ msgstr "동기화 설정이 중단되어 컬렉션이 일시 중지되었습니�
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "동기화 중지됨"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "일관성 검사 후 동기화가 중지되었습니다. mdbase가 자동으로 몇 차례 다시 시도합니다. 지금 시도하려면 재개를 선택하세요."
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "이 컴퓨터의 저장소에서 오류가 반복되어 동기화가 중지되었습니다. 디스크, 여유 공간, 키체인을 확인한 다음 재개를 선택하세요."
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "동기화 켜기가 완료되지 않았습니다. 계속하려면 '동기화 켜기'를 다시 선택하세요."
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "동기화 켜는 중: 폴더의 파일 업로드 중…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "동기화 켜는 중…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "설치된 빌드에서 업데이트를 사용할 수 있습니다."
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "아직 업데이트를 확인하지 않았습니다."
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "폴더의 파일을 업로드하는 중입니다. 완료되면 앱에서 이 컬렉션을 사용할 수 있습니다."
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "모든 컬렉션 보기"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "진행 상황 보기"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "승인 대기 중"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

@@ -48,7 +48,7 @@ export function SignInPanel({ cloud, resumeAuthorization = false, reason, onPair
             : t(i18n)({ message: "Sign in before adding collections, so your apps can reach them through this computer. Your folders stay on this computer and their locations stay private." })}</p>
       </div>
       <div>
-        {reason && !waiting && <div className="mdbase-message is-success" role="status">{reason}</div>}
+        {reason && <p className="pairing-reason" role="status">{reason}</p>}
         {problem && <div className="mdbase-message is-error" role="alert">{problem}</div>}
         {waiting ? (
           <div className="pairing-wait" role="status" aria-live="polite">

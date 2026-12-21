@@ -60,16 +60,6 @@ msgstr "{0} はこのコンピューター経由で {1} を利用できなくな
 msgid "{0} can now use {where}."
 msgstr "{0} は {where} を利用できるようになりました。"
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0} のプライベート同期を開始しました。"
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0} の同期を開始しました。"
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, other {# 件のファイルが確認を待っていま�
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, other {確認待ちのファイル # 件}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, other {要確認のコレクション: #}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "レコードとファイルを作成する"
 msgid "Create the folder in"
 msgstr "フォルダーの作成先"
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "作成中…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "各リリースの展開が始まったらすぐにインストールし
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "バージョン {target} をインストール中です。アプリの再起動中も mdbase は同期を続けます。"
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "再開するまで、同期されず、アプリからも利用できません。"
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "対応が必要です"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "確認が必要"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "新しいアプリは確認なしで接続しますが、通知は届き
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "新しいアプリは、このコンピューターでの承認を待つようになりました。"
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "新しいコレクション"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "一時停止中"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "一時停止しています…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDF"
@@ -1406,6 +1415,11 @@ msgstr "以前のバージョンを復元しました"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "プライベート同期（エンドツーエンド暗号化）"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "{0} のプライベート同期を有効にしました。フォルダー内の既存のファイルはバックグラウンドでアップロードされます。"
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "再開"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "同期を有効にする前に、このコレクションを再開してファイルを確認してください。"
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "再開しています…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "同期を有効にできませんでした: {0} {unchanged}"
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "同期を有効にできませんでした。もう一度お試しください。 {unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "{0} の同期を有効にしました。フォルダー内の既存のファイルはバックグラウンドでアップロードされます。"
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "同期の確認が必要です。"
@@ -1742,6 +1766,14 @@ msgstr "同期の設定が停止し、コレクションは一時停止してい
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "同期は停止しました"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "整合性チェックの後、同期が停止しました。mdbase は自動で数回再試行します。今すぐ試すには「再開」を選択してください。"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "このコンピューターのストレージで障害が繰り返されたため、同期が停止しました。ディスク、空き容量、キーチェーンを確認してから「再開」を選択してください。"
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "同期の有効化が完了しませんでした。もう一度「同期をオンにする」を選んで続行してください。"
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "同期を有効化中: フォルダー内のファイルをアップロードしています…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "同期を有効にしています…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "インストール済みビルドでは更新を利用できます。"
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "更新はまだ確認されていません。"
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "フォルダー内のファイルをアップロードしています。完了すると、アプリでこのコレクションを利用できます。"
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "すべてのコレクションを表示"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "進行状況を表示"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "承認待ち"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

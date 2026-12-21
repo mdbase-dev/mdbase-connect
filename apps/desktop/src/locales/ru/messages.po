@@ -60,16 +60,6 @@ msgstr "{0} больше не может использовать {1} через
 msgid "{0} can now use {where}."
 msgstr "Теперь {0} может использовать {where}."
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0} теперь синхронизируется в закрытом режиме."
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0} теперь синхронизируется."
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, one {# файл ожидает вашего решени
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, one {# файл ожидает вашего решения} few {# файла ожидают вашего решения} many {# файлов ожидают вашего решения} other {# файла ожидают вашего решения}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, one {Проверьте # коллекцию} few {Проверьте # коллекции} many {Проверьте # коллекций} other {Проверьте # коллекции}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "создавать записи и файлы"
 msgid "Create the folder in"
 msgstr "Создать папку в"
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "Создание…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "Устанавливать каждый выпуск сразу посл
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "Установка версии {target}. mdbase продолжит синхронизацию во время перезапуска приложения."
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "Она не синхронизируется и недоступна приложениям, пока вы не возобновите работу."
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "Требует внимания"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "Нужна проверка"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "Новые приложения подключаются без запр
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "Теперь новые приложения ждут вашего одобрения на этом компьютере."
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "Новая коллекция"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "Приостановлено"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "Приостановка…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDF"
@@ -1406,6 +1415,11 @@ msgstr "Предыдущая версия восстановлена"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "Закрытая синхронизация (сквозное шифрование)"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "Закрытая синхронизация для {0} включена. Файлы, которые уже есть в папке, отправляются в фоновом режиме."
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "Возобновить"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "Возобновите работу коллекции, чтобы проверить её файлы перед включением синхронизации."
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "Возобновление…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "Не удалось включить синхронизацию: {0} {un
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "Не удалось включить синхронизацию. Повторите попытку. {unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "Синхронизация для {0} включена. Файлы, которые уже есть в папке, отправляются в фоновом режиме."
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "Проверьте состояние синхронизации."
@@ -1742,6 +1766,14 @@ msgstr "Настройка синхронизации остановлена, а
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "Синхронизация остановлена"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "Синхронизация остановлена после проверки целостности. mdbase сам повторит попытку несколько раз. Чтобы повторить сейчас, выберите «Возобновить»."
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "Синхронизация остановлена из-за повторяющихся сбоев хранилища на этом компьютере. Проверьте диск, свободное место и связку ключей, затем выберите «Возобновить»."
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "Не удалось завершить включение синхронизации. Ещё раз выберите «Включить синхронизацию», чтобы продолжить."
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "Включение синхронизации: отправка файлов из папки…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "Включение синхронизации…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "Обновления доступны в установленных сб
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "Обновления ещё не проверялись."
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "Отправка файлов из папки. Приложения смогут использовать эту коллекцию, когда она завершится."
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "Показать все коллекции"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "Показать прогресс"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "Ожидание одобрения"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

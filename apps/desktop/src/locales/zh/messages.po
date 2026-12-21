@@ -60,16 +60,6 @@ msgstr "{0} 无法再通过此电脑使用 {1}。"
 msgid "{0} can now use {where}."
 msgstr "{0} 现在可以使用 {where}。"
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0} 现在进行私有同步。"
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0} 现在开始同步。"
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, other {# 个文件等待你处理}}"
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, other {# 个文件待你处理}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, other {# 个集合需要处理}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "创建记录和文件"
 msgid "Create the folder in"
 msgstr "在以下位置创建文件夹："
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "正在创建…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "每个版本一开始推送就安装。否则，版本会分阶段推送
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "正在安装版本 {target}。应用重启期间，mdbase 会继续同步。"
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "恢复前，它不会同步，应用也无法使用它。"
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "需要处理"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "需要查看"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "新应用无需询问即可连接；你仍会收到通知。"
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "新应用现在需要等待你在此电脑上批准。"
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "新集合"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "已暂停"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "正在暂停…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDF"
@@ -1406,6 +1415,11 @@ msgstr "已恢复旧版本"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "私有同步（端到端加密）"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "已为 {0} 开启私有同步。文件夹中已有的文件会在后台上传。"
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "恢复"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "开启同步前，请恢复此集合以检查其文件。"
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "正在恢复…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "无法开启同步：{0} {unchanged}"
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "无法开启同步。请重试。{unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "已为 {0} 开启同步。文件夹中已有的文件会在后台上传。"
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "请检查同步状态。"
@@ -1742,6 +1766,14 @@ msgstr "同步设置已停止，集合已暂停。请关闭此窗口，选择“
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "同步已停止"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "一致性检查后同步已停止。mdbase 会自动重试几次。选择“恢复”可立即重试。"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "此电脑的存储反复出错，同步已停止。请检查磁盘、可用空间和钥匙串，然后选择“恢复”。"
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "开启同步未完成。请再次选择“开启同步”以继续。"
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "正在开启同步：上传文件夹中的文件…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "正在开启同步…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "已安装版本中提供更新。"
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "尚未检查更新。"
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "正在上传文件夹中的文件。完成后，应用即可使用此集合。"
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "查看所有集合"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "查看进度"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "等待批准"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

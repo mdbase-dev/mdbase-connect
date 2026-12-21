@@ -4,6 +4,8 @@ import { AppTile, McpConnectRow, appsByCollection, homeApps, officialAppsAt, typ
 import { i18n, useLocaleRevision } from "@mdbase-dev/ui/i18n";
 import React, { useEffect, useMemo, useState } from "react";
 import { managedAppOrigins } from "../../../../scripts/lib/managed-app-origins.mjs";
+import { StatusGlyph } from "@mdbase/connect-ui/status-glyph";
+import { byName } from "./collections-view";
 import { presentCollection } from "./daemon-view.mjs";
 import { Empty } from "./ui-components";
 import { pollWhileVisible } from "./visible-poll.mjs";
@@ -18,18 +20,20 @@ const listFormat = (names: string[]) => new Intl.ListFormat(i18n.locale, { type:
 /** The managed environment origins this computer is signed in to; undefined for a custom server. */
 const originsFor = (environment: string | undefined) => managedAppOrigins[environment as keyof typeof managedAppOrigins];
 
-export function HomeView({ environment, collections, pendingApps, busy, onNavigate, onReview, onAdd, onCreate, onAct }: {
+export function HomeView({ environment, collections, running, pendingApps, busy, onNavigate, onOpenCollection, onReview, onAdd, onCreate, onAct }: {
   environment: string | undefined;
   collections: DaemonCollection[];
+  running: boolean;
   pendingApps: string[];
   busy: boolean;
   onNavigate(route: Route): void;
+  onOpenCollection(id: string): void;
   onReview(): void;
   onAdd(): void;
   onCreate(): void;
   onAct(action: () => Promise<unknown>): Promise<void>;
 }) {
-  useLocaleRevision();
+  const localeRevision = useLocaleRevision();
   const [approved, setApproved] = useState<AccountApplication[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -49,6 +53,11 @@ export function HomeView({ environment, collections, pendingApps, busy, onNaviga
     [approved, origins, pendingApps]
   );
   const usedBy = useMemo(() => appsByCollection(approved ?? []), [approved]);
+  // By name like Collections, with the ones that need the user first so none hides below the preview.
+  const preview = useMemo(() => {
+    const rows = byName(collections).map((collection) => ({ collection, view: presentCollection(collection, running) }));
+    return [...rows.filter(({ view }) => view.attention), ...rows.filter(({ view }) => !view.attention)].slice(0, COLLECTION_PREVIEW_SIZE);
+  }, [collections, running, localeRevision]);
   const open = (url: string) => void onAct(() => window.mdbaseConnect.openApp(url));
 
   return (
@@ -78,22 +87,21 @@ export function HomeView({ environment, collections, pendingApps, busy, onNaviga
       <section aria-labelledby="home-collections">
         <div className="home-heading-row">
           <h2 id="home-collections" className="home-heading"><Trans context="Connect interface">Collections</Trans></h2>
-          {collections.length > 0 && <button className="mdbase-button is-tertiary" disabled={busy} onClick={onAdd}><Trans>Add existing folder</Trans></button>}
+          {collections.length > 0 && <button className="mdbase-button is-tertiary" disabled={busy || !running} onClick={onAdd}><Trans>Add existing folder</Trans></button>}
         </div>
         {collections.length === 0 ? <>
           <Empty title={t(i18n)({ message: "Add your first collection" })} text={t(i18n)({ message: "Choose a folder of Markdown notes, or create a new one. It stays on this computer; your apps reach it through mdbase." })} />
           <div className="collection-config-actions">
-            <button className="mdbase-button is-primary" disabled={busy} onClick={onAdd}><Trans>Add existing folder</Trans></button>
-            <button className="mdbase-button" disabled={busy} onClick={onCreate}><Trans>Create collection</Trans></button>
+            <button className="mdbase-button is-primary" disabled={busy || !running} onClick={onAdd}><Trans>Add existing folder</Trans></button>
+            <button className="mdbase-button" disabled={busy || !running} onClick={onCreate}><Trans>Create collection</Trans></button>
           </div>
         </> : <ul className="home-collections">
-          {collections.slice(0, COLLECTION_PREVIEW_SIZE).map(collection => {
-            const view = presentCollection(collection);
+          {preview.map(({ collection, view }) => {
             const apps = usedBy.get(collection.id) ?? [];
             return <li key={collection.id}>
-              <a href="#collections" onClick={(event) => { event.preventDefault(); onNavigate("collections"); }}>
+              <a href="#collections" onClick={(event) => { event.preventDefault(); onOpenCollection(collection.id); }}>
                 <strong>{collection.name}</strong>
-                <span>{view.status} · {view.mode}</span>
+                <span>{view.glyph && <StatusGlyph state={view.glyph} />}{view.mode ? `${view.status} · ${view.mode}` : view.status}</span>
                 <small>{apps.length > 0 ? listFormat(apps) : t(i18n)`No apps yet`}</small>
               </a>
             </li>;
