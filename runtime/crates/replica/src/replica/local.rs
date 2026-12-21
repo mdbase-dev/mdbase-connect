@@ -349,7 +349,7 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(e);
             }
-            super::check_paths(result)
+            result
         };
         let planned = match planned {
             Ok(plan) => plan,

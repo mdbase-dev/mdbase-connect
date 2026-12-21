@@ -457,7 +457,43 @@ pub fn plan(
     opts: &PlanOptions,
 ) -> Result<Planned, Rejection> {
     check_request(mutation)?;
-    planner::run(mutation, state, opts)
+    let planned = planner::run(mutation, state, opts)?;
+    check_written_paths(&planned)?;
+    Ok(planned)
+}
+
+/// Refuse a plan that writes a path the portable path policy does not accept
+/// (spec 02, [`crate::paths::check_path`]).
+///
+/// The request checks see only the paths a mutation names. A written path can
+/// also be derived (a type's path pattern, the collision suffix, a move that
+/// follows a field), so the policy is enforced on the result, in every stage:
+/// no caller can accept a plan that an applying replica would void.
+#[allow(clippy::result_large_err)]
+fn check_written_paths(planned: &Planned) -> Result<(), Rejection> {
+    for effect in &planned.effects {
+        let (Effect::PutRecord { path, .. }
+        | Effect::PutFile { path, .. }
+        | Effect::PutAttachmentFile { path, .. }
+        | Effect::PutUnindexedMarkdown { path, .. }
+        | Effect::ReindexUnindexedMarkdown { path, .. }
+        | Effect::ReindexOrdinaryFile { path, .. }
+        | Effect::PutResource { path, .. }) = effect
+        else {
+            continue;
+        };
+        if let Err(violation) = crate::paths::check_path(path) {
+            return Err(Rejection::new(
+                RejectCode::InvalidRequest,
+                Some("unsafe_path"),
+                format!(
+                    "{path:?} is not a portable collection path ({})",
+                    violation.reason()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub use request::check_request;

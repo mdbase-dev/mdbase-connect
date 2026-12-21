@@ -1761,8 +1761,7 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(store_problem(e));
             }
-            super::check_paths(r)
-                .map_err(|r| ApiError::from(super::submit::rejection_problem(&r)))?
+            r.map_err(|r| ApiError::from(super::submit::rejection_problem(&r)))?
         };
         if let Some(context) = &up.origin.delegated {
             for effect in &planned.effects {
