@@ -127,7 +127,8 @@ interface CodeEditorProps {
 
 interface RememberedEditor {
   state: unknown;
-  scrollTop: number;
+  /** Held to a line of the text: pixels above it change as CodeMirror measures lines it had only estimated. */
+  scroll: StateEffect<unknown>;
   separator: "\n" | "\r\n";
 }
 
@@ -220,6 +221,7 @@ export function CodeEditor({
     return host;
   });
   const viewRef = useRef<EditorView | undefined>(undefined);
+  const shownScroll = useRef<StateEffect<unknown> | undefined>(undefined);
   const paneProjection = useRef(projection);
   paneProjection.current = projection;
   const points = panePositions(projection, viewRef.current?.state.doc.length ?? value.replace(/\r\n?/g, "\n").length).points;
@@ -409,7 +411,7 @@ export function CodeEditor({
       ? EditorState.fromJSON(remembered.state, config, { history: historyField })
       : EditorState.create({ doc: value, extensions });
     const focusBeforeMount = parentRef.current.ownerDocument.activeElement;
-    const view = new EditorView({ parent: parentRef.current, state,
+    const view = new EditorView({ parent: parentRef.current, state, ...(remembered && { scrollTo: remembered.scroll }),
       dispatchTransactions(transactions, editor) {
         if (bound.current && editor.state.readOnly && transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.remote))) return;
         if (bound.current?.text && !editor.state.doc.length && bound.current.startParagraph(editor, transactions)) return;
@@ -430,11 +432,24 @@ export function CodeEditor({
       view.scrollDOM.append(host);
       setFooterHost(host);
     }
+    // A phone hides the note behind its list, which loses the scroll position: keep the last one shown, and return to it.
+    let hidden = false;
+    shownScroll.current = view.scrollSnapshot();
+    const readScroll = () => {
+      if (!hidden && view.scrollDOM.clientHeight) shownScroll.current = view.scrollSnapshot();
+      return shownScroll.current!;
+    };
+    view.scrollDOM.addEventListener("scroll", readScroll, { passive: true });
+    const visibility = new ResizeObserver(() => {
+      const wasHidden = hidden;
+      hidden = !view.scrollDOM.clientHeight;
+      if (wasHidden && !hidden) view.dispatch({ effects: shownScroll.current! });
+    });
+    visibility.observe(view.scrollDOM);
     if (documentId) registerActiveEditor(documentId, view, () => panePositions(paneProjection.current, view.state.doc.length));
     if (anchors.length) showCommentAnchors(view, anchors, activeComment);
     requestAnimationFrame(() => {
       if (viewRef.current !== view) return;
-      if (remembered) view.scrollDOM.scrollTop = remembered.scrollTop;
       const ownerDocument = view.dom.ownerDocument;
       const activeElement = ownerDocument.activeElement;
       const HTMLElement = ownerDocument.defaultView?.HTMLElement;
@@ -448,7 +463,8 @@ export function CodeEditor({
           && !activeElement?.closest("[role='dialog'], [role='alertdialog'], [role='combobox']")) view.focus();
     });
     return () => {
-      if (documentId) rememberEditor(documentId, view, lineSeparator);
+      visibility.disconnect();
+      if (documentId) rememberEditor(documentId, view, readScroll(), lineSeparator);
       if (documentId) unregisterActiveEditor(documentId, view);
       onDismissLinkPreviewRef.current?.();
       view.destroy();
@@ -628,8 +644,11 @@ export function CodeEditor({
       } else {
         range = firstBodyMatch(doc.toString(), passage.query);
       }
-      if (range) view.dispatch({ selection: EditorSelection.range(range.from, range.to),
-        effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
+      if (range) {
+        // A phone can still be hiding the note, which goes here once it shows.
+        shownScroll.current = EditorView.scrollIntoView(range.from, { y: "center" });
+        view.dispatch({ selection: EditorSelection.range(range.from, range.to), effects: shownScroll.current });
+      }
       onPassageHandled?.(passage);
     });
     return () => cancelAnimationFrame(frame);
@@ -914,11 +933,11 @@ function yamlDiagnostics(source: string, offset: number, documentLength: number)
   });
 }
 
-function rememberEditor(documentId: string, view: EditorView, separator: "\n" | "\r\n") {
+function rememberEditor(documentId: string, view: EditorView, scroll: StateEffect<unknown>, separator: "\n" | "\r\n") {
   rememberedEditors.delete(documentId);
   rememberedEditors.set(documentId, {
     state: view.state.toJSON({ history: historyField }),
-    scrollTop: view.scrollDOM.scrollTop,
+    scroll,
     separator
   });
   while (rememberedEditors.size > rememberedEditorLimit) {

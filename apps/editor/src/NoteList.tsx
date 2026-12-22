@@ -414,9 +414,7 @@ const NoteRowContent = memo(function NoteRowContent({ note, title, types, compac
       {noteFolder && <span className="note-folder">{noteFolder}</span>}
       {match ? <span className={`note-excerpt note-search-context ${match.kind}`}><SearchMatchText text={match.text} ranges={match.ranges} /></span>
         : excerpt ? <span id={`note-excerpt-${index}`} aria-hidden="true" className="note-excerpt"><SearchMatchText text={excerpt} ranges={searchQuery ? searchTextRanges(excerpt, searchQuery) : []} /></span>
-        : note.body !== undefined
-          ? <span className="note-excerpt note-excerpt-empty" aria-hidden="true"><Trans>No additional text</Trans></span>
-          : <span className="note-excerpt note-excerpt-placeholder" aria-hidden="true" />}
+        : note.body !== undefined && <span className="note-excerpt note-excerpt-empty" aria-hidden="true"><Trans>No additional text</Trans></span>}
       {typed && <span className="note-type-badge" title={t`Type: ${note.types.join(", ")}`}>{icon && <span className="note-type-icon" aria-hidden="true"><TypeIcon name={icon} /></span>}{note.types.map(typeDisplayName).join(" · ")}</span>}
     </span>)}
   </>;

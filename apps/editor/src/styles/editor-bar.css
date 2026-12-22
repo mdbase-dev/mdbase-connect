@@ -121,8 +121,18 @@
 .note-bar-title:hover { background: var(--hover); }
 
 .path-wrap {
+  container-type: inline-size;
   min-width: 0;
   flex: 1;
+}
+
+.note-bar-title.is-shown + .path-wrap { min-width: 160px; }
+
+/* A cramped pane gives its bar to the note: splitting moves to the menu, and a title takes the path's place. */
+@container (max-width: 560px) {
+  .editor-bar .split-action { display: none; }
+  .note-bar-title.is-shown:not(:has(+ .path-wrap:focus-within)) { flex: 1; max-width: none; }
+  .note-bar-title.is-shown + .path-wrap:not(:focus-within) { display: none; }
 }
 
 .path-button,
@@ -142,6 +152,9 @@
 }
 
 .path-button {
+  /* Beside the label: the button's padding, its pencil and the gap before it. */
+  --path-room: calc(100cqw - 32px);
+
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -163,10 +176,11 @@
   white-space: nowrap;
 }
 
-/* Where the note is kept is quiet; its own file name is the part worth reading. */
+/* Where the note is kept is quiet; its own file name is the part worth reading. A long file name
+   still leaves the folder two fifths of the line, or its whole length when that is shorter. */
 .path-filename {
   flex: 0 0 auto;
-  max-width: 100%;
+  max-width: max(60%, var(--path-room, 100cqw) - var(--directory-length) * 1ch);
   overflow: hidden;
   color: var(--muted);
   text-overflow: ellipsis;

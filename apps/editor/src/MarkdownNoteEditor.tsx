@@ -98,7 +98,8 @@ function NoteHeader({ title, titleId, readOnly, provenance, titlePlaceholder, fo
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     // Without a root, the observer also sees the title clipped by the editor's scroller.
-    const observer = new IntersectionObserver(([entry]) => onTitleVisibilityChange(entry.isIntersecting));
+    // Several changes can arrive together, as when a note opens scrolled: the last one stands.
+    const observer = new IntersectionObserver((entries) => onTitleVisibilityChange(entries.at(-1)!.isIntersecting));
     observer.observe(field.current!);
     return () => {
       observer.disconnect();

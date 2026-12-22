@@ -24,10 +24,10 @@ import { SearchMatchText } from "./SearchMatchText";
 
 export function PathLabel({ path }: { path: string }) {
   useLingui();
-  const slash = path.lastIndexOf("/");
-  return <span className="path-label" title={path}>
-    {slash >= 0 && <span className="path-directory">{path.slice(0, slash + 1)}</span>}
-    <span className="path-filename">{path.slice(slash + 1)}</span>
+  const filenameStart = path.lastIndexOf("/") + 1;
+  return <span className="path-label" title={path} style={{ "--directory-length": filenameStart } as CSSProperties}>
+    {filenameStart > 0 && <span className="path-directory">{path.slice(0, filenameStart)}</span>}
+    <span className="path-filename">{path.slice(filenameStart)}</span>
   </span>;
 }
 

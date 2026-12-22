@@ -18,6 +18,10 @@ export interface MobileHistoryState {
   mdbaseEditor: true;
   pane: MobilePane;
   surface: Surface;
+  /** The note this entry shows: a visit in its tab's history. Absent until the note has opened. */
+  visit?: { tab: string; index: number };
+  /** How many entries back the notes list is, in an entry that shows a note. */
+  depth?: number;
 }
 
 export function isMobileHistoryState(value: unknown): value is MobileHistoryState {

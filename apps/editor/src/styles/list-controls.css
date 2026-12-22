@@ -437,6 +437,7 @@ kbd {
 }
 
 .mobile-connection p {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -446,7 +447,12 @@ kbd {
   white-space: nowrap;
 }
 
+.mobile-connection p > :last-child { overflow: hidden; text-overflow: ellipsis; }
+/* A title in the bar leaves the state its dot. The words are back at the top of the note. */
+.note-bar-title.is-shown ~ .mobile-connection p > :last-child { display: none; }
+
 .mobile-connection .reconnect-action {
+  flex: none;
   min-height: 44px;
 }
 
