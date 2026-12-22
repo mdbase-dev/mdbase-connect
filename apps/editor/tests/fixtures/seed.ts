@@ -90,8 +90,8 @@ schema:
 
 // Keep the oracle connection for this seed page's lifetime, like seedEditorCollection.
 let headingTestClient: ReturnType<typeof createEditorMdbase> | undefined;
-declare global { interface Window { headingTestRecord(body?: string): Promise<string | undefined> } }
-window.headingTestRecord = async body => {
+declare global { interface Window { headingTestRecord(body?: string, path?: string): Promise<string | undefined> } }
+window.headingTestRecord = async (body, path = "review/heading.md") => {
   if (!headingTestClient) {
     headingTestClient = createEditorMdbase({ origin: location.origin, environment: "production" });
     await headingTestClient.start();
@@ -99,7 +99,6 @@ window.headingTestRecord = async body => {
   const phase = headingTestClient.getSnapshot().phase;
   if (phase.kind !== "unsynced") throw new Error(phase.kind);
   const records = phase.connection.records;
-  const path = "review/heading.md";
   if (body !== undefined) await (await records.create({ path, body })).confirmed;
   return (await records.get({ path }, { include: { body: true } })).body;
 };

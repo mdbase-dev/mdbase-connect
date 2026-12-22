@@ -124,3 +124,50 @@ test("a cramped pane keeps the folder and the split commands", async ({ page }) 
   await page.getByRole("menuitem", { name: "Split down" }).click();
   await expect(title(page)).toHaveCount(3);
 });
+
+test("split panes tell two folders apart with both sidebars open", async ({ page }) => {
+  const kept = "a very long file name that says at some length what was decided about the allotment gate and by whom.md";
+  await page.setViewportSize({ width: 940, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("mdbase-editor:layout", JSON.stringify({
+    collectionWidth: 144, listWidth: 240, collectionCollapsed: false
+  })));
+  await seedLocalCollection(page.context(), 4);
+  const fixture = await page.context().newPage();
+  await fixture.goto("https://editor.mdbase.dev/tests/fixtures/seed.html");
+  for (const folder of ["Bay", "Ridge"]) {
+    await fixture.evaluate(([body, path]) => window.headingTestRecord(body, path), [`# ${folder} gate\n\n${folder} text.\n`, `${folder}/${kept}`]);
+  }
+  await fixture.close();
+  await navigateToEditor(page, 4);
+  await waitForLocalWorkspace(page);
+
+  const bar = (folder: string) => page.locator(".editor-bar").filter({ has: page.getByRole("button", { name: `${folder}/${kept}`, exact: true }) });
+  const open = async (folder: string) => {
+    await page.keyboard.press("Control+p");
+    const finder = page.getByRole("dialog", { name: "Quick open" });
+    await finder.getByRole("combobox").fill(`${folder} gate`);
+    await finder.getByRole("option", { name: new RegExp(`${folder}/`) }).first().click();
+    await expect(bar(folder)).toBeVisible();
+  };
+  await open("Bay");
+  await page.getByRole("button", { name: "More note actions" }).click();
+  await page.getByRole("menuitem", { name: "Split right" }).click();
+  await expect(title(page)).toHaveCount(2);
+  await open("Ridge");
+
+  for (const width of [1042, 940, 900]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const folder of ["Bay", "Ridge"]) {
+      const cutOff = (element: Element) => element.scrollWidth - element.clientWidth;
+      await expect.poll(() => bar(folder).locator(".path-directory").evaluate(cutOff), { message: `${folder}/ cut off at ${width}px` }).toBe(0);
+      expect(await bar(folder).evaluate(cutOff)).toBe(0);
+    }
+  }
+  // What left the bar is in its menu, and the path is still the way to rename.
+  await bar("Ridge").getByRole("button", { name: "More note actions" }).click();
+  await page.getByRole("menuitem", { name: "Version history" }).click();
+  await expect(page.getByRole("complementary", { name: "Version history" })).toBeVisible();
+  await page.getByRole("button", { name: "Close history" }).click();
+  await bar("Ridge").getByRole("button", { name: `Ridge/${kept}` }).click();
+  await expect(page.getByRole("textbox", { name: "Markdown path" })).toHaveValue(`Ridge/${kept}`);
+});
