@@ -2603,6 +2603,10 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
     const deletedElsewhere = !isNew && Boolean(session?.deletedElsewhere);
     const readOnly = isNew ? mutationsFrozen || !canCreateNotes || openNewWrite === "importing" : savedNoteReadOnly(session);
     const leadingActions = index === 0 ? editorLeadingActions : undefined;
+    const panelActions = [
+      ...(noteComments.available ? [menuCommand("comments", <ChatText aria-hidden="true" />, () => showInspector("comments"))] : []),
+      ...(noteHistory ? [menuCommand("version-history", <ClockCounterClockwise aria-hidden="true" />, () => showInspector("history"))] : [])
+    ];
     /** An edit reaches the note this pane shows, even one that arrives before the pane has the focus. */
     const editPane = (change: Partial<Pick<Draft, "title" | "body">>) => {
       if (focused) return editNote(change);
@@ -2652,8 +2656,8 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               <ConnectionStatus state={shownConnection} issue={connectionIssue} onReconnect={retryConnection} />
             </div>}
             {!isNew && <button className={`icon-button${focused && inspector === "properties" ? " active" : ""}`} aria-label={t`Note properties`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "properties"} onClick={() => showInspector("properties", true)}><Info aria-hidden="true" /></button>}
-            {!mobileLayout && !isNew && noteComments.available && <button className={`icon-button comments-toggle${focused && inspector === "comments" ? " active" : ""}`} aria-label={t`Comments`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "comments"} onClick={() => showInspector("comments", true)}><ChatText aria-hidden="true" />{focused && noteComments.openCount > 0 && <span className="comments-toggle-count">{noteComments.openCount}</span>}</button>}
-            {!mobileLayout && !isNew && noteHistory && <button className={`icon-button${focused && inspector === "history" ? " active" : ""}`} aria-label={t`Version history`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "history"} onClick={() => showInspector("history", true)}><ClockCounterClockwise aria-hidden="true" /></button>}
+            {!mobileLayout && !isNew && noteComments.available && <button className={`icon-button panel-action comments-toggle${focused && inspector === "comments" ? " active" : ""}`} aria-label={t`Comments`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "comments"} onClick={() => showInspector("comments", true)}><ChatText aria-hidden="true" />{focused && noteComments.openCount > 0 && <span className="comments-toggle-count">{noteComments.openCount}</span>}</button>}
+            {!mobileLayout && !isNew && noteHistory && <button className={`icon-button panel-action${focused && inspector === "history" ? " active" : ""}`} aria-label={t`Version history`} aria-keyshortcuts="Enter Space" aria-pressed={focused && inspector === "history"} onClick={() => showInspector("history", true)}><ClockCounterClockwise aria-hidden="true" /></button>}
             {!mobileLayout && !isNew && <button className="icon-button split-action" aria-label={commandDefinitions["split-right"].label} title={commandDefinitions["split-right"].label} onClick={() => splitEditorPane("right", pane.id, shown.path)}><SplitHorizontal aria-hidden="true" /></button>}
             {!mobileLayout && !isNew && <button className="icon-button split-action" aria-label={commandDefinitions["split-down"].label} title={commandDefinitions["split-down"].label} onClick={() => splitEditorPane("down", pane.id, shown.path)}><SplitVertical aria-hidden="true" /></button>}
             {focused && focusMode && <button className="mdbase-button is-tertiary focus-exit" onClick={toggleFocus}><Trans>Exit focus mode</Trans></button>}
@@ -2670,8 +2674,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               ] : [
               ...(mobileLayout ? [
                 menuCommand("properties", <Info aria-hidden="true" />, () => showInspector("properties")),
-                ...(noteComments.available ? [menuCommand("comments", <ChatText aria-hidden="true" />, () => showInspector("comments"))] : []),
-                ...(noteHistory ? [menuCommand("version-history", <ClockCounterClockwise aria-hidden="true" />, () => showInspector("history"))] : []),
+                ...panelActions,
                 menuCommand("quick-open", <Search aria-hidden="true" />, () => { palette.current?.show("notes"); })
               ] : []),
               ...noteActions(shown.path, mobileLayout ? t`Rename path` : undefined, session?.snapshot.record.id).map((item, actionIndex) => mobileLayout && actionIndex === 0 ? { ...item, separatorBefore: true } : item),
@@ -2679,6 +2682,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               menuCommand("backlinks", <Link2 aria-hidden="true" />, () => { window.document.getElementById(ids.backlinks)?.focus(); }),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
               ...(mobileLayout ? [] : [
+                ...panelActions,
                 menuCommand("split-right", <SplitHorizontal aria-hidden="true" />, () => splitEditorPane("right", pane.id, shown.path)),
                 menuCommand("split-down", <SplitVertical aria-hidden="true" />, () => splitEditorPane("down", pane.id, shown.path))
               ]),

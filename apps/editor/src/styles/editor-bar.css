@@ -135,6 +135,12 @@
   .note-bar-title.is-shown + .path-wrap:not(:focus-within) { display: none; }
 }
 
+/* Two panes beside both sidebars: the note's panels move to the menu as well, as they do on a phone. */
+@container (max-width: 420px) {
+  .editor-bar { padding: 0 6px 0 var(--space-2); }
+  .editor-bar .panel-action { display: none; }
+}
+
 .path-button,
 .path-input,
 .note-path-pending {
@@ -197,6 +203,13 @@
 
 .path-button {
   transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+/* Short of room, the path goes without its pencil, and the folder, which tells two panes apart, comes first. */
+@container (max-width: 159px) {
+  .path-button { --path-room: calc(100cqw - 14px); }
+  .path-button > svg { display: none; }
+  .path-wrap .path-filename { max-width: max(40%, var(--path-room, 100cqw) - var(--directory-length) * 1ch); }
 }
 
 .path-button:hover:not(:disabled) {
