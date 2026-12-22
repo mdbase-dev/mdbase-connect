@@ -1,3 +1,3 @@
 ## Changed
 
-- Pin the Editor, the shared app UI's development SDK and the MCP service to the original production SDK 0.9.103 from 245d118e9a1bb7156ea1498b37ba26079c675116, signed by the unified npm publisher, and the Editor's @mdbase-dev/connect-protocol and @mdbase-dev/ui to the same release.
+- Pin the Editor, the shared app UI's development SDK and the MCP service to the original production SDK 0.9.105 from c8fdea1cdd4be8f5b75f3120ae602e5d770eeb59, signed by the unified npm publisher, and the Editor's @mdbase-dev/connect-protocol and @mdbase-dev/ui to the same release.
