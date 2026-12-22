@@ -156,7 +156,7 @@ test("uses the UI face for section counts", async ({ page }) => {
   }
 });
 
-test("condenses portal navigation on mobile", async ({ page }) => {
+test("keeps collection links visible and account navigation in the mobile menu", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${portalOrigin}/?collection=collection`);
 
@@ -164,13 +164,17 @@ test("condenses portal navigation on mobile", async ({ page }) => {
   await expect(page.getByRole("link", { name: /^Open in editor:/ })).toBeVisible();
   const menu = page.getByRole("button", { name: "Open menu" });
   await expect(menu).toBeVisible();
-  await expect(page.getByRole("link", { name: "Collections" })).toBeHidden();
+  await expect(page.getByRole("link", { name: "Collections" })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Computers" })).toBeHidden();
   await menu.click();
-  await expect(page.getByRole("link", { name: "Overview" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Collections" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Garden notes" })).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
-  await page.getByRole("link", { name: "Storage" }).click();
+  const sheet = page.getByRole("dialog", { name: "Navigation" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("link", { name: "Computers" })).toBeVisible();
+  await expect(sheet.getByRole("link", { name: "Overview" })).toBeVisible();
+  await expect(sheet.getByRole("link", { name: "Collections" })).toBeVisible();
+  await expect(sheet.getByRole("region", { name: "Garden notes" })).toBeVisible();
+  await sheet.getByRole("link", { name: "Storage" }).click();
+  await expect(sheet).toBeHidden();
   const desktopLink = page.getByRole("link", { name: "Open desktop app", exact: true });
   await expect(desktopLink).toBeVisible();
   const alignment = await desktopLink.evaluate((element) => {
