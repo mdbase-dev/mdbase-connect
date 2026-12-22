@@ -221,6 +221,7 @@ export function CodeEditor({
     return host;
   });
   const viewRef = useRef<EditorView | undefined>(undefined);
+  const shownScroll = useRef<StateEffect<unknown> | undefined>(undefined);
   const paneProjection = useRef(projection);
   paneProjection.current = projection;
   const points = panePositions(projection, viewRef.current?.state.doc.length ?? value.replace(/\r\n?/g, "\n").length).points;
@@ -431,13 +432,20 @@ export function CodeEditor({
       view.scrollDOM.append(host);
       setFooterHost(host);
     }
-    // A phone hides the note behind its list, where it has no scroll position to read.
-    let shownScroll = view.scrollSnapshot();
+    // A phone hides the note behind its list, which loses the scroll position: keep the last one shown, and return to it.
+    let hidden = false;
+    shownScroll.current = view.scrollSnapshot();
     const readScroll = () => {
-      if (view.scrollDOM.clientHeight) shownScroll = view.scrollSnapshot();
-      return shownScroll;
+      if (!hidden && view.scrollDOM.clientHeight) shownScroll.current = view.scrollSnapshot();
+      return shownScroll.current!;
     };
     view.scrollDOM.addEventListener("scroll", readScroll, { passive: true });
+    const visibility = new ResizeObserver(() => {
+      const wasHidden = hidden;
+      hidden = !view.scrollDOM.clientHeight;
+      if (wasHidden && !hidden) view.dispatch({ effects: shownScroll.current! });
+    });
+    visibility.observe(view.scrollDOM);
     if (documentId) registerActiveEditor(documentId, view, () => panePositions(paneProjection.current, view.state.doc.length));
     if (anchors.length) showCommentAnchors(view, anchors, activeComment);
     requestAnimationFrame(() => {
@@ -455,6 +463,7 @@ export function CodeEditor({
           && !activeElement?.closest("[role='dialog'], [role='alertdialog'], [role='combobox']")) view.focus();
     });
     return () => {
+      visibility.disconnect();
       if (documentId) rememberEditor(documentId, view, readScroll(), lineSeparator);
       if (documentId) unregisterActiveEditor(documentId, view);
       onDismissLinkPreviewRef.current?.();
@@ -635,8 +644,11 @@ export function CodeEditor({
       } else {
         range = firstBodyMatch(doc.toString(), passage.query);
       }
-      if (range) view.dispatch({ selection: EditorSelection.range(range.from, range.to),
-        effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
+      if (range) {
+        // A phone can still be hiding the note, which goes here once it shows.
+        shownScroll.current = EditorView.scrollIntoView(range.from, { y: "center" });
+        view.dispatch({ selection: EditorSelection.range(range.from, range.to), effects: shownScroll.current });
+      }
       onPassageHandled?.(passage);
     });
     return () => cancelAnimationFrame(frame);

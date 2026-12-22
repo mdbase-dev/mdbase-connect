@@ -2623,7 +2623,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
         data-save-state={isNew ? "saved" : focused ? saveState : session?.saveState ?? "saved"}>
         {loading && !shown ? <NoteSkeleton leadingActions={leadingActions} /> : shown ? <>
           <header className="editor-bar mdbase-settle-host">
-            <button className="mobile-back icon-button" aria-label={t`Back to notes`} onClick={() => { closeNewNote(); returnToMobilePane("notes"); }}><ArrowLeft aria-hidden="true" /></button>
+            <button className="mobile-back icon-button" aria-label={t`Back to notes`} onClick={() => { closeNewNote(); focusNoteList(); }}><ArrowLeft aria-hidden="true" /></button>
             {leadingActions}
             <div className="note-history" role="group" aria-label={t`Note history`}>
               <button
@@ -2679,7 +2679,7 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
               menuCommand("backlinks", <Link2 aria-hidden="true" />, () => { window.document.getElementById(ids.backlinks)?.focus(); }),
               menuCommand("focus", <ListBullets aria-hidden="true" />, toggleFocus, false, focusMode ? t`Exit focus mode` : undefined),
               ...(mobileLayout ? [] : [
-                { ...menuCommand("split-right", <SplitHorizontal aria-hidden="true" />, () => splitEditorPane("right", pane.id, shown.path)), separatorBefore: true },
+                menuCommand("split-right", <SplitHorizontal aria-hidden="true" />, () => splitEditorPane("right", pane.id, shown.path)),
                 menuCommand("split-down", <SplitVertical aria-hidden="true" />, () => splitEditorPane("down", pane.id, shown.path))
               ]),
               { ...attachFileAction, separatorBefore: true },

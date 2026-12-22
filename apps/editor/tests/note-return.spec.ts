@@ -67,19 +67,34 @@ test("a phone's Back goes through followed notes to the list", async ({ page }) 
   await expectPlace(page, left);
   await page.goForward();
   await expect(title(page)).toHaveValue("The shape of useful tools");
-  await back.click();
+  await page.goBack();
   await expectPlace(page, left);
+  await page.goBack();
+  await expect(list).toBeVisible();
+
+  // The arrow leaves for the list from however many notes in.
+  await list.getByRole("option", { name: /^heading/ }).click();
+  await expectPlace(page, left);
+  await link.click();
+  await expect(title(page)).toHaveValue("The shape of useful tools");
   await back.click();
   await expect(list).toBeVisible();
 
   // A note opened from the list goes back to the list, whatever was read before it.
   await list.getByRole("option", { name: /Garden notes 2/ }).click();
   await expect(title(page)).toHaveValue("Garden notes 2");
-  await back.click();
+  await page.goBack();
   await expect(list).toBeVisible();
-  // The list opens a note where it was left, too.
+});
+
+test("a phone's search result opens at its passage in the note just left", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await readToLink(page);
+  await page.getByRole("button", { name: "Back to notes", exact: true }).click();
+  const list = page.getByRole("region", { name: "Notes" });
+  await page.getByRole("combobox", { name: "Search notes and files" }).fill("seed packet");
   await list.getByRole("option", { name: /^heading/ }).click();
-  await expectPlace(page, left);
+  await expect(page.locator(".cm-line").filter({ hasText: "Paragraph 1." })).toBeInViewport();
 });
 
 test("Escape leaves followed notes for the list at phone width", async ({ page }) => {
