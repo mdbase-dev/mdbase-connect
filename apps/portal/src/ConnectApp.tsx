@@ -1,5 +1,5 @@
 import { countLabel } from "./count-label";
-import { t, plural } from "@lingui/core/macro";
+import { t } from "@lingui/core/macro";
 import { Trans } from "@lingui/react/macro";
 import { useLocaleRevision, i18n } from "@mdbase-dev/ui/i18n";
 import {
@@ -13,8 +13,8 @@ import {
   type NativeCollection,
   type ManagementRequestOptions
 } from "@mdbase/connect-management";
-import { AppAccess, applicationGroups } from "./ApplicationAccess";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, Component, type FormEvent, type ReactNode, type RefObject } from "react";
+import { AppAccess, applicationGroups, permissionSummary } from "./ApplicationAccess";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Component, type FormEvent, type ReactNode, type RefObject } from "react";
 import { AccountManagement, DeletedAccount } from "./AccountManagement";
 import {readCollectionCreation, keepCollectionCreation, finishCollectionCreation, type CollectionCreationIntent} from "./collection-creation-intent";
 import { Brand, ThemeMenu } from "./portal-ui";
@@ -75,7 +75,6 @@ type MemberRole = "viewer" | "editor";
 // The owner row shows "Owner" instead of a role choice, so only assignable roles are listed.
 const memberRoles: ReadonlyArray<{ value: MemberRole; label: string }> = [{ value: "viewer", get label() { return t(i18n)({ message: "Viewer", context: "Connect interface" }); } }, { value: "editor", get label() { return t(i18n)({ message: "Editor", context: "Connect interface" }); } }];
 
-type Grant = ManagementOverview["grants"][number];
 type BusyOperations = ReadonlySet<string>;
 
 const management = new ConnectManagementClient(location.origin);
@@ -125,6 +124,8 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   const optimisticRef = useRef(new Map<string, OptimisticAction>());
   const actionVersionsRef = useRef(new Map<string, number>());
   const navRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const [arrival, setArrival] = useState<{ top: number; returning: boolean }>();
   const navPillRef = useRef<HTMLSpanElement>(null);
   const lifecycleRef = useRef<AbortController | null>(null);
   const configurationRead = useRef<AbortSignal>(undefined);
@@ -225,13 +226,25 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       setView(viewFromPath());
       setInvitationToken(invitationTokenFromHash());
     };
-    window.addEventListener("popstate", update);
+    const returned = () => {
+      update();
+      setArrival({ top: history.state?.scrollTop ?? 0, returning: true });
+    };
+    window.addEventListener("popstate", returned);
     window.addEventListener("hashchange", update);
     return () => {
-      window.removeEventListener("popstate", update);
+      window.removeEventListener("popstate", returned);
       window.removeEventListener("hashchange", update);
     };
   }, []);
+
+  // Wide screens scroll the main pane, which browsers do not restore on Back.
+  // Narrow screens scroll the document, which they do.
+  useLayoutEffect(() => {
+    if (!arrival) return;
+    mainRef.current!.scrollTop = arrival.top;
+    if (!arrival.returning) document.documentElement.scrollTop = 0;
+  }, [arrival]);
 
   const performRequest = useCallback<PerformOperation>(async function run(id, action, inlineErrors = false, optimistic, receipt) {
     if (busyRef.current.has(id)) return false;
@@ -327,8 +340,10 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       url.searchParams.set("collection", collectionId);
       rememberCollection(collectionId);
     }
+    history.replaceState({ ...history.state, scrollTop: mainRef.current?.scrollTop ?? 0 }, "");
     history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
     setView(next);
+    setArrival({ top: 0, returning: false });
     setNavigationOpen(false);
   }, [cancel]);
 
@@ -345,9 +360,12 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   }, [data?.collections, data?.native_collections]);
   const requestedCollectionId = new URLSearchParams(location.search).get("collection");
   const rememberedCollectionId = readRememberedCollection();
-  const selectedCollection = collections.find((collection) => collection.id === requestedCollectionId)
-    ?? collections.find((collection) => collection.id === rememberedCollectionId)
-    ?? (collections.length === 1 ? collections[0] : undefined);
+  // A named collection that is gone (deleted, or no longer shared) never falls
+  // back to another one: its pages carry actions such as Delete.
+  const selectedCollection = requestedCollectionId
+    ? collections.find((collection) => collection.id === requestedCollectionId)
+    : collections.find((collection) => collection.id === rememberedCollectionId)
+      ?? (collections.length === 1 ? collections[0] : undefined);
   const selectedCollectionId = selectedCollection?.id;
 
   useEffect(() => { onFeedbackContext(view, selectedCollection?.name); }, [view, selectedCollection?.name, onFeedbackContext]);
@@ -359,7 +377,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       if (requestedCollectionId !== selectedCollectionId) {
         const url = new URL(location.href);
         url.searchParams.set("collection", selectedCollectionId);
-        history.replaceState(null, "", `${url.pathname}${url.search}`);
+        history.replaceState(history.state, "", `${url.pathname}${url.search}`);
       }
       return;
     }
@@ -409,7 +427,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
   const commands = keyboard.commands;
   const navigation = <nav ref={navRef} aria-label={t(i18n)`Navigation`}>
     <span ref={navPillRef} className="nav-pill" aria-hidden="true" hidden />
-    {selectedCollection && isCollectionView(activeView) && <section className="connect-nav-group" aria-label={selectedCollection.name}>
+    {selectedCollection && isCollectionView(activeView) && <section className="connect-nav-group connect-collection-navigation" aria-label={selectedCollection.name}>
       <p>{selectedCollection.name}</p>
       <NavLink label={t(i18n)({ message: "Overview", context: "Connect interface" })} selected={activeView === "overview"} view="overview" collectionId={selectedCollection.id} navigate={navigate} />
       <NavLink label={t(i18n)({ message: "Storage", context: "Connect interface" })} selected={activeView === "storage"} view="storage" collectionId={selectedCollection.id} navigate={navigate} prefetch={() => { if (selectedCollection.kind === "native" && selectedCollection.source.access.relationship === "owner") prefetchMode(management, selectedCollection.id); }} />
@@ -425,6 +443,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       <NavLink label={t(i18n)({ message: "Account", context: "Connect interface" })} selected={activeView === "account"} view="account" collectionId={selectedCollection?.id} navigate={navigate} prefetch={() => prefetchAccount(management)} />
     </section>
   </nav>;
+  const reviewApplication = (applicationId: string) => activate(() => navigate("access", selectedCollectionId), [`[data-command=${JSON.stringify(`app:${applicationId}`)}] > summary`], true);
   const footer = <footer className="connect-nav-footer"><FeedbackButton /><div className="connect-account-slot">{data && <RouteLink view="account" navigate={navigate}><strong title={data.user.name}>{data.user.name}</strong><small title={data.user.email ?? undefined}>{data.user.login ? `@${data.user.login}` : data.user.email}</small></RouteLink>}</div></footer>;
   return <div className="connect-shell">
     <aside className="connect-nav" aria-label={t(i18n)({ message: "mdbase Connect navigation" })}>
@@ -433,7 +452,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       {!navigationOpen && <>{navigation}{footer}</>}
     </aside>
     <Dialog open={navigationOpen} title={t(i18n)`Navigation`} className="connect-navigation-sheet" onClose={() => setNavigationOpen(false)}><Brand productLabel />{navigation}{footer}</Dialog>
-    <main className="connect-main" aria-busy={refreshing}>
+    <main ref={mainRef} className="connect-main" aria-busy={refreshing}>
       {mutationError && !refreshError && <div className="connect-notice error" role="alert"><Warning aria-hidden="true" />{mutationError}<button className="mdbase-button is-tertiary" onClick={() => setMutationError("")}><Trans>Dismiss</Trans></button></div>}
       {(!data || refreshError) && <ConnectPreview title={viewLabel(view)} rows={view === "computers" ? preview?.computers : isCollectionView(view) || view === "collections" ? preview?.collections : undefined} pending={refreshing} error={refreshError} retry={() => { setData(undefined); setRefreshError(""); void refresh(); }} />}
       {data && !refreshError && <>{invitationToken && <CollectionInvitationBanner
@@ -444,7 +463,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       {pendingRequest && <PendingRequestBanner request={pendingRequest} collectionName={pendingCollection?.name} count={pendingRequests.length} />}
       {activeView === "home" && <HomePage data={data} collections={collections} applications={homeApplications} origins={environmentOrigins} navigate={navigate} />}
       {activeView === "overview" && (selectedCollection
-        ? <CollectionOverview error={mutationError} editorOrigin={editorOrigin} origins={environmentOrigins} collection={selectedCollection} applications={selectedApplications} busy={busy} perform={perform} />
+        ? <CollectionOverview error={mutationError} editorOrigin={editorOrigin} origins={environmentOrigins} collection={selectedCollection} applications={selectedApplications} onReview={reviewApplication} busy={busy} perform={perform} />
         : <Collections error={mutationError} key={data.user.id} editorOrigin={editorOrigin} data={data} rows={collections} busy={busy} perform={perform} navigate={navigate} onAdd={addCollection} />)}
       {activeView === "storage" && selectedCollection && <Storage error={mutationError} editorOrigin={editorOrigin} collection={selectedCollection} data={data} busy={busy} perform={perform} onRefresh={() => void refresh()} />}
       {activeView === "access" && !refreshError && selectedCollection && <AppAccess key={selectedCollection.id} error={mutationError} collectionName={selectedCollection.name} groups={selectedApplications} client={management} busy={busy} perform={perform}>
@@ -459,7 +478,7 @@ function ConnectWorkspace({ onFeedbackContext }: { onFeedbackContext(view: Conne
       {activeView === "feedback" && !feedbackEnabled && <Page title={t(i18n)({ message: "Feedback unavailable", context: "Connect interface" })} intro={t(i18n)({ message: "This deployment has not configured a feedback destination." })}><section><Empty title={t(i18n)({ message: "Feedback is unavailable", context: "Connect interface" })} body={t(i18n)({ message: "Contact the person who operates this mdbase Connect deployment." })} /></section></Page>}
       </>}
     </main>
-    {data && <AddCollectionDialog key={`${data.user.id}:${collectionCreation.serial}`} open={collectionCreation.open} start={collectionCreation.start} data={data} busy={busy} perform={perform} onClose={closeCollectionCreation} />}
+    {data && <AddCollectionDialog key={`${data.user.id}:${collectionCreation.serial}`} open={collectionCreation.open} start={collectionCreation.start} data={data} busy={busy} perform={perform} onCreated={id => navigate("overview", id)} onClose={closeCollectionCreation} />}
     <CommandPalette open={keyboard.open} commands={commands} onClose={keyboard.close} returnFocusRef={keyboard.invoker} showAll={["navigation", "commands"]} groupLabel={group => keyboard.groupLabels[group]} label={t(i18n)({ message: "Commands", context: "Connect interface" })} placeholder={t(i18n)`Search collections, apps, computers, sessions and actions`} emptyState={<><strong><Trans>No results</Trans></strong><p><Trans>Try an object name, its location, or an action such as Rename. Clear the search to browse.</Trans></p></>} />
     <KeyboardShortcuts keyboard={keyboard} commands={commands} />
   </div>;
@@ -495,11 +514,12 @@ function PendingRequestBanner({ request, collectionName, count }: {
   </a>;
 }
 
-function CollectionOverview({ error, collection, applications, editorOrigin, origins, busy, perform }: {
+function CollectionOverview({ error, collection, applications, editorOrigin, origins, onReview, busy, perform }: {
   editorOrigin?: string;
   origins?: ManagedAppOrigins;
   collection: CollectionRow;
   applications: ReturnType<typeof applicationGroups>;
+  onReview(applicationId: string): void;
   busy: BusyOperations;
   error?: string;
   perform: PerformOperation;
@@ -527,7 +547,7 @@ function CollectionOverview({ error, collection, applications, editorOrigin, ori
     {collection.glyph !== "online" && collection.kind === "local" && <p className="connect-attention"><StatusGlyph state={collection.glyph} /><span>{connectionDescription(collection)}</span></p>}
     <section>
       <SectionTitle title={t(i18n)({ message: "Apps with access to the entire collection", context: "Connect interface" })} />
-      {applications.map((application) => <div className="connect-row connect-application-row" key={application.applicationId}><div><strong>{application.applicationName}</strong><small>{host(application.grants[0]?.homepage ?? application.installations[0].application_origin)}</small></div><span>{application.installations.length ? t(i18n)({ message: "Access as your account", context: "Connect interface" }) : permissionSummary(application.grants)}</span><a className="mdbase-button is-tertiary" href={`/access?collection=${encodeURIComponent(collection.id)}`}><Trans>Review access</Trans></a></div>)}
+      {applications.map((application) => <div className="connect-row connect-application-row" key={application.applicationId}><div><strong>{application.applicationName}</strong><small>{host(application.grants[0]?.homepage ?? application.installations[0].application_origin)}</small></div><span>{permissionSummary(application)}</span><RouteLink className="mdbase-button is-tertiary" view="access" collectionId={collection.id} navigate={() => onReview(application.applicationId)}><Trans>Review access</Trans></RouteLink></div>)}
       {applications.length === 0 && <Empty title={t(i18n)({ message: "No apps with access" })} body={t(i18n)({ message: "Apps appear after you approve access to this collection." })} />}
     </section>
     {discovery && (discovery.apps.length > 0 || discovery.showMcp) && <section className="connect-collection-apps" aria-labelledby="collection-open-in">
@@ -788,7 +808,9 @@ const Collections = memo(function Collections({ error, data, rows, busy, perform
   onAdd(location: CollectionLocation): void;
 }) {
   useLocaleRevision();
-  const [query, setQuery] = useState("");
+  // The history entry keeps the filter, so Back returns to the same list.
+  const [query, setQuery] = useState<string>(() => history.state?.collectionFilter ?? "");
+  useEffect(() => { history.replaceState({ ...history.state, collectionFilter: query }, ""); }, [query]);
   const filter = useRef<HTMLInputElement>(null);
   const [initialIds] = useState(() => new Set(rows.map(collection => collection.id)));
   const locale = i18n.locale;
@@ -823,12 +845,13 @@ function CollectionLocationChoices({ canCreate, command = false, onChoose }: { c
  * refresh (for example while offline) replaces the page behind it without
  * closing the dialog or losing what it shows. It mounts afresh for each open.
  */
-function AddCollectionDialog({ open, start, data, busy, perform, onClose }: {
+function AddCollectionDialog({ open, start, data, busy, perform, onCreated, onClose }: {
   open: boolean;
   start: CollectionLocation;
   data: ManagementOverview;
   busy: BusyOperations;
   perform: PerformOperation;
+  onCreated(collectionId: string): void;
   onClose(): void;
 }) {
   useLocaleRevision();
@@ -867,8 +890,10 @@ function AddCollectionDialog({ open, start, data, busy, perform, onClose }: {
     } catch {
       setCreationError(t(i18n)({ message: "This browser could not keep your creation request. No request was sent." })); return;
     }
+    let createdId: string | undefined;
     await perform("create-collection", async options => {
-      try {await management.createCollection(original, options);}
+      let collection;
+      try {({collection} = await management.createCollection(original, options));}
       catch (error) {
         const quota = isCollectionQuotaRefusal(error);
         const conflict = error instanceof ManagementApiError && error.status === 409
@@ -887,8 +912,10 @@ function AddCollectionDialog({ open, start, data, busy, perform, onClose }: {
       }
       setCreationConfirmed(true);
       try {finishCollectionCreation(original);} catch {setCreationError(t(i18n)({ message: "Created, but this browser could not clear its request. Retrying will use the same collection." })); return;}
+      createdId = collection.id;
       setIntent(null); onClose();
     }, true, undefined, t(i18n)`Created ${original.displayName}`);
+    if (createdId) onCreated(createdId);
   }
   return <Dialog open={open} title={t(i18n)({ message: "Add collection", context: "Connect interface" })} closeDisabled={creatingNow} onClose={onClose}>
     {!location && <CollectionLocationChoices canCreate={canCreate} onChoose={next => { setLocation(next); setCreationError(null); }} />}
@@ -1251,29 +1278,6 @@ function collectionInvitationUrl(token: string): string {
   const url = new URL("/", management.baseUrl);
   url.hash = new URLSearchParams({ "collection-invitation": token }).toString();
   return url.href;
-}
-
-function permissionSummary(grants: Grant[]): string {
-  const operations = new Set(grants.flatMap((grant) => grant.operations));
-  const verbs = [
-    operations.has("read") || operations.has("query") || operations.has("changes") ? "read" : "",
-    operations.has("create") ? "create" : "",
-    operations.has("update") || operations.has("rename") ? "update" : "",
-    operations.has("delete") ? "delete" : ""
-  ].filter(Boolean);
-  const capabilities: string[] = [];
-  if (verbs.length > 0) capabilities.push(t(i18n)`${joinWords(verbs)} records`);
-  if (["create_type", "update_type", "apply_type_pack", "create_view_source", "update_view_source", "delete_view_source"].some((operation) => operations.has(operation))) capabilities.push(t(i18n)({ message: "manage types", context: "Connect interface" }));
-  if (["put_timer", "cancel_timer", "reconcile_timers"].some((operation) => operations.has(operation))) capabilities.push(t(i18n)({ message: "manage timers", context: "Connect interface" }));
-  if (capabilities.length === 0) return t(i18n)`${plural(operations.size, { one: "# permission", other: "# permissions" })}`;
-  const summary = capabilities.join("; ");
-  return summary[0].toUpperCase() + summary.slice(1);
-}
-
-function joinWords(words: string[]): string {
-  if (words.length < 2) return words[0] ?? "";
-  if (words.length === 2) return t(i18n)`${words[0]} and ${words[1]}`;
-  return t(i18n)`${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
 }
 
 function editorSurfaceUrls(collectionId: string | undefined, editorOrigin: string): { notes: string; types: string; settings: string } {

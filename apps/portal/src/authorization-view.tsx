@@ -148,6 +148,7 @@ export function Authorization({ requestId }: { requestId: string }) {
   const [continuingInDesktop, setContinuingInDesktop] = useState(
     () => new URLSearchParams(location.search).get("continue_in_desktop") === "1"
   );
+  const [account, setAccount] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [decisionError, setDecisionError] = useState("");
   const returning = useRef(false);
@@ -190,6 +191,15 @@ export function Authorization({ requestId }: { requestId: string }) {
       window.clearInterval(timer);
     };
   }, [requestId]);
+
+  useEffect(() => {
+    // Naming the account helps someone with several; approving does not depend on it.
+    let active = true;
+    void api<{ user: { email?: string | null; login?: string | null; name: string } }>("/v1/me?native_storage=omit").then(({ user }) => {
+      if (active) setAccount(user.email || user.login || user.name);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     // Each answered read mints a new authorization code; one is enough to return.
@@ -240,6 +250,7 @@ export function Authorization({ requestId }: { requestId: string }) {
   return (
     <RequestShell>
         {(status === "pending" || status === "setting_up") && <RequestIdentity request={authorization} showClientKey={!request.collections.some((collection) => collection.kind === "private" || collection.kind === "cloud_copy")} />}
+        {status === "pending" && account && <p className="installation-account-label"><Trans>Account: {literal(account)}</Trans></p>}
         {status === "pending" && continuingInDesktop && authorization.account_backend !== "next" ? (
           <DesktopContinuation
             request={authorization}
@@ -393,6 +404,7 @@ export function RequestOutcome({ status, applicationName, applicationOrigin, col
         ? t(i18n)`Continue in ${applicationName} to use this collection.`
         : t(i18n)({ message: "The app will show that access was not granted." })}</p>}
     {!approved && returnLink}
+    {approved && collectionId && (!returnUrl || portable) && <a className="mdbase-button outcome-return" href={`/access?collection=${encodeURIComponent(collectionId)}`}><Trans>Review access</Trans></a>}
     {discovery && collectionName && (discovery.apps.length > 0 || discovery.showMcp) && (
       <section className="outcome-discovery" aria-labelledby={discoveryHeadingId}>
         <h2 id={discoveryHeadingId}>{t(i18n)`Also works with ${collectionName}`}</h2>

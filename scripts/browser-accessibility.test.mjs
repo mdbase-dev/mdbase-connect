@@ -683,6 +683,9 @@ async function auditPortalColdStartAuthorization({ atomic = false } = {}) {
   authorization.notifications.criteria = [{ id: "changed", presentation: { title: "Records changed" }, event: { id: "records.changed", version: 1 } }];
   await page.route("**/v1/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/v1/me") {
+      return route.fulfill({ json: { user: { name: "Example User", email: "user@example.com" } } });
+    }
     if (pathname === `/v1/authorization-requests/${requestId}`) {
       await route.fulfill({
         json: {
@@ -718,6 +721,7 @@ async function auditPortalColdStartAuthorization({ atomic = false } = {}) {
   });
   await page.goto(`${servers[0].origin}/authorize/${requestId}`);
   await page.getByRole("heading", { name: "Workout journal", level: 1, exact: true }).waitFor();
+  await page.getByText("Account: user@example.com", { exact: true }).waitFor();
   const applicationIcon = page.locator('.request-identity-mark img[src="https://journal.example/icon.png"]');
   await applicationIcon.waitFor();
   assert.equal(await applicationIcon.getAttribute("referrerpolicy"), "no-referrer", "portal authorization: application icons do not send the approval-page referrer");

@@ -55,7 +55,6 @@ msgstr "{0, plural, one {# coleção está indisponível} other {# coleções es
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, one {# permissão} other {# permissões}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (dispositivo móvel)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} e {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{0} de {1} usados"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} registros"
 
@@ -247,7 +246,7 @@ msgstr "{0} perderá o acesso a {1} em todos os seus dispositivos. Os dados baix
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0} e {1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "Acesso aprovado"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "Acesso como sua conta"
@@ -523,8 +522,10 @@ msgstr "Atualização da conta pausada"
 msgid "Account upgrade scheduled"
 msgstr "Atualização da conta agendada"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "Conta: {0}"
 
@@ -2167,12 +2168,12 @@ msgstr "Gerenciar visualizações salvas"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "Gerencie a cópia principal de {0} e suas pastas Markdown sincronizadas."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "gerenciar temporizadores"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "gerenciar tipos"

@@ -55,7 +55,6 @@ msgstr "{0, plural, other {# 个集合不可用}}"
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, other {# 项权限}}"
 
@@ -97,7 +96,7 @@ msgstr "{0}（移动设备）"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} 和 {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "已用 {0} / {1}"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} 条记录"
 
@@ -247,7 +246,7 @@ msgstr "{0} 的所有设备都将失去对 {1} 的访问权限。已下载的数
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}，以及 {1}"
 
@@ -442,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "访问已批准"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "以你的账户身份访问"
@@ -523,8 +522,10 @@ msgstr "账户升级已暂停"
 msgid "Account upgrade scheduled"
 msgstr "账户升级已安排"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "账户：{0}"
 
@@ -2167,12 +2168,12 @@ msgstr "管理已保存视图"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "管理 {0} 的主副本及其同步的 Markdown 文件夹。"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "管理定时任务"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "管理类型"

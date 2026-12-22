@@ -221,9 +221,14 @@ test("grant identity and countdown follow confirmed approval in both motion mode
   }
 });
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) test(`new rows, stacked receipts and press feedback: ${reducedMotion}`, async ({ page }, testInfo) => {
+for (const reducedMotion of ["no-preference", "reduce"] as const) test(`new rows, stacked receipts and press feedback: ${reducedMotion}`, async ({ page, context }, testInfo) => {
   await page.emulateMedia({ reducedMotion });
   await openScenario(page, "typical-account");
+  // Creating a collection opens it, so a list left open elsewhere is where its row arrives.
+  const list = await context.newPage();
+  await list.emulateMedia({ reducedMotion });
+  await list.goto("/collections");
+  await expect(list.getByRole("heading", { name: "Collections", exact: true })).toBeVisible();
   const washes = [];
   for (const name of ["First motion collection", "Second motion collection"]) {
     await page.getByRole("button", { name: "Add collection", exact: true }).click();
@@ -232,7 +237,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) test(`new rows
     await dialog.getByRole("textbox", { name: "Collection name" }).fill(name);
     await dialog.getByRole("button", { name: "Create", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    const row = page.locator(".connect-collection-row.is-new").filter({ has: page.getByRole("link", { name, exact: true }) });
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+    await list.evaluate(() => window.dispatchEvent(new Event("online")));
+    const row = list.locator(".connect-collection-row.is-new").filter({ has: list.getByRole("link", { name, exact: true }) });
     await expect(row).toBeVisible();
     const wash = await row.evaluate(element => ({
       opacity: Number(getComputedStyle(element, "::before").opacity),
@@ -242,6 +249,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) test(`new rows
     washes.push(wash);
     if (reducedMotion === "reduce") { expect(wash.opacity).toBe(1); expect(wash.durations).toEqual([]); }
     else { expect(wash.durations).toContain(1000); expect(wash.transition).toBe("1s"); }
+    await page.getByRole("link", { name: "Collections", exact: true }).click();
   }
   await expect(page.locator('.mdbase-toast-slot[data-open="true"]')).toHaveCount(2);
   await page.locator(".mdbase-toaster").hover();

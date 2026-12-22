@@ -28,6 +28,9 @@ beforeEach(() => {
     if (path === "/v1/account") {
       return Response.json(init?.method === "DELETE" ? { ok: true } : accountFixture());
     }
+    if (path === "/v1/account/collections") {
+      return Response.json({ collection: { id: "collection", display_name: JSON.parse(String(init!.body)).display_name } }, { status: 201 });
+    }
     return Response.json(overview);
   }));
 });
@@ -864,7 +867,7 @@ describe("ConnectApp", () => {
     expect(vi.mocked(fetch).mock.calls.every(([input, init]) => new URL(String(input)).origin === location.origin && (!init?.method || init.method === "GET"))).toBe(true);
   });
 
-  it("dismisses installation revocation when a refreshed overview replaces the selected collection", async () => {
+  it("closes installation revocation and lists collections when the selected one is gone", async () => {
     history.replaceState(null, "", "/access?collection=collection");
     overview.installation_access = [installationFixture()];
     const user = userEvent.setup();
@@ -875,7 +878,9 @@ describe("ConnectApp", () => {
     overview.collections = [{ ...overview.collections[0]!, id: "other", display_name: "Other notes" }];
     overview.installation_access = [{ ...installationFixture(), collection_id: "other", collection_name: "Other notes" }];
     fireEvent(window, new Event("online"));
-    await screen.findByText("Review the access each app has to Other notes.");
+    // The page's collection is gone: show the list, never another collection's access.
+    await screen.findByRole("heading", { name: "Collections" });
+    expect(screen.queryByText("Review the access each app has to Other notes.")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
@@ -1219,6 +1224,40 @@ describe("ConnectApp", () => {
     expect(`${location.pathname}${location.search}`).toBe("/");
   });
 
+  it("lists collections instead of opening another one when a linked collection is gone", async () => {
+    localStorage.setItem(`mdbase-connect:last-collection:${location.origin}`, "collection");
+    history.replaceState(null, "", "/?collection=deleted");
+    render(<ConnectApp />);
+    expect(await screen.findByRole("heading", { name: "Collections" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Garden notes" })).not.toBeInTheDocument();
+    expect(location.pathname).toBe("/collections");
+  });
+
+  it("opens the reviewed app on the collection's Access page", async () => {
+    overview.grants = applicationGrants().map(grant => ({ ...grant, collection_id: "collection", collection_name: "Garden notes" }));
+    history.replaceState(null, "", "/?collection=collection");
+    const user = userEvent.setup();
+    const { container } = render(<ConnectApp />);
+    await user.click(await screen.findByRole("link", { name: "Review access" }));
+    expect(screen.getByRole("heading", { name: "Access" })).toBeInTheDocument();
+    expect(location.pathname).toBe("/access");
+    expect(container.querySelector(".connect-application")).toHaveAttribute("open");
+    expect(container.querySelector(".connect-application > summary")).toHaveFocus();
+  });
+
+  it.each([
+    ["active", "Read records"],
+    ["revoking", "Revoking…"],
+    ["revoked", "Reauthorization required"]
+  ] as const)("summarizes %s access on the Access page as it stands", async (revocation_status, summary) => {
+    overview.grants = applicationGrants().slice(0, 1).map(grant => ({ ...grant, revocation_status,
+      reauthorization_required_at: revocation_status === "revoked" ? grant.created_at : null }));
+    history.replaceState(null, "", "/access?collection=collection");
+    const { container } = render(<ConnectApp />);
+    await screen.findByRole("heading", { name: "Access" });
+    expect(container.querySelector(".connect-application > summary")).toHaveTextContent(`Reading list${summary}`);
+  });
+
   it("shows the load failure on Home with a retry", async () => {
     history.replaceState(null, "", "/");
     vi.mocked(fetch).mockImplementation(async () => Response.json({ error: { message: "diagnostic" } }, { status: 503 }));
@@ -1329,6 +1368,7 @@ describe("ConnectApp", () => {
       .mockResolvedValueOnce(overview)
       .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
       .mockResolvedValue(updated);
+    vi.spyOn(ConnectManagementClient.prototype, "createCollection").mockResolvedValue({ collection: { id: "created", display_name: "Created while loading" } });
     const user = userEvent.setup();
     render(<ConnectApp />);
     await screen.findByRole("heading", { name: "Garden notes" });
@@ -1342,7 +1382,7 @@ describe("ConnectApp", () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("button", { name: "Creating…" })).not.toBeInTheDocument();
     await act(async () => finishOld(overview));
-    expect(await screen.findByText("Created while loading")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Created while loading" })).toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(3);
   });
 
@@ -1581,6 +1621,7 @@ describe("ConnectApp", () => {
       const request = vi.mocked(fetch).mock.calls.find(([url, init]) =>
         new URL(String(url)).pathname === "/v1/account/collections" && init?.method === "POST")!;
       expect(JSON.parse(String(request[1]!.body)).display_name).toBe("La prima raccolta");
+      await user.click(await screen.findByRole("link", { name: "Raccolte" }));
       await user.click(screen.getByRole("button", { name: "Aggiungi raccolta" }));
       await user.click(screen.getByRole("button", { name: /Nuova raccolta/ }));
       const name = screen.getByLabelText("Nome della raccolta");
@@ -1691,7 +1732,7 @@ describe("ConnectApp", () => {
     expect(Object.keys(second).sort()).toEqual(["account_id","display_name","request_id","timezone"]);
     expect(dialog.getByRole("status")).toHaveTextContent("Creating your collection. This can take a moment.");
     expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
-    await act(async () => responses[1]!(Response.json({ collection_id: overview.collections[0]!.id })));
+    await act(async () => responses[1]!(Response.json({ collection: { id: overview.collections[0]!.id, display_name: "Field notes" } })));
     await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
     expect(screen.queryByRole("combobox", { name: "Location" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open desktop app" })).not.toBeInTheDocument();
@@ -1749,7 +1790,7 @@ describe("ConnectApp", () => {
         if (state >= 0x80000000) throw new TypeError("Failed to fetch");
         return Response.json({ error: { code: "unavailable" } }, { status: 503 });
       }
-      return Response.json({ collection_id: overview.collections[0]!.id });
+      return Response.json({ collection: { id: overview.collections[0]!.id, display_name: "Field notes" } });
     });
     await user.click(screen.getByRole("button", { name: "Create" }));
     for (let attempt = 1; attempt <= 4; attempt++) {
@@ -1759,6 +1800,7 @@ describe("ConnectApp", () => {
     }
     await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
     expect(requests[4]).toEqual(requests[0]);
+    await user.click(await screen.findByRole("link", { name: "Collections" }));
     await open();
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(screen.queryByLabelText("Collection name")).not.toBeInTheDocument());
@@ -1853,7 +1895,7 @@ describe("ConnectApp", () => {
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (new URL(String(input)).pathname === "/v1/account/collections" && init?.method === "POST") {
         creations.push(JSON.parse(String(init.body)));
-        return Response.json({ collection_id: overview.collections[0]!.id });
+        return Response.json({ collection: { id: overview.collections[0]!.id, display_name: "Field notes" } });
       }
       return online(input, init);
     });
@@ -1862,7 +1904,7 @@ describe("ConnectApp", () => {
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add collection" })).not.toBeInTheDocument());
       expect(creations).toHaveLength(2);
       expect(creations[1]).toEqual(creations[0]);
-      expect(await screen.findByRole("button", { name: "Add collection" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Garden notes" })).toBeInTheDocument();
     } else {
       await user.click(dialog.getByRole("button", { name: "Cancel" }));
       expect(localStorage.getItem(key)).toBeNull();
@@ -2208,7 +2250,8 @@ describe("ConnectApp", () => {
     await screen.findByRole("heading", { name: "Garden notes" });
     await user.click(screen.getByRole("link", { name: page }));
     await user.click(await screen.findByText("Reading list"));
-    for (const summary of await screen.findAllByText("Permissions", { exact: true })) {
+    // A collection's own page shows each app's permissions without another disclosure.
+    if (page === "Apps") for (const summary of await screen.findAllByText("Permissions", { exact: true })) {
       await user.click(summary);
     }
     expect(await screen.findAllByText("Additional file actions approved: Add new files, Move and rename files")).toHaveLength(1);
