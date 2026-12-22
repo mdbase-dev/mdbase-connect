@@ -151,7 +151,8 @@ MCP Apps render in the conversation instead of the JSON text.
   fields), a kind icon per column and **Load more** for the next cursor page.
   The name heading and each field column heading order the query by that field,
   a second click reversing it; the view asks `query_records` again with the new
-  `order_by`. Grouped results with no records show their groups.
+  `order_by`. When a page or an order does not come, the rows shown stay and the
+  reason is given beside them. Grouped results with no records show their groups.
 - `read_record`, `create_record`, `update_record` and `rename_record` results
   show the record as a card: its properties in the shared property list, with
   the type's declared fields from `describe_collection`, and its body rendered
@@ -160,6 +161,9 @@ MCP Apps render in the conversation instead of the JSON text.
   type's required ones, then the rest. **Show more** unfolds the other
   properties and the body. A record opened from the table, or a view shown full
   screen, starts unfolded.
+- **Back** returns to the screen underneath as it was left, at the row or link
+  that was pressed. It asks before discarding a new record or a body with
+  unsaved text.
 - An `update_record` result marks the properties it set and lists what it
   set, removed and whether it changed the body.
 - When the connection was approved for `update`, each property is edited in
@@ -175,7 +179,8 @@ MCP Apps render in the conversation instead of the JSON text.
 - When the connection was approved for `create` and the results are all of one
   type (or the query names one), **New <type>** opens a form with a title and
   the type's declared properties; **Create** makes the record with one
-  `create_record` call, shows it, and adds it to the top of the results.
+  `create_record` call, shows it, and adds it to the top of the results. When it
+  is refused, the required fields still empty are marked.
 - **Open in Editor** opens the collection, or the record shown, in the mdbase
   Editor. `list_connections` returns each connection's `editor_url`: the
   Editor the collection's Connect server names in its public

@@ -112,6 +112,8 @@ describe("a record card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit text" }));
     const body = EditorView.findFromDOM(document.querySelector<HTMLElement>(".view-body.is-editing")!)!;
     act(() => body.dispatch({ changes: { from: body.state.doc.length - 1, insert: " today" } }));
+    // Nothing can fold away the text being written.
+    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
     expect(screen.getByRole("alert").textContent).toContain("The record changed since you read it.");
     expect(document.querySelector(".view-body.is-editing")).not.toBeNull();

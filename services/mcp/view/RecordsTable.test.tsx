@@ -13,6 +13,10 @@ import { RecordsTable } from "./RecordsTable";
 beforeAll(() => {
   i18n.load("en", {});
   i18n.activate("en");
+  // jsdom has no modal dialogs or animations.
+  Element.prototype.getAnimations = () => [];
+  HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  HTMLDialogElement.prototype.close = function close() { this.open = false; };
 });
 afterEach(cleanup);
 
@@ -38,7 +42,7 @@ function host(show: Host["show"], operations = describeResult.operations) {
   return { show, read: vi.fn(async () => ({ ...describeResult, operations })), openLink: vi.fn(), tell: vi.fn<Host["tell"]>(), display: vi.fn() } satisfies Host;
 }
 
-function Table({ view, args, onSort = vi.fn(async () => undefined), onCreate = vi.fn() }: { view: Host; args: Json; onSort?: (field: string) => Promise<void>; onCreate?: (type: string) => void }) {
+function Table({ view, args, onSort = vi.fn(async () => undefined), onCreate = vi.fn() }: { view: Host; args: Json; onSort?: (field: string) => Promise<undefined>; onCreate?: (type: string) => void }) {
   const [shown, setShown] = useState(results);
   return <I18nProvider i18n={i18n}><RecordsTable
     host={view} connectionId={connection} args={args} shown={shown}
@@ -118,10 +122,93 @@ describe("inline query disclosure", () => {
     expect(screen.getAllByRole("switch", { name: "done" })[0]!.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("keeps the rows shown when the next page or another order does not come, and says so where it was asked for", async () => {
+    const refusal = (message: string): Shown => ({ kind: "error", code: "device_offline", message, link: undefined });
+    const show = vi.fn<Host["show"]>()
+      .mockResolvedValueOnce(refusal("No answer for the page."))
+      .mockResolvedValueOnce(refusal("No answer for the order."))
+      .mockResolvedValueOnce({ ...results, rows: [row("tasks/c.md", "r9", { owner: "Kim" })] });
+    render(queryView(host(show), { ...results, cursor: "c1" }, true));
+    await act(async () => undefined);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Load more" })));
+    const said = screen.getByRole("alert");
+    expect(said.textContent).toBe("No answer for the page.");
+    expect(said.nextElementSibling!.contains(screen.getByRole("button", { name: "Load more" }))).toBe(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Name" })));
+    expect(screen.getByText("No answer for the order.")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /Name/u }).hasAttribute("aria-sort")).toBe(false);
+    expect(screen.getAllByRole("rowheader")).toHaveLength(2);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Load more" })));
+    expect(screen.getAllByRole("rowheader")).toHaveLength(3);
+    expect(show).toHaveBeenLastCalledWith("query_records", { cursor: "c1" });
+    expect(screen.queryByText("No answer for the page.")).toBeNull();
+  });
+
   it("keeps empty results visible", async () => {
     render(queryView(host(vi.fn()), { ...results, rows: [] }));
     await screen.findByText("No records match.");
     expect(screen.queryByRole("button", { name: /0 records/ })).toBeNull();
+  });
+});
+
+describe("the way back", () => {
+  const opened = (frontmatter: Json, revision = "r1", path = "tasks/a.md"): Shown => ({ kind: "record", renamedFrom: undefined, record: { path, revision, types: ["task"], name: path, body: "Notes", frontmatter } });
+
+  it("returns to the row a record was opened from", async () => {
+    render(queryView(host(vi.fn(async () => opened({ title: "Opened task" }))), results, true));
+    await act(async () => undefined);
+    const table = screen.getByRole("table");
+    const name = screen.getByTitle("tasks/b.md");
+    await act(async () => fireEvent.click(name));
+    expect(screen.queryByRole("table")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back" })));
+    expect(screen.getByRole("table")).toBe(table);
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("returns to a record as it was last saved, so that its next change is made against that revision", async () => {
+    const linked = opened({ title: "First", owner: "Sam", next: "[[tasks/b.md]]" });
+    const show = vi.fn<Host["show"]>()
+      .mockResolvedValueOnce(opened({ title: "First", owner: "Kim", next: "[[tasks/b.md]]" }, "r2"))
+      .mockResolvedValueOnce(opened({ title: "Second" }, "r5", "tasks/b.md"))
+      .mockResolvedValueOnce(opened({ title: "First", owner: "Alex", next: "[[tasks/b.md]]" }, "r3"));
+    render(queryView(host(show), linked, true));
+    await act(async () => undefined);
+    await commit(screen.getByLabelText("owner"), "Kim");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^b(\.md)?$/u })));
+    expect(screen.getByRole("heading", { name: "Second" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back" })));
+    expect((screen.getByLabelText("owner") as HTMLInputElement).value).toBe("Kim");
+    await commit(screen.getByLabelText("owner"), "Alex");
+    expect(show).toHaveBeenLastCalledWith("update_record", { connection_id: connection, path: "tasks/a.md", if_revision: "r2", patch: { owner: "Alex" } });
+  });
+
+  it("shows a record saved in another card afresh, wherever it is open", async () => {
+    const loop = { title: "First", owner: "Sam", next: "[[tasks/a.md]]" };
+    const show = vi.fn<Host["show"]>()
+      .mockResolvedValueOnce(opened(loop))
+      .mockResolvedValueOnce(opened({ ...loop, owner: "Kim" }, "r2"));
+    render(queryView(host(show), opened(loop), true));
+    await act(async () => undefined);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^a(\.md)?$/u })));
+    const fields = screen.getAllByLabelText("owner");
+    await commit(fields[fields.length - 1] as HTMLInputElement, "Kim");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Back" })));
+    expect((screen.getByLabelText("owner") as HTMLInputElement).value).toBe("Kim");
+  });
+
+  it("asks before it discards a new record that has something in it", async () => {
+    render(queryView(host(vi.fn()), results, true));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("table")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Call the bank" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Call the bank");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Discard changes" })));
+    expect(screen.getByRole("table")).toBeTruthy();
   });
 });
 
@@ -202,5 +289,15 @@ describe("a new record", () => {
     expect(show).toHaveBeenCalledWith("create_record", { connection_id: connection, type: "task", frontmatter: { status: "open", title: "Call the bank" } });
     expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ path: "tasks/call-the-bank.md" }));
     expect(view.tell).toHaveBeenCalledWith("In the mdbase view the user created tasks/call-the-bank.md, a task; its revision is r1.");
+  });
+  it("points out the required fields a refused record leaves empty", async () => {
+    const view = host(vi.fn(async (): Promise<Shown> => ({ kind: "error", code: "invalid_record", message: "Some fields aren't valid.", link: undefined })));
+    render(<I18nProvider i18n={i18n}><NewRecord host={view} connectionId={connection} type="task" onCreated={vi.fn()} onCancel={vi.fn()} /></I18nProvider>);
+    await act(async () => undefined);
+    expect(screen.queryByText("Required")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create" })));
+    expect(document.querySelector('[data-field="status"]')!.textContent).toContain("Required");
+    await commit(screen.getByLabelText("status"), "open");
+    expect(screen.queryByText("Required")).toBeNull();
   });
 });

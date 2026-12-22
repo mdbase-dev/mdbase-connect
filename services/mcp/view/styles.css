@@ -8,6 +8,13 @@
   --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 
+/* The shared controls are drawn for apps that size every box by its border. */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
 html,
 body {
   margin: 0;
@@ -21,6 +28,8 @@ body {
 
 .view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4) var(--space-4);
   min-width: 0;
@@ -62,7 +71,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
+  min-width: calc(16px + var(--space-2) + 3ch);
   font-weight: var(--font-weight-medium);
 }
 
@@ -78,8 +87,11 @@ body {
   flex: none;
 }
 
-.view-back {
-  margin-inline-start: calc(-1 * var(--space-2));
+/* A button that reads as text lines up with the text around it, not with its own edge. */
+.view-back,
+.view-fold,
+.view-body-actions > .is-tertiary:first-child {
+  margin-inline-start: -11px;
 }
 
 .view-head-actions {
@@ -88,6 +100,66 @@ body {
   justify-content: flex-end;
   gap: var(--space-1);
   margin-inline-start: auto;
+}
+
+.view-action > svg {
+  display: none;
+}
+
+/* A narrow view keeps its header on one line: the actions are their drawings, named on hover. */
+@media (max-width: 480px) {
+  .view-head-actions {
+    flex-wrap: nowrap;
+  }
+
+  .view-action {
+    inline-size: 28px;
+    padding: 0;
+  }
+
+  .view-action > svg {
+    display: block;
+  }
+
+  .view-action > .mdbase-button-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* Folded results leave only the header. */
+.view > :empty {
+  display: none;
+}
+
+/*
+ * Where the view scrolls in its frame, the header and its way back stay in reach. It takes a
+ * background only while something is under it, so that at rest it keeps the host's own.
+ */
+@supports (container-type: scroll-state) {
+  .view-head {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 3;
+    container-type: scroll-state;
+  }
+
+  .view-head::before {
+    content: "";
+    position: absolute;
+    inset: 0 calc(-1 * var(--space-4));
+    z-index: -1;
+  }
+
+  @container scroll-state(stuck: top) {
+    .view-head::before {
+      border-block-end: 1px solid var(--color-border);
+      background: var(--color-background-primary, var(--color-canvas));
+    }
+  }
 }
 
 /* Full screen, the view reads as a page rather than a strip of the conversation. */
@@ -139,7 +211,7 @@ body {
   text-align: start;
   vertical-align: top;
   white-space: nowrap;
-  max-inline-size: 28ch;
+  max-inline-size: calc(28ch + 2 * var(--space-3));
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -153,6 +225,14 @@ body {
   color: var(--color-text-soft);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
+}
+
+/* Names take the room the other columns leave. */
+.view-table thead th:first-child:not(:only-child),
+.view-table tbody th {
+  inline-size: 100%;
+  min-inline-size: calc(26ch + 2 * var(--space-3));
+  max-inline-size: 0;
 }
 
 .view-table tbody th {
@@ -170,6 +250,11 @@ body {
 }
 
 .view-open {
+  display: block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  /* Back brings the row into view clear of what the host lays over the conversation's edges. */
+  scroll-margin-block: 96px;
   padding: 0;
   border: 0;
   background: none;
@@ -177,6 +262,8 @@ body {
   font: inherit;
   font-weight: var(--font-weight-medium);
   text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -329,7 +416,6 @@ th[aria-sort] .view-sort {
 
 .view-fold {
   justify-self: start;
-  margin-inline-start: calc(-1 * var(--space-2));
 }
 
 .view-body-section {
@@ -379,6 +465,10 @@ th[aria-sort] .view-sort {
   font-size: var(--font-size-caption);
 }
 
+.view-new-missing {
+  color: var(--color-danger);
+}
+
 .view-new-actions {
   display: flex;
   gap: var(--space-2);
@@ -402,4 +492,17 @@ th[aria-sort] .view-sort {
 
 .view-body .cm-line {
   padding: 0;
+}
+
+/*
+ * A list or a calendar cannot leave the frame it opens in. Results with choices keep the height a
+ * list needs, since a list closes when its frame changes size; for a calendar the view grows
+ * while it is open.
+ */
+.view:has(> :not([hidden]) .view-edit-cell .mdbase-select) {
+  min-block-size: 280px;
+}
+
+body:has(> .mdbase-date-popover) {
+  min-block-size: 640px;
 }

@@ -24,7 +24,7 @@ msgctxt "Starts writing the body of a record that has none"
 msgid "Add text"
 msgstr "添加正文"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgctxt "Opens the approval page for a collection whose access lapsed"
 msgid "Approve again"
 msgstr "重新批准"
@@ -75,6 +75,14 @@ msgctxt "Makes the new record"
 msgid "Create"
 msgstr "创建"
 
+#: view/View.tsx
+msgid "Discard changes"
+msgstr "放弃更改"
+
+#: view/View.tsx
+msgid "Discard unsaved text"
+msgstr "丢弃未保存的文本"
+
 #: view/RecordCard.tsx
 msgctxt "Edits a record's body"
 msgid "Edit text"
@@ -123,10 +131,9 @@ msgctxt "Opens the record or collection in the mdbase Editor"
 msgid "Open in Editor"
 msgstr "在 Editor 中打开"
 
-#. placeholder {0}: shown.title
 #: view/View.tsx
-msgid "Opening {0}"
-msgstr "正在打开 {0}"
+msgid "Opening {title}"
+msgstr "正在打开 {title}"
 
 #: view/RecordsTable.tsx
 msgctxt "Label of the query results table"
@@ -163,7 +170,7 @@ msgstr "显示更多"
 msgid "The change could not be saved."
 msgstr "无法保存此更改。"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgid "The collection could not answer."
 msgstr "集合无法响应。"
 

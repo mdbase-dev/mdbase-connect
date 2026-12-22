@@ -61,11 +61,20 @@ export interface Groups {
   readonly groups: readonly { readonly values: Json; readonly count: number; readonly summaries: Json }[];
 }
 
+/** A tool call that did not answer. */
+export interface Failure {
+  readonly kind: "error";
+  readonly code: string;
+  readonly message: string;
+  /** The page that approves the collection again, when its access lapsed. */
+  readonly link: string | undefined;
+}
+
 export type Shown =
   | { readonly kind: "record"; readonly record: RecordDocument; readonly renamedFrom: string | undefined }
   | Records
   | Groups
-  | { readonly kind: "error"; readonly code: string; readonly message: string; readonly link: string | undefined }
+  | Failure
   | { readonly kind: "unsupported" };
 
 /** The most columns a table shows when the query did not choose them. */
@@ -101,8 +110,7 @@ export function recordDocument(value: Json): RecordDocument | undefined {
 }
 
 /** The next page's rows after `page`, with `page`'s columns kept and any new ones added. */
-export function appendPage(shown: Records, page: Shown): Records | undefined {
-  if (page.kind !== "records") return undefined;
+export function appendPage(shown: Records, page: Records): Records {
   const keys = new Set(shown.columns.map((column) => column.key));
   return {
     ...page,
@@ -241,7 +249,12 @@ function selectedColumns(select: unknown): Column[] | undefined {
   }).filter((column) => column.key !== "title" && column.key !== "file.name" && column.key !== "file.path");
 }
 
-function errorOf(error: unknown): Shown {
+/** Why a call that should have shown records did not. */
+export function failureOf(shown: Shown): Failure {
+  return shown.kind === "error" ? shown : { kind: "error", code: "unexpected_result", message: "", link: undefined };
+}
+
+function errorOf(error: unknown): Failure {
   const value = isObject(error) ? error : {};
   const details = isObject(value.details) ? value.details : {};
   return {

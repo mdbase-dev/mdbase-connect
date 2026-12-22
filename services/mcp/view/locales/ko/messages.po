@@ -24,7 +24,7 @@ msgctxt "Starts writing the body of a record that has none"
 msgid "Add text"
 msgstr "텍스트 추가"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgctxt "Opens the approval page for a collection whose access lapsed"
 msgid "Approve again"
 msgstr "다시 승인"
@@ -75,6 +75,14 @@ msgctxt "Makes the new record"
 msgid "Create"
 msgstr "만들기"
 
+#: view/View.tsx
+msgid "Discard changes"
+msgstr "변경사항 취소"
+
+#: view/View.tsx
+msgid "Discard unsaved text"
+msgstr "저장하지 않은 텍스트 버리기"
+
 #: view/RecordCard.tsx
 msgctxt "Edits a record's body"
 msgid "Edit text"
@@ -123,10 +131,9 @@ msgctxt "Opens the record or collection in the mdbase Editor"
 msgid "Open in Editor"
 msgstr "Editor에서 열기"
 
-#. placeholder {0}: shown.title
 #: view/View.tsx
-msgid "Opening {0}"
-msgstr "{0} 여는 중"
+msgid "Opening {title}"
+msgstr "{title} 여는 중"
 
 #: view/RecordsTable.tsx
 msgctxt "Label of the query results table"
@@ -163,7 +170,7 @@ msgstr "더 보기"
 msgid "The change could not be saved."
 msgstr "변경 사항을 저장할 수 없습니다."
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgid "The collection could not answer."
 msgstr "컬렉션이 응답하지 못했습니다."
 
