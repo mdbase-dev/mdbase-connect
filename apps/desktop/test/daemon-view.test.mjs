@@ -55,11 +55,38 @@ test("collections: sync is offered only for a ready local collection; waiting wo
   assert.equal(presentCollection({ mode: "local", state: "paused" }).status, "Paused");
 });
 
+test("collections: up to date means nothing is left to do, and unfinished setup is not shown as synced", () => {
+  const online = { pending: 0, holds: 0, unresolved: 0, connection: "online" };
+  const synced = (sync, rest) => presentCollection({ mode: "synced", state: "ready", sync: { ...online, ...sync }, ...rest });
+  const summary = ({ status, glyph, attention }) => [status, glyph, attention];
+  assert.deepEqual(summary(synced({})), ["Up to date", undefined, false]);
+  assert.deepEqual(summary(synced({ holds: 2 })), ["Needs review", "attention", true]);
+  assert.deepEqual(summary(synced({ last_error: "quota_exceeded" })), ["Needs attention", "attention", true]);
+  assert.deepEqual(summary(synced({ resyncing: true })), ["Catching up…", "connecting", false]);
+  assert.deepEqual(summary(synced({ resyncing: true, connection: "offline" })), ["Offline", "offline", false]);
+  const adopting = synced({ pending: 868, resyncing: true }, { state: "opening", reason: "adopting" });
+  assert.deepEqual(summary(adopting), ["Turning on sync…", "connecting", false]);
+  assert.equal(adopting.mode, undefined, "not called Synced before sync is on");
+  assert.match(adopting.detail, /^868 changes to sync · Uploading the files in the folder\. Apps can use this collection when it finishes\.$/);
+  const waiting = { state: "opening", sync: { ...online, last_error: "waiting_for_key" } };
+  assert.equal(presentCollection({ mode: "synced_e2e", ...waiting }).status, "Waiting for approval");
+  assert.equal(presentCollection({ mode: "synced_e2e", ...waiting, approval_loading: true }).status, "Opening…");
+  assert.deepEqual(summary(presentCollection({ mode: "synced", state: "unavailable", reason: "sync_unreachable" })), ["Unavailable", "offline", false]);
+  assert.equal(presentCollection({ mode: "local", state: "unavailable", reason: "folder_missing" }).attention, true);
+});
+
+test("collections: nothing is claimed about a collection while mdbase is not running", () => {
+  const view = presentCollection({ mode: "synced", state: "paused", sync: { pending: 0, holds: 2, unresolved: 0, connection: "online" } }, false);
+  assert.deepEqual([view.status, view.detail, view.canResume, view.canEnableSync, view.holds, view.attention], ["Not running", undefined, false, false, 0, false]);
+});
+
 test("collections: a paused local source offers an explicit file recheck, not sync", () => {
   const paused = presentCollection({ mode: "local", state: "paused" });
   assert.equal(paused.canResume, true);
   assert.equal(paused.canEnableSync, false);
-  assert.equal(paused.detail, "Resume this collection to check its files before turning on sync.");
+  assert.equal(paused.detail, "Apps cannot use it until you resume it.");
+  const refused = presentCollection({ mode: "local", state: "paused", notices: [{ code: "resource_ingest_deferred", message: "Awaiting resource ingestion." }] });
+  assert.equal(refused.detail, "Resume this collection to check its files before turning on sync.");
   assert.equal(presentCollection({ mode: "local", state: "ready" }).canResume, false);
   assert.equal(presentCollection({ mode: "synced", state: "paused" }).canResume, true);
 });
@@ -146,12 +173,13 @@ test("deleted collections explain the terminal state and local removal", () => {
   assert.equal("canDisableSync" in view, false);
 });
 
-test("a collection left stopped by a storage fault shows the daemon's notice", () => {
+test("a collection left stopped by a storage fault is explained without the CLI command", () => {
   const message = "Sync stopped: this collection's storage on this computer failed the same way after 3 automatic reopens (apply_durability_unknown: store i/o: disk full). Check this computer's disk, free space and keychain, then run `mdbase collection resume c1`.";
   const view = presentCollection({ mode: "synced_e2e", state: "failed", reason: "storage_fault", notices: [{ code: "storage_fault", message }] });
   assert.equal(view.status, "Stopped");
   assert.equal(view.canResume, true);
-  assert.equal(view.detail, `${message} Your files are untouched.`);
+  assert.match(view.detail, /storage on this computer kept failing\. Check the disk, free space and keychain, then choose Resume\. Your files are untouched\./);
+  assert.doesNotMatch(view.detail, /mdbase collection resume/);
 });
 
 test("revoked collection shows manual recovery even with stale connecting telemetry", () => {

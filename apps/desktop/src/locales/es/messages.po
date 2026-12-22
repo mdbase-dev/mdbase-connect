@@ -60,16 +60,6 @@ msgstr "{0} ya no puede usar {1} a través de este ordenador."
 msgid "{0} can now use {where}."
 msgstr "{0} ya puede usar {where}."
 
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs privately."
-msgstr "{0} ahora se sincroniza de forma privada."
-
-#. placeholder {0}: syncCollection.name
-#: src/renderer/collections-view.tsx
-msgid "{0} now syncs."
-msgstr "{0} ahora se sincroniza."
-
 #. placeholder {0}: entry.state === "denied" ? t(i18n)({ message: "Declined", context: "Connect interface" }) : t(i18n)({ message: "Revoked", context: "Connect interface" })
 #: src/renderer/access-view.tsx
 msgid "{0} on this computer"
@@ -162,6 +152,10 @@ msgstr "{holds, plural, one {# archivo espera tu revisión} other {# archivos es
 #: src/renderer/daemon-view.mts
 msgid "{holds, plural, one {# file waiting for you} other {# files waiting for you}}"
 msgstr "{holds, plural, one {# archivo pendiente de tu revisión} other {# archivos pendientes de tu revisión}}"
+
+#: src/renderer/main.tsx
+msgid "{needAttention, plural, one {# collection needs attention} other {# collections need attention}}"
+msgstr "{needAttention, plural, one {Revisar # colección} other {Revisar # colecciones}}"
 
 #: src/renderer/device-requests.tsx
 msgid "{who} can now open {collection}."
@@ -691,6 +685,11 @@ msgstr "crear registros y archivos"
 msgid "Create the folder in"
 msgstr "Crear la carpeta en"
 
+#: src/renderer/main.tsx
+msgctxt "Connect interface"
+msgid "Creating…"
+msgstr "Creando…"
+
 #. placeholder {0}: settings.timezone
 #: src/renderer/collections-view.tsx
 msgid "Current time zone is {0}."
@@ -900,6 +899,10 @@ msgstr "Instala cada versión en cuanto empiece su despliegue. Si no, las versio
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
 msgstr "Instalando la versión {target}. mdbase sigue sincronizando mientras se reinicia la aplicación."
+
+#: src/renderer/daemon-view.mts
+msgid "It does not sync, and apps cannot use it, until you resume it."
+msgstr "No se sincroniza ni las aplicaciones pueden usarla hasta que la reanudes."
 
 #: src/renderer/daemon-view.mts
 msgid "It failed to open."
@@ -1201,6 +1204,11 @@ msgctxt "Local connection status"
 msgid "Needs attention"
 msgstr "Necesita atención"
 
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Needs review"
+msgstr "Necesita revisión"
+
 #: src/renderer/access-view.tsx
 msgctxt "Connect interface"
 msgid "New"
@@ -1213,10 +1221,6 @@ msgstr "Las aplicaciones nuevas se conectan sin pedir permiso; aun así recibir�
 #: src/renderer/main.tsx
 msgid "New apps now wait for your approval on this computer."
 msgstr "Las aplicaciones nuevas ahora esperan tu aprobación en este ordenador."
-
-#: src/renderer/main.tsx
-msgid "New collection"
-msgstr "Colección nueva"
 
 #: src/renderer/ui-components.tsx
 msgid "Next page"
@@ -1386,6 +1390,11 @@ msgid "Paused"
 msgstr "En pausa"
 
 #: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Pausing…"
+msgstr "Pausando…"
+
+#: src/renderer/collections-view.tsx
 msgctxt "File types that sync"
 msgid "PDFs"
 msgstr "PDF"
@@ -1406,6 +1415,11 @@ msgstr "Versión anterior restaurada"
 #: src/renderer/daemon-view.mts
 msgid "Private sync (end-to-end encrypted)"
 msgstr "Sincronización privada (cifrado de extremo a extremo)"
+
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Private sync is on for {0}. Files already in the folder upload in the background."
+msgstr "La sincronización privada está activada para {0}. Los archivos que ya están en la carpeta se cargan en segundo plano."
 
 #: src/main/main.ts
 msgctxt "Desktop application"
@@ -1499,6 +1513,11 @@ msgstr "Reanudar"
 #: src/renderer/daemon-view.mts
 msgid "Resume this collection to check its files before turning on sync."
 msgstr "Reanuda esta colección para comprobar sus archivos antes de activar la sincronización."
+
+#: src/renderer/collections-view.tsx
+msgctxt "Local collection management"
+msgid "Resuming…"
+msgstr "Reanudando…"
 
 #: src/renderer/home-view.tsx
 msgid "Review"
@@ -1726,6 +1745,11 @@ msgstr "No se pudo activar la sincronización: {0} {unchanged}"
 msgid "Sync could not be turned on. Try again. {unchanged}"
 msgstr "No se pudo activar la sincronización. Inténtalo de nuevo. {unchanged}"
 
+#. placeholder {0}: syncCollection.name
+#: src/renderer/collections-view.tsx
+msgid "Sync is on for {0}. Files already in the folder upload in the background."
+msgstr "La sincronización está activada para {0}. Los archivos que ya están en la carpeta se cargan en segundo plano."
+
 #: src/renderer/daemon-view.mts
 msgid "Sync needs attention."
 msgstr "La sincronización requiere atención."
@@ -1742,6 +1766,14 @@ msgstr "La configuración de la sincronización se detuvo y la colección está 
 #: src/renderer/daemon-view.mts
 msgid "Sync stopped"
 msgstr "Sincronización detenida"
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now."
+msgstr "La sincronización se detuvo tras una comprobación de coherencia. mdbase lo vuelve a intentar varias veces por su cuenta. Elige Reanudar para intentarlo ahora."
+
+#: src/renderer/daemon-view.mts
+msgid "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume."
+msgstr "La sincronización se detuvo porque el almacenamiento de este ordenador falló repetidamente. Comprueba el disco, el espacio libre y el llavero, y elige Reanudar."
 
 #: src/renderer/daemon-view.mts
 msgctxt "Local connection status"
@@ -2019,8 +2051,9 @@ msgid "Turning on sync did not finish. Choose Turn on sync again to continue."
 msgstr "No se terminó de activar la sincronización. Elige Activar sincronización de nuevo para continuar."
 
 #: src/renderer/daemon-view.mts
-msgid "Turning on sync: uploading the files in the folder…"
-msgstr "Activando la sincronización: cargando los archivos de la carpeta…"
+msgctxt "Local connection status"
+msgid "Turning on sync…"
+msgstr "Activando la sincronización…"
 
 #: src/renderer/collections-view.tsx
 msgctxt "Local collection management"
@@ -2065,6 +2098,10 @@ msgstr "Las actualizaciones están disponibles en las versiones instaladas."
 msgctxt "Desktop application"
 msgid "Updates have not been checked yet."
 msgstr "Todavía no se han buscado actualizaciones."
+
+#: src/renderer/daemon-view.mts
+msgid "Uploading the files in the folder. Apps can use this collection when it finishes."
+msgstr "Cargando los archivos de la carpeta. Las aplicaciones podrán usar esta colección cuando termine."
 
 #. placeholder {0}: settings.detected_timezone
 #: src/renderer/collections-view.tsx
@@ -2132,6 +2169,11 @@ msgstr "Ver todas las colecciones"
 msgctxt "Local collection management"
 msgid "View progress"
 msgstr "Ver progreso"
+
+#: src/renderer/daemon-view.mts
+msgctxt "Local connection status"
+msgid "Waiting for approval"
+msgstr "Esperando aprobación"
 
 #: src/renderer/sign-in-panel.tsx
 msgid "Waiting for browser approval"

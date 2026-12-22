@@ -931,7 +931,7 @@ test("turning on sync offers private only as an advanced choice and removal is c
     assert.equal(await encrypt.isChecked(), false, "a cloud copy is the default");
     await encrypt.check();
     await dialog.getByRole("button", { name: "Turn on sync" }).click();
-    await page.getByText("Notes now syncs privately.", { exact: true }).waitFor();
+    await page.getByText("Private sync is on for Notes. Files already in the folder upload in the background.", { exact: true }).waitFor();
     assert.deepEqual(await calls("enableSync"), [["c-notes", "private"]]);
     await collectionAction(page, "Remove", card);
     const confirmation = page.getByRole("dialog", { name: /^Remove / });
@@ -993,7 +993,7 @@ test("a failed turn-on of sync is explained inside the dialog, which stays open 
     assert.match(await alert.innerText(), /^This version of mdbase can't turn on sync\. Update mdbase, then try again\. The folder and its files are unchanged\.$/);
     assert.equal(await dialog.isVisible(), true);
     await dialog.getByRole("button", { name: "Turn on sync" }).click();
-    await page.getByText("Notes now syncs.", { exact: true }).waitFor();
+    await page.getByText("Sync is on for Notes. Files already in the folder upload in the background.", { exact: true }).waitFor();
     await dialog.waitFor({ state: "detached" });
     assert.equal((await calls("enableSync")).length, 2);
     assert.deepEqual(errors, []);
@@ -1108,7 +1108,7 @@ test("turning on cloud-copy sync only needs the current collection holds", async
     await collectionAction(page, "Turn on sync");
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Turn on sync" }).click({ timeout: 5_000 });
-    await page.getByText("Notes now syncs.", { exact: true }).waitFor();
+    await page.getByText("Sync is on for Notes. Files already in the folder upload in the background.", { exact: true }).waitFor();
     assert.deepEqual(await calls("enableSync"), [["c-notes", "cloud-copy"]]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -1214,7 +1214,7 @@ test("current holds are resolved one by one before sync turns on", async () => {
     await dialog.getByText("Inbox/plan.md", { exact: true }).waitFor({ state: "detached" });
     assert.equal(await confirm.isDisabled(), false);
     await confirm.click();
-    await page.getByText("Notes now syncs.", { exact: true }).waitFor();
+    await page.getByText("Sync is on for Notes. Files already in the folder upload in the background.", { exact: true }).waitFor();
     assert.deepEqual(await calls("resolveHold"), [["c-notes", "held:1", "keep_both"]]);
     assert.deepEqual(await calls("enableSync"), [["c-notes", "cloud-copy"]]);
     assert.deepEqual(errors, []);
@@ -1471,6 +1471,110 @@ test("a stopped daemon never leaves a stale connected indicator, and recovery is
     await nav(page, "Collections").click();
     await page.locator(".collection-card").first().waitFor();
     assert.equal(await page.getByText("mdbase is not running on this computer.").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a stopped daemon never leaves a stale collection status on Home or Collections", async () => {
+  const { page, errors } = await desktop({ collections: [
+    collection({ mode: "synced", sync: { pending: 0, holds: 0, unresolved: 0, connection: "online" } }),
+    collection({ id: "c-work", name: "Work", state: "paused" })
+  ] });
+  try {
+    await page.getByRole("link", { name: /^Notes Up to date/ }).waitFor();
+    await page.evaluate(() => { window.mdbaseConnect.status = async () => { throw new Error("connect ECONNREFUSED"); }; });
+    await page.clock.runFor(5_000);
+    await page.getByRole("link", { name: /^Notes Not running/ }).waitFor();
+    await nav(page, "Collections").click();
+    assert.deepEqual(await page.locator(".collection-card-status > span").allInnerTexts(), ["Not running", "Not running"]);
+    assert.equal(await page.getByRole("button", { name: "Resume", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Add existing", exact: true }).isDisabled(), true);
+    await page.evaluate(() => { window.mdbaseConnect.status = async () => window.fixture.status(); });
+    await page.clock.runFor(5_000);
+    await page.getByRole("button", { name: "Resume", exact: true }).waitFor();
+    assert.deepEqual(await page.locator(".collection-card-status > span").allInnerTexts(), ["Up to date", "Paused"]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("Home lists collections that need attention first and opens the chosen one, on its own page", async () => {
+  const many = Array.from({ length: 45 }, (_, index) => collection({ id: `c-${index}`, name: `Area ${String(index).padStart(2, "0")}` }));
+  many[43] = collection({ id: "c-43", name: "Area 43", mode: "synced", state: "unavailable", reason: "folder_missing",
+    notices: [{ code: "folder_missing", message: "The folder /disposable/Area 43 is missing. Reconnect the drive or remove the collection." }] });
+  const { page, errors } = await desktop({ collections: many });
+  try {
+    await page.locator(".product-sidebar-status").getByText("1 collection needs attention", { exact: true }).waitFor();
+    const rows = page.locator(".home-collections strong");
+    assert.deepEqual((await rows.allInnerTexts()).slice(0, 3), ["Area 43", "Area 00", "Area 01"]);
+    await page.getByRole("link", { name: /^Area 43 / }).click();
+    await page.getByText("Page 2 of 2", { exact: true }).waitFor();
+    const row = page.locator('.collection-card[data-command="collection:c-43"]');
+    assert.equal(await row.evaluate((element) => element === document.activeElement), true);
+    const box = await row.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 720, JSON.stringify(box));
+    // The status already says the folder is missing.
+    assert.equal(await row.getByText("is missing", { exact: false }).count(), 1);
+    await nav(page, "Home").click();
+    await nav(page, "Collections").click();
+    await page.getByText("Page 1 of 2", { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("pausing and resuming say so on the row, and a failure stays in view from the end of the list", async () => {
+  const synced = { mode: "synced", sync: { pending: 0, holds: 0, unresolved: 0, connection: "online" } };
+  const { page, errors, calls } = await desktop({ collections: Array.from({ length: 20 }, (_, index) => collection({ id: `c-${index}`, name: `Area ${String(index).padStart(2, "0")}`, ...synced })) });
+  try {
+    await nav(page, "Collections").click();
+    await page.evaluate(() => {
+      window.mdbaseConnect.setCollectionEnabled = (id, enabled) => {
+        window.fixture.calls.push(["setCollectionEnabled", id, enabled]);
+        return new Promise((resolve, reject) => { window.fixture.settle = (state, error) => {
+          if (error) return reject(new Error(error));
+          window.fixture.collections.find((entry) => entry.id === id).state = state;
+          resolve(null);
+        }; });
+      };
+    });
+    const card = page.locator(".collection-card").last();
+    const status = card.locator(".collection-card-status > span");
+    await collectionAction(page, "Pause", card);
+    await status.getByText("Pausing…", { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.settle("paused"));
+    await status.getByText("Paused", { exact: true }).waitFor();
+    await card.getByText("It does not sync, and apps cannot use it, until you resume it.", { exact: true }).waitFor();
+    await card.getByRole("button", { name: "Resume", exact: true }).click();
+    await status.getByText("Resuming…", { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.settle(null, "The drive did not answer."));
+    await status.getByText("Paused", { exact: true }).waitFor();
+    const alert = page.getByRole("alert").filter({ hasText: "The drive did not answer." });
+    await alert.waitFor();
+    assert.ok(await page.locator(".content").evaluate((element) => element.scrollTop) > 0);
+    const box = await alert.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 720, JSON.stringify(box));
+    assert.deepEqual(await calls("setCollectionEnabled"), [["c-19", false], ["c-19", true]]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("files waiting for a decision are reviewed from the row; daemon commands stay in Technical details", async () => {
+  const { page, errors } = await desktop({ collections: [
+    collection({ mode: "synced", sync: { pending: 0, holds: 1, unresolved: 0, connection: "online" } }),
+    collection({ id: "c-work", name: "Work", mode: "synced", state: "failed", reason: "sync_integrity",
+      notices: [{ code: "sync_integrity", message: "Sync stopped after a consistency check failed. To retry now, run `mdbase collection resume c-work`." }] })
+  ] });
+  try {
+    await page.evaluate(() => { window.fixture.holds = [{ id: "h1", path: "plan.md", reason: "conflict", since: Date.now(), saves: 1, has_theirs: true, binary: false }]; });
+    await nav(page, "Collections").click();
+    const [held, stopped] = [page.locator(".collection-card").first(), page.locator(".collection-card").last()];
+    assert.equal(await held.locator(".collection-card-status > span").innerText(), "Needs review");
+    await held.getByRole("button", { name: "Review 1 file", exact: true }).click();
+    await held.getByText("plan.md", { exact: true }).waitFor();
+    await stopped.getByRole("button", { name: "Resume", exact: true }).waitFor();
+    const command = stopped.getByText("mdbase collection resume", { exact: false });
+    assert.equal(await command.isVisible(), false);
+    await stopped.getByText("Technical details", { exact: true }).click();
+    await command.waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -20,7 +20,7 @@ import { ActivityView } from "./activity-view";
 import { CollectionsView } from "./collections-view";
 import { DEVICE_REQUESTS_PER_PAGE, DeviceRequests } from "./device-requests";
 import { HomeView } from "./home-view";
-import { cloudSetting, groupAccess, presentConnection, type CloudSetting } from "./daemon-view.mjs";
+import { cloudSetting, groupAccess, presentCollection, presentConnection, type CloudSetting } from "./daemon-view.mjs";
 import { updateActions } from "../main/update-actions";
 import { consumePairingCompleted } from "./onboarding-state.mjs";
 import { pollWhileVisible, singleFlight } from "./visible-poll.mjs";
@@ -65,6 +65,7 @@ const POLL_MS = 5_000;
 function App() {
   useLocaleRevision();
   const [route, setRoute] = useState<Route>("overview");
+  const [arrival, setArrival] = useState<string | null>(null);
   const [status, setStatus] = useState<DaemonStatus["account"] | null>(null);
   const [checked, setChecked] = useState(false);
   const [cloud, setCloud] = useState<CloudSetting | null>(null);
@@ -214,13 +215,20 @@ function App() {
   const pendingApps = useMemo(() => [...new Set(groups.pending.map(entry => entry.app_name))], [groups]);
   const showCollectionNames = route === "access" || devices.length > 0 || groups.pending.length > 0;
   const names = useMemo(() => showCollectionNames ? Object.fromEntries(collections.map((c) => [c.id, c.name])) : {}, [collections, showCollectionNames]);
+  const running = status !== null || !checked;
+  const needAttention = useMemo(() => collections.filter((collection) => presentCollection(collection, running).attention).length, [collections, running]);
   const connection = presentConnection(status && { account: status, collections }, checked);
   const copy = routeCopy[route];
   const selectRoute = (next: Route) => {
     // A confirmation belongs to the view it was shown in.
     if (next !== route) setNotice(null);
+    setArrival(null);
     setRoute(next);
     setNavigationOpen(false);
+  };
+  const openCollection = (id: string) => {
+    selectRoute("collections");
+    setArrival(id);
   };
   const reviewApproval = (next: Route, commandId: string, deviceIndex?: number) => {
     flushSync(() => {
@@ -267,7 +275,9 @@ function App() {
         deviceCount={devices.length}
         signingIn={cloud?.configured === false}
         connection={connection}
-        computerName={t(i18n)`This computer · ${plural(collections.length, { one: "# collection", other: "# collections" })}`}
+        computerName={needAttention > 0
+          ? t(i18n)`${plural(needAttention, { one: "# collection needs attention", other: "# collections need attention" })}`
+          : t(i18n)`This computer · ${plural(collections.length, { one: "# collection", other: "# collections" })}`}
         onSelect={selectRoute}
         onSearch={keyboard.show}
       />
@@ -281,10 +291,10 @@ function App() {
             <div><h1>{copy.title}</h1><p className="lede">{copy.lede}</p></div>
           </header>
 
-          <div aria-live="polite">
+          <div className="app-messages" aria-live="polite">
             {error && <div className="mdbase-message is-error" role="alert"><span>{error}</span> <button className="mdbase-button is-tertiary" onClick={() => setError(null)}><Trans>Dismiss</Trans></button></div>}
             {checked && !status && <div className="mdbase-message is-error" role="status">{t(i18n)({ message: "mdbase is not running on this computer. It restarts automatically; if this stays, restart mdbase connect." })}</div>}
-            {notice && <div className="mdbase-message is-success">{notice}</div>}
+            {notice && <div className="mdbase-message is-success"><span>{notice}</span> <button className="mdbase-button is-tertiary" onClick={() => setNotice(null)}><Trans>Dismiss</Trans></button></div>}
           </div>
 
           {status && (route === "overview" || route === "collections") &&
@@ -300,16 +310,18 @@ function App() {
             cloud?.configured ? <HomeView
               environment={status?.environment}
               collections={collections}
+              running={running}
               pendingApps={pendingApps}
               busy={busy}
               onNavigate={selectRoute}
+              onOpenCollection={openCollection}
               onReview={() => groups.pending[0] ? reviewApproval("access", `approval:${groups.pending[0].grant}`) : selectRoute("access")}
               onAdd={addExisting}
               onCreate={openCreate}
               onAct={act}
             /> : null
           ) : route === "collections" ? (
-            <CollectionsView collections={collections} devices={devices} computerName={cloud?.computerName ?? t(i18n)`This computer`} busy={busy} onAdd={addExisting} onCreate={openCreate} onAct={act} onNotice={setNotice} onRefresh={refreshAfterAction} />
+            <CollectionsView collections={collections} devices={devices} computerName={cloud?.computerName ?? t(i18n)`This computer`} running={running} busy={busy} arrival={arrival} onAdd={addExisting} onCreate={openCreate} onAct={act} onNotice={setNotice} onRefresh={refreshAfterAction} />
           ) : route === "access" ? (
             <AccessView groups={groups} names={names} busy={busy} requireApproval={requireApproval} movedWaiting={collections.filter((c) => c.notices?.some((n) => n.code === "private_sync_pending")).length} onAct={act} onNotice={setNotice} />
           ) : route === "activity" ? (
@@ -362,14 +374,13 @@ function CreateCollectionDialog({ open, busy, onClose, onCreate }: {
   useEffect(() => { if (open) { setName(""); setParent(""); setFailure(null); } }, [open]);
   return (
     <Dialog open={open} onClose={() => !busy && onClose()} title={t(i18n)({ message: "Create a collection", context: "Connect interface" })} className="modal" closeDisabled={busy}>
-      <p className="eyebrow"><Trans>New collection</Trans></p>
       {failure && <div className="mdbase-message is-error" role="alert">{failure}</div>}
       <p><Trans>mdbase creates a new folder with this name and keeps it on this computer. You can turn on sync later.</Trans></p>
       <label><span><Trans>Collection name</Trans></span><input className="mdbase-field" autoFocus disabled={busy} value={name} maxLength={100} onChange={(event) => setName(event.target.value)} placeholder={t(i18n)`Workouts`} /></label>
       <label><span><Trans>Create the folder in</Trans></span><button className="mdbase-field folder-picker" disabled={busy} onClick={() => void window.mdbaseConnect.chooseCreateFolder().then((chosen) => { if (chosen) setParent(chosen); }).catch((reason) => setFailure(message(reason)))}>{parent || t(i18n)({ message: "Choose a location…", context: "Connect interface" })}</button></label>
       <div className="modal-actions">
         <button className="mdbase-button" disabled={busy} onClick={onClose}><Trans>Cancel</Trans></button>
-        <button className="mdbase-button is-primary" disabled={busy || !name.trim() || !parent} onClick={() => { setFailure(null); void onCreate({ parent, name: name.trim() }).catch((reason) => setFailure(message(reason))); }}><Trans>Create collection</Trans></button>
+        <button className="mdbase-button is-primary" disabled={busy || !name.trim() || !parent} onClick={() => { setFailure(null); void onCreate({ parent, name: name.trim() }).catch((reason) => setFailure(message(reason))); }}>{busy ? t(i18n)({ message: "Creating…", context: "Connect interface" }) : <Trans>Create collection</Trans>}</button>
       </div>
     </Dialog>
   );
