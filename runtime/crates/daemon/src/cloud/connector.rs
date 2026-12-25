@@ -504,21 +504,15 @@ mod tests {
         );
         assert_eq!(report.client_pk, [7; 32]);
         let other = approval_state([2; 16]);
-        assert!(
-            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &other, &here).is_none()
-        );
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &other, &here).is_none());
         let mut pending = approval_state(here);
         pending.approved_capabilities = None;
         pending.approved_seq = None;
         pending.approved_by = None;
-        assert!(
-            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &pending, &here).is_none()
-        );
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &pending, &here).is_none());
         let mut revoked = approval_state(here);
         revoked.active = false;
-        assert!(
-            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &revoked, &here).is_none()
-        );
+        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &revoked, &here).is_none());
     }
 
     #[tokio::test]
@@ -565,17 +559,11 @@ mod tests {
             request.starts_with(&format!("POST /v1/next/grants/{GRANT}/approval ")),
             "{request}"
         );
-        assert!(
-            request.contains("authorization: Bearer synthetic-token"),
-            "{request}"
-        );
+        assert!(request.contains("authorization: Bearer synthetic-token"), "{request}");
         let body: Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
         assert_eq!(body["device_id"], secrets::uuid_string(&identity.device_id));
         assert_eq!(body["seq"], 42);
-        assert_eq!(
-            body["capabilities"],
-            json!(["background.schedule", "collection.read"])
-        );
+        assert_eq!(body["capabilities"], json!(["background.schedule", "collection.read"]));
         let client_fp = mdbn_wire::hash::h("mdbase/v1/client-fp", &[7; 32]).0;
         assert_eq!(body["client_fp"], secrets::hex(&client_fp));
         let sig: [u8; 64] = secrets::hex_decode(body["sig"].as_str().unwrap())

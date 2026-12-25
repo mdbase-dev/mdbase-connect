@@ -905,10 +905,7 @@ fn a_device_granted_after_it_joined_installs_the_snapshot_once_keyed() {
     settle(&mut [&mut b]);
     assert_eq!(waiting_at(&b), Some(entry));
     assert_eq!(b.r.stats.snapshots_installed, 0);
-    assert!(
-        b.r.install_refused.is_none(),
-        "nothing was tried without a key"
-    );
+    assert!(b.r.install_refused.is_none(), "nothing was tried without a key");
     member_grant(&mut a, B, B_KEYS.1);
     probe(&mut b);
     assert_eq!(b.r.stats.snapshots_installed, 1);

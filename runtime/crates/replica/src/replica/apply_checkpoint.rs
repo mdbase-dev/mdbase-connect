@@ -128,14 +128,12 @@ impl Checkpoint {
             && r.store
                 .meta(meta_keys::POLICY)
                 .is_ok_and(|bytes| match bytes {
-                    Some(bytes) => {
-                        PolicyState::from_bytes(&bytes).is_ok_and(|p| p == self.authority.policy)
-                    }
+                    Some(bytes) => PolicyState::from_bytes(&bytes).is_ok_and(|p| p == self.authority.policy),
                     None => self.authority.policy == PolicyState::new(),
                 })
-            && r.store.meta(meta_keys::GENESIS).is_ok_and(|bytes| {
-                bytes.as_deref() == self.authority.genesis.as_ref().map(|g| &g.0[..])
-            });
+            && r.store
+                .meta(meta_keys::GENESIS)
+                .is_ok_and(|bytes| bytes.as_deref() == self.authority.genesis.as_ref().map(|g| &g.0[..]));
         r.stalled = self.stalled;
         r.incidents = self.incidents;
         r.status_dirty = self.status_dirty;
@@ -159,10 +157,7 @@ impl Checkpoint {
     /// Put back the authority state only (policy, keys, account key, mode and
     /// trust), leaving head, status and pushes as they are: for a bootstrap
     /// install whose control read-ahead never reached the store.
-    pub(crate) fn restore_authority<S: Store>(
-        self,
-        r: &mut Replica<S>,
-    ) -> Result<(), &'static str> {
+    pub(crate) fn restore_authority<S: Store>(self, r: &mut Replica<S>) -> Result<(), &'static str> {
         match self.authority.put_back(r) {
             (false, _) => Err("bootstrap_keyring_restore_failed"),
             (_, false) => Err("bootstrap_account_key_restore_failed"),

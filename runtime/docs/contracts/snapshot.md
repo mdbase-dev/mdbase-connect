@@ -533,7 +533,8 @@ current files become the collection's starting state **without one entry per fil
 without rewriting any file** (FEASIBILITY §2.7):
 
 For a new folder base, the writer starts with buckets of about 512 KiB of document
-text and limits that layout to the largest power of two that fits the log item's 1,024 references
+text and limits that layout to the largest power of two that fits the log item's
+1,024 references
 after accounting for the manifest, resources and five fixed sections. Once this
 layout passes admission, it combines adjacent hash prefixes while every combined
 bucket fits the row and byte allowances below. Fewer chunks reduce the number

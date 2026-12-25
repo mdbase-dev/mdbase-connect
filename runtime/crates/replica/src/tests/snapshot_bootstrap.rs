@@ -91,9 +91,7 @@ fn a_new_replica_replays_the_log_when_the_snapshot_is_refused() {
             ..Tx::default()
         })
         .unwrap();
-    v.r.policy
-        .members
-        .insert(crate::testkit::TEST_OWNER, Role::Editor);
+    v.r.policy.members.insert(crate::testkit::TEST_OWNER, Role::Editor);
     v.r.build_snapshot_now().unwrap();
     settle(&mut [&mut v]);
     assert_eq!(pointers(&svc)[0].author, device(2));
