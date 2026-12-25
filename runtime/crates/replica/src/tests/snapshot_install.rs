@@ -2,6 +2,7 @@
 //! chunk fetches staged in manifest order inside one deferred-durability window
 //! per wave, and crash recovery during chunk staging.
 
+use mdbn_wire::attachment_runtime_v1::ManifestPayload;
 use mdbn_wire::client::{IncidentKind, SubmitParams};
 use mdbn_wire::common::{B16, B32, Bytes, Text};
 use mdbn_wire::intent::{Create, Op, ResourcePut};
@@ -119,7 +120,7 @@ fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     assert_eq!(a.r.stats.snapshots_built, 1);
     // 12 MiB of notes at 2 MiB a chunk: eight buckets, not 32.
     let built = a.r.store().meta("replica.snapshot.last").unwrap().unwrap();
-    let built = mdbn_wire::attachment_runtime_v1::ManifestPayload::from_bytes(&built).unwrap();
+    let built = <ManifestPayload as mdbn_wire::schema::Wire>::from_bytes(&built).unwrap();
     assert_eq!(built.bucket_bits, 3);
     svc.compact(&COL, a.r.head().seq);
     a
