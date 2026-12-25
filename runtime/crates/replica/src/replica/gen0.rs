@@ -66,8 +66,8 @@ pub const MAX_CALL_ROWS: usize = 10_000;
 /// is refused before it is held.
 pub const MAX_CALL_BYTES: u64 = 16 * FOLDER_BUCKET;
 /// Record text per bucket in a folder base's starting layout. Finer than an
-/// ordinary snapshot's chunks: a few notes near the record cap can share a bucket
-/// without passing [`MAX_CALL_BYTES`]. The folder planner then combines buckets.
+/// ordinary snapshot's chunks, so that several notes near the record cap can share
+/// a bucket within [`MAX_CALL_BYTES`]. The folder planner then combines buckets.
 const FOLDER_BUCKET: u64 = 512 << 10;
 
 /// The most storage-object refs one [`Gen0Writer::bucket`] call may hand over: one

@@ -1207,12 +1207,10 @@ fn hosted_reader_installs_a_large_direct_folder_base() {
         }
 
         fn read(&mut self, path: &str) -> Result<Option<String>, String> {
-            // One seven-bit prefix holds 39 larger notes, so its combined bucket
-            // would exceed 3 MiB. That keeps the 256-bucket layout, which
-            // exercises a hosted join with 775 direct references.
-            let prefix = |n: u128| crate::store::bucket16(&B16(n.to_be_bytes())) >> 9;
-            let n = path.trim_end_matches(".md").parse().unwrap();
-            let kib = if prefix(n) == prefix(5) { 80 } else { 32 };
+            // This ID's seven-bit prefix contains 38 other 32 KiB notes.
+            // Its combined bucket would exceed 2 MiB, so keep the 256-bucket
+            // fixture that exercises a hosted join with 775 direct references.
+            let kib = if path == "5.md" { 896 } else { 32 };
             Ok(Some("a".repeat(kib << 10)))
         }
     }

@@ -93,7 +93,7 @@ horizon = {
   belongs to bucket `first bucket_bits bits of SHA-256(x)` (a plain digest of the 16
   ID bytes). UUIDv7 IDs are time-ordered, so hashing is what spreads them evenly.
 - **Bucket count.** The builder picks the smallest `bucket_bits` that keeps the
-  average records chunk within 2 MiB of document text: `bucket_bits = 6` at 100k
+  average records chunk within 1 MiB of document text: `bucket_bits = 7` at 100k
   records of about 1 KB each. Readers take the count from the manifest, so they open
   any layout. A change of `bucket_bits` rewrites every bucketed chunk.
 - **Unbucketed sections** are split into chunks of at most 4 MiB of plaintext, in key
@@ -533,23 +533,23 @@ current files become the collection's starting state **without one entry per fil
 without rewriting any file** (FEASIBILITY §2.7):
 
 For a new folder base, the writer starts with buckets of about 512 KiB of document
-text, finer than an ordinary snapshot's so that notes near the record cap rarely
-crowd one bucket past its input limit. It limits this layout to the largest power
-of two that fits the log item's 1,024 references after accounting for the
-manifest, resources and five fixed sections. Once this layout passes admission, it
-combines adjacent hash prefixes while every combined bucket fits the row and byte
-allowances below. Fewer chunks reduce the number of object reads and staging
-transactions on the first open. With one resource chunk this gives at most 256
-buckets and 775 base refs; 10,000 notes of 3 KB take 16 buckets and 55 refs. Every
-bucket must fit 10,000 rows. Natural buckets retain the writer's 8 MiB input
-limit. Combined buckets have a 3 MiB allowance including paths and row headers.
-This supports the tested layouts of 100,000 notes at 3,120 bytes each and 250,000
-at 1,500 bytes each. The 250,000-note layout at 3,120 bytes each exceeds the
-ceiling. The heaviest bucket determines admission, with less than 768 MiB of row
-data across 256 combined buckets. A folder outside these bounds is refused before
-upload. Existing bases retain the bucket count in their signed manifest. The first
-ordinary snapshot recalculates the layout from document bytes. For the unchanged
-100k LAB corpus it uses 256 buckets and about 774 chunk refs.
+text and limits that layout to the largest power of two that fits the log item's 1,024 references
+after accounting for the manifest, resources and five fixed sections. Once this
+layout passes admission, it combines adjacent hash prefixes while every combined
+bucket fits the row and byte allowances below. Fewer chunks reduce the number
+of object reads and staging transactions on the first open. With one resource chunk this gives at
+most 256 buckets and 775 base refs. Every bucket must fit 10,000 rows. Natural
+buckets retain the writer's 8 MiB input limit. Combined buckets have a 2 MiB
+allowance including paths and row headers. This supports the tested layouts
+of 100,000 notes at 3,120 bytes each and 250,000 at 1,500 bytes each. The
+250,000-note layout at 3,120 bytes each exceeds the ceiling. The heaviest
+bucket determines admission, with less than 512 MiB of row data across 256
+combined buckets. A folder outside these bounds is refused before upload.
+Existing bases retain the bucket count in their signed manifest. The first ordinary
+snapshot recalculates the layout from document bytes. For the unchanged 100k
+LAB corpus it uses 512 buckets and about 1,542 chunk refs, which fit a direct
+manifest. Hosted readers currently refuse to install an indexed one (§2.1), which a
+collection needs from 2,048 refs.
 
 1. The adopting replica builds a snapshot of the folder with `seq = 0` and
    `chain = 0…0`, uploads its chunks and manifest, and appends a `base` item.

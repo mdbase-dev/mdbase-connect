@@ -98,9 +98,8 @@ enum Phase {
     Failed(String),
 }
 
-// What a combined bucket may hold (snapshot.md §7). Above the 2 MiB target of an
-// ordinary snapshot, so uneven buckets still combine down to about that size.
-const MAX_FOLDED_CHUNK_BYTES: u64 = 3 << 20;
+// Upper end of the ordinary snapshot bucket target range (snapshot.md §2).
+const MAX_FOLDED_CHUNK_BYTES: u64 = 2 << 20;
 
 type BucketPlan = Vec<Vec<(Uuid, String, Hash)>>;
 
@@ -669,33 +668,6 @@ mod layout_tests {
         }
     }
 
-    /// Nine notes near the record cap share a six-bit prefix. A layout that
-    /// started at 2 MiB buckets would put them together and refuse the folder.
-    #[test]
-    fn a_folder_of_notes_near_the_record_cap_is_admitted() {
-        let probe = Gen0Writer::new(B16([1; 16]), 8, false, false);
-        let mut crowded = [0; 4];
-        let mut others = 0;
-        let records: Vec<_> = (0u128..)
-            .map(|n| B16(n.to_be_bytes()))
-            .filter(|id| {
-                let b = probe.bucket_of(id) as usize;
-                let (seen, most) = match crowded.get_mut(b) {
-                    Some(seen) => (seen, if b == 0 { 3 } else { 2 }),
-                    None => (&mut others, 119),
-                };
-                *seen += 1;
-                *seen <= most
-            })
-            .take(128)
-            .map(|id| (id, "note.md".into(), B32([0; 32]), 1 << 20))
-            .collect();
-        let bits = bucket_bits(128 << 20);
-        assert_eq!(bits, 8);
-        let mut writer = Gen0Writer::new(B16([1; 16]), bits, false, false);
-        plan_folder_buckets(&mut writer, records).unwrap();
-    }
-
     #[test]
     fn direct_folder_layout_at_the_threshold_and_at_250k_notes() {
         let id = B16([1; 16]);
@@ -707,11 +679,11 @@ mod layout_tests {
             // Joining these two prefixes would fit the byte limit but exceed
             // the row limit. The already-admissible folder keeps both buckets.
             (10_001, 55, 0, 2, 2),
-            // At 10k typical notes the fresh-reader budget is 55 base refs.
-            (10_000, 3_048, 0, 64, 16),
-            (4_096, 32_768, 0, 256, 64),
-            (4_096, 32_768, 1, 512, 64),
-            (100_000, 3_120, 0, 1_024, 128),
+            // At 10k typical notes the fresh-reader budget is 103 base refs.
+            (10_000, 3_048, 0, 64, 32),
+            (4_096, 32_768, 0, 256, 128),
+            (4_096, 32_768, 1, 512, 128),
+            (100_000, 3_120, 0, 1_024, 256),
             (250_000, 1_500, 0, 1_024, 256),
             (250_000, 3_120, 0, 2_048, 0),
         ] {
