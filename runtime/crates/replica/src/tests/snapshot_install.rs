@@ -117,6 +117,10 @@ fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     a.r.build_snapshot_now().unwrap();
     settle(&mut [&mut a]);
     assert_eq!(a.r.stats.snapshots_built, 1);
+    // 12 MiB of notes at 2 MiB a chunk: eight buckets, not 32.
+    let built = a.r.store().meta("replica.snapshot.last").unwrap().unwrap();
+    let built = mdbn_wire::attachment_runtime_v1::ManifestPayload::from_bytes(&built).unwrap();
+    assert_eq!(built.bucket_bits, 3);
     svc.compact(&COL, a.r.head().seq);
     a
 }
