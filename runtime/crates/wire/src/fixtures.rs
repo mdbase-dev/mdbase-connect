@@ -120,6 +120,9 @@ const COLLECTION: &str = "4c18af2e-b04a-4b77-b83e-493c3695962e";
 const REPLICA: &str = "9b2f6c1e-3a47-4d5b-8e21-6f0a9c3d7e54";
 const DEVICE: &str = "2d7e9a41-6c3b-4f18-9a05-c8e1b2d3f467";
 const RECORD: &str = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
+/// Room checkpoint `data` (`room-profile.md` §5): profile 1, anchor 41, an
+/// empty Yjs update.
+const ROOM_DATA: &[u8] = &[0xa3, 0x00, 0x01, 0x01, 0x18, 0x29, 0x02, 0x42, 0x00, 0x00];
 const FILE: &str = "0192f3a4-5b6c-7d8e-9f01-fedcba987654";
 const MUTATION: &str = "0192f3a4-6000-7abc-8def-0123456789ab";
 const GRANT: &str = "6f1e2d3c-4b5a-4968-8776-655443322110";
@@ -402,7 +405,8 @@ pub fn all() -> Vec<Fixture> {
         Mutation {
             room: Some(RoomCheckpoint {
                 stream: b16("5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a"),
-                state: b32(0x77),
+                state: sha256(ROOM_DATA),
+                data: Some(Bytes(ROOM_DATA.to_vec())),
             }),
             ..mutation(vec![Op::Update(Update {
                 update_refs: None,
@@ -420,7 +424,7 @@ pub fn all() -> Vec<Fixture> {
                 body_base: Some(sha256(b"Notes\n")),
                 body_base_text: Some(Text::Inline("Notes\n".into())),
                 base: None,
-                if_revision: None,
+                if_revision: Some(sha256(b"---\nstatus: done\n---\nNotes\n")),
             })])
         },
     ));
@@ -1240,6 +1244,7 @@ pub fn all() -> Vec<Fixture> {
                 wait: None,
                 validation: Some(Level::Warn),
                 source: None,
+                room: None,
             }
             .to_cbor(),
         }),
@@ -1626,6 +1631,41 @@ pub fn all() -> Vec<Fixture> {
                     ("editing".into(), Value::Bool(true)),
                 ]),
             }],
+        },
+    ));
+
+    v.push(fx(
+        "client",
+        "room-join-result",
+        RoomJoinResult {
+            // This device, then the session's pseudonym.
+            member: Bytes([[0x0d; 16], [0xab; 16]].concat()),
+            writer: true,
+            head: RoomHead {
+                seq: 41,
+                revision: sha256(b"---\nstatus: done\n---\nNotes\n"),
+                body: "Notes\n".into(),
+            },
+            members: vec![
+                RoomMember {
+                    id: Bytes(vec![0x0e; 16]),
+                    writer: true,
+                },
+                RoomMember {
+                    id: Bytes([[0x0d; 16], [0xcd; 16]].concat()),
+                    writer: false,
+                },
+            ],
+            link: true,
+        },
+    ));
+    // Replica to replica, sealed and signed in an ephemeral envelope.
+    v.push(fx(
+        "stream",
+        "room-msg",
+        RoomMsg {
+            writer: true,
+            frame: Bytes(vec![0xa6, 0x00, 0x01]),
         },
     ));
 

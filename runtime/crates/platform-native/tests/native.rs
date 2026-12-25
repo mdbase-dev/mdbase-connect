@@ -1252,6 +1252,7 @@ mod tentative {
         let dir = scratch("tentative-async-disk");
         let timers = Timers::default();
         let observation = Observation {
+            from_replaced_file: false,
             token: ObservationId(41),
             path: "mdbase.yaml".into(),
             base: None,
@@ -1524,6 +1525,7 @@ mod tentative {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )
             .unwrap()
@@ -1663,6 +1665,7 @@ mod tentative {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )
             .unwrap()

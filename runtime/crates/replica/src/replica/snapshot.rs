@@ -76,16 +76,17 @@ use install_chunk::alias_path_ok;
 use rows::*;
 
 pub use blocked::{MAX_REQUEST_NODES, SnapshotBlocked, snapshot_refs_fit};
+pub(super) use digest::DigestIndex;
 pub use digest::state_digest;
-use digest::{DigestIndex, state_digest_within};
+use digest::state_digest_within;
 use install::{ChunkError, chunk_queue};
 pub(crate) use install_chunk::ChunkRows;
 
-/// Target plaintext per records chunk. Every chunk is one object write, and the
-/// log service takes those one at a time: at 512 KiB a 300 MiB folder was 1,024
-/// of them. Markdown seals to about a third of its size, so a chunk of this
-/// target still travels inline (under 1 MiB).
-pub(super) const TARGET_CHUNK: u64 = 2 << 20;
+/// Most plaintext an average records chunk holds. Every chunk is one object: the
+/// builder uploads it and each joining device downloads it, and a request costs
+/// more than its bytes. Markdown seals to about a third of its size, so a chunk
+/// still travels inline (at most 1 MiB).
+const TARGET_CHUNK: u64 = 2 << 20;
 /// Snapshot chunks fetched in parallel during an install. Matches the browser
 /// log pump's `MAX_CONCURRENT` so one pump turn fetches a wave of chunks and
 /// stages them in manifest order inside one deferred-durability window.
@@ -109,6 +110,16 @@ pub(super) fn ceil_log2(x: u64) -> u64 {
     } else {
         u64::from(64 - (x - 1).leading_zeros())
     }
+}
+
+/// A bootstrap install (`snapshot.md` §8) is optional: the log it would replace
+/// is still readable. Its control read-ahead is therefore kept in memory and
+/// committed with the swap, and a refused install restores the authority state
+/// captured when it began, so the replica replays under the policy at its head.
+pub(crate) struct BootstrapInstall {
+    pub(crate) before: super::apply_checkpoint::Checkpoint,
+    /// The read-ahead's policy, keyring, account-key and genesis meta, in order.
+    pub(crate) meta: Vec<(String, Option<Vec<u8>>)>,
 }
 
 /// An object to upload.

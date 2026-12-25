@@ -8,6 +8,7 @@ const webServerCommand =
 
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: "**/portal-accessibility.spec.ts",
   fullyParallel: false,
   retries: 0,
   reporter: "line",
@@ -20,17 +21,18 @@ export default defineConfig({
   },
   webServer: {
     command: webServerCommand,
-    url: `${baseURL}?demo=10`,
+    url: baseURL,
     reuseExistingServer: false,
     timeout: 120_000
   },
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@performance/ },
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@performance|mobile workspace/ },
     // Wall-clock budgets run alone, after the main suite, so a parallel worker
     // (for example the auth portal's Vite dev server compiling on demand) never
     // shares the CPU with the measurement. Budgets are unchanged.
     { name: "performance", workers: 1, use: { ...devices["Desktop Chrome"] }, grep: /@performance/, dependencies: ["chromium", "portal"] },
-    // Phones run Safari's engine; keep a small smoke of the mobile layout on it.
+    { name: "mobile-chromium", testMatch: "embeds-mobile.spec.ts", grep: /mobile workspace/, use: { ...devices["Pixel 7"] } },
+    // WebKit without OPFS exercises the unsupported-browser screen.
     // WebKit takes no Chromium flags, so the same no-egress rule is a proxy option.
     {
       name: "mobile-webkit",

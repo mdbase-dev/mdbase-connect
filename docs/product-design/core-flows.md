@@ -65,13 +65,16 @@ Goal: let the user make one informed decision about one application and one
 collection.
 
 Access is granted to a whole collection. The decision adapts to the number of
-compatible collections. When one valid collection is available, open directly
-on the access review, which names that collection with a `Change` action. When
-several are available, show what the application requests, then ask the user to
-choose one; never preselect an ambiguous target. Creation, desktop handoff, and
-unavailable collections stay under `Add or connect another collection` until
-required. If a chosen collection becomes unavailable during review, return to
-the choice and say why.
+compatible collections. When no compatible collection exists and the account
+can create one, open directly on creating a collection with a suggested name
+from the app and an enabled primary action to create it and continue, keeping
+desktop folder setup as a secondary note. When one valid collection is
+available, open directly on the access review, which names that collection with
+a `Change` action. When several are available, show what the application
+requests, then ask the user to choose one; never preselect an ambiguous target.
+Creation, desktop handoff, and unavailable collections stay under `Add or
+connect another collection` until required. If a chosen collection becomes
+unavailable during review, return to the choice and say why.
 
 The page reads from identity to consequence:
 

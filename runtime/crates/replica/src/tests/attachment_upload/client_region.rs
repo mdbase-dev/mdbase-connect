@@ -205,6 +205,7 @@ fn native_capture_mtime_survives_move_snapshot_and_fresh_replica_replay() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();
@@ -816,6 +817,7 @@ fn replacement_refuses_a_target_changed_after_open() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();

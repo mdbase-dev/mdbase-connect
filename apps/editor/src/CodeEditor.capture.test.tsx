@@ -3,6 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
 import { describe, expect, it, vi } from "vitest";
 import { CodeEditor } from "./CodeEditor";
+import { AttachmentUploadStopped } from "./AttachmentUpload";
 import { clipboardAttachments } from "./code-editor-file-embeds";
 
 function transfer(files: File[] = [], text = "") {
@@ -79,6 +80,18 @@ describe("attachment capture", () => {
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
     expect(upload.mock.calls.map(([file]) => file.name)).toEqual(["one.txt", "two.txt"]);
     expect(view.state.doc.toString()).toBe("Before.\n\n[one](<Attachments/one.txt>)\n\n[two](<Attachments/two.txt>)\n\nAfter.");
+  });
+
+  it("keeps the confirmed link and removes unstarted attachments when a paste is stopped", async () => {
+    const waiting = deferred<string>();
+    const upload = vi.fn().mockResolvedValueOnce("[first](<Attachments/first.txt>)").mockReturnValueOnce(waiting.promise);
+    const { view, body } = editor(upload);
+    fireEvent.paste(body, { clipboardData: transfer(["first.txt", "waiting.txt", "skipped.txt"].map(name => new File(["x"], name))) });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    await act(async () => waiting.reject(new AttachmentUploadStopped("Stopped")));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(view.state.doc.toString()).toContain("[first](<Attachments/first.txt>)");
   });
 
   it("offers retry/remove on network errors and continues other dropped files", async () => {

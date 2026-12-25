@@ -18,6 +18,21 @@ export interface NativeFileDownloadOptions {
 
 const MAX_BYTES = 64 * 1024 * 1024;
 
+/** The preview path is the only consumer that needs one contiguous byte array. */
+export async function downloadNativeFile(
+  files: Pick<FilesApi, "downloadStream">,
+  selection: NativeFileSelection,
+  options: NativeFileDownloadOptions
+): Promise<Uint8Array> {
+  const size = selection.size;
+  let bytes: Uint8Array | undefined;
+  await streamNativeFile(files, selection, options, (chunk, offset) => {
+    bytes ??= new Uint8Array(size);
+    bytes.set(chunk, offset);
+  }, options.maxBytes ?? MAX_BYTES);
+  return bytes ?? new Uint8Array(0);
+}
+
 /** Full-file bytes only. `.file` and early chunks are provisional: native whole
  * verification is established only by successful stream completion. No retry,
  * fallback, client close, range read, or application-invented digest scheme.
@@ -26,11 +41,13 @@ const MAX_BYTES = 64 * 1024 * 1024;
  * open continuation assigns its stream ID before fulfilling that metadata.
  * Cancelling earlier can miss that ID in a response/continuation gap. This is
  * Editor-side ordering mitigation, not proof of SDK/native remote cleanup. */
-export async function downloadNativeFile(
+export async function streamNativeFile(
   files: Pick<FilesApi, "downloadStream">,
   selection: NativeFileSelection,
-  { signal, isCurrent, maxBytes = MAX_BYTES }: NativeFileDownloadOptions
-): Promise<Uint8Array> {
+  { signal, isCurrent }: Omit<NativeFileDownloadOptions, "maxBytes">,
+  write: (chunk: Uint8Array, offset: number) => void | Promise<void>,
+  previewLimit?: number
+): Promise<void> {
   // Snapshot scalars so caller mutation cannot silently retarget the request.
   const selected = { ...selection };
   const cancelled = () => new EditorGatewayError({
@@ -40,11 +57,11 @@ export async function downloadNativeFile(
     if (signal.aborted || !isCurrent()) throw cancelled();
   };
   check();
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > MAX_BYTES)
+  if (previewLimit !== undefined && (!Number.isSafeInteger(previewLimit) || previewLimit < 0 || previewLimit > MAX_BYTES))
     throw new RangeError(t`The file download limit must be between 0 and 64 MiB.`);
   if (!Number.isSafeInteger(selected.size) || selected.size < 0)
     throw new RangeError(t`The selected file has an invalid size.`);
-  if (selected.size > maxBytes)
+  if (previewLimit !== undefined && selected.size > previewLimit)
     throw new EditorGatewayError({ code: "too_large", recovery: "none", message: t`This file exceeds the download limit.` });
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -77,7 +94,9 @@ export async function downloadNativeFile(
     check();
     const file = await settle(stream.file);
     match(file);
-    const bytes = new Uint8Array(selected.size);
+    const markdown = selected.contentProfile === "unindexed_markdown_blob"
+      || selected.contentProfile === "unindexed_markdown_attachment_v1";
+    const decoder = markdown ? new TextDecoder("utf-8", { fatal: true }) : undefined;
     let count = 0;
     for (;;) {
       check();
@@ -85,20 +104,16 @@ export async function downloadNativeFile(
       if (chunk.done) break;
       if (chunk.value.byteLength > selected.size - count)
         throw new Error(t`The file stream exceeded its selected size.`);
-      bytes.set(chunk.value, count);
+      decoder?.decode(chunk.value, { stream: true });
+      const writing = write(chunk.value, count);
+      if (writing) await settle(writing);
       count += chunk.value.byteLength;
     }
     if (count !== selected.size) throw new Error(t`The file stream ended before its selected size.`);
     match(file);
-    // Only actual persisted Markdown profiles qualify, never a filename/MIME.
-    // AttachmentV1 and Blob have distinct SDK verification; both must be UTF-8
-    // before the editor may use their completed bytes as Markdown.
-    if (selected.contentProfile === "unindexed_markdown_blob"
-      || selected.contentProfile === "unindexed_markdown_attachment_v1")
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    decoder?.decode();
     check();
     succeeded = true;
-    return bytes;
   } finally {
     signal.removeEventListener("abort", onAbort);
     if (reader) {

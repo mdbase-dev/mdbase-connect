@@ -1,7 +1,10 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test } from "@playwright/test";
 
+test.fixme(true, "Requires a connected collection with approved file uploads (Refs #2271).");
+
 test("an HTML attachment scrolls to its own anchor and cached files finish opening", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.getByRole("textbox", { name: "Note title" })).toBeVisible();
   await page.locator(".attachment-input").last().setInputFiles([
     {

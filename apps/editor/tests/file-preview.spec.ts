@@ -1,4 +1,7 @@
+import { openLocalCollection } from "./local-collection";
 import { expect, test, type Locator } from "@playwright/test";
+
+test.fixme(true, "Requires a connected collection with approved file uploads (Refs #2271).");
 
 test.use({ serviceWorkers: "block" });
 
@@ -8,7 +11,7 @@ function renderedPdf(viewer: Locator) {
 }
 
 test("previews small PNGs and recovers when a different image cannot decode", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.getByRole("textbox", { name: "Note title" })).toBeVisible();
   const [pixel, swatch] = await page.evaluate(() => [1, 12].map(width => {
     const canvas = document.createElement("canvas");
@@ -43,7 +46,7 @@ test("previews small PNGs and recovers when a different image cannot decode", as
 });
 
 test("reopens a cached PDF after a corrupt PDF reports its error", async ({ page }) => {
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await expect(page.getByRole("textbox", { name: "Note title" })).toBeVisible();
   await page.locator(".attachment-input").last().setInputFiles({
     name: "invalid.pdf", mimeType: "application/pdf", buffer: Buffer.from("not a PDF")
@@ -69,7 +72,7 @@ test("a failed PDF engine reports a retryable preview error", async ({ page, con
     wasmRequests += 1;
     return route.abort();
   });
-  await page.goto("?demo=4");
+  await openLocalCollection(page, 4);
   await page.getByRole("option", { name: /interface-notes\.pdf/ }).click();
   const viewer = page.getByRole("region", { name: "PDF viewer, interface-notes.pdf" });
   await expect(viewer.getByRole("status")).toHaveText("Opening interface-notes.pdf");

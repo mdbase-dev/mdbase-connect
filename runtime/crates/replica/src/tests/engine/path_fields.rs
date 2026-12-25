@@ -39,6 +39,7 @@ fn submit(n: &mut Node, op: Op) {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

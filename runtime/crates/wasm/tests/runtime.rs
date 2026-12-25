@@ -376,6 +376,7 @@ fn host_frame_submit_external_preserves_lifecycle_fields() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     );
     assert_eq!(r.state, ReceiptState::Pending, "{:?}", r.problem);
@@ -411,6 +412,7 @@ fn host_frame_submit_external_preserves_lifecycle_fields() {
             wait: None,
             validation: None,
             source: Some(Source::External),
+            room: None,
         },
     );
     assert_eq!(ext.state, ReceiptState::Pending, "{:?}", ext.problem);
@@ -448,6 +450,7 @@ fn host_frame_submit_external_preserves_lifecycle_fields() {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     );
     assert_eq!(api.state, ReceiptState::Pending, "{:?}", api.problem);

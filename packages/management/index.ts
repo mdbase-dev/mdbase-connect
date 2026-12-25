@@ -309,6 +309,8 @@ export interface ManagementOverview {
   grants: Array<{
     id: string;
     operations: string[];
+    /** Optional file actions shown at Private relay approval. Older servers omit this field. */
+    reviewed_file_actions?: string[] | null;
     scope: { contracts: CollectionContractDescriptor[]; access: "contract" | "full_collection" };
     created_at: string;
     revoked_at: string | null;
@@ -502,7 +504,7 @@ export class ConnectManagementClient {
   createCollection(
     input: {accountId: string; requestId: string; displayName: string; timezone?: string | null},
     options?: ManagementRequestOptions
-  ): Promise<void> {
+  ): Promise<{ collection: { id: string; display_name: string } }> {
     return this.request("/v1/account/collections", {
       method: "POST",
       body: JSON.stringify({account_id:input.accountId, request_id:input.requestId, display_name:input.displayName, timezone:input.timezone === undefined ? browserCollectionTimezone() : input.timezone})

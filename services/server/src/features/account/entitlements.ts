@@ -19,6 +19,8 @@ export interface EffectiveEntitlement {
   maxMirrorReplicasPerCollection: number;
   maxApplicationReplicasPerCollection: number;
   maxHostedCollections: number;
+  /** Profile supplying the collection allowance, or null when several share the maximum. */
+  collectionLimitPlan: string | null;
   maxFilesPerCollection: number;
   maxCollectionMemberSeats: number;
   /** An active trial that raises hosted storage above the account's other grants. */
@@ -217,6 +219,11 @@ export async function effectiveEntitlement(
     [userId]
   );
   if (profiles.rows.length === 0) return null;
+  const maxHostedCollections = maximum(profiles.rows, "max_hosted_collections");
+  const limitProfiles = new Set(profiles.rows.filter(row => Number(row.max_hosted_collections) === maxHostedCollections).map(row => row.profile_code));
+  // The storage trial leaves the Free collection allowance in place.
+  if (limitProfiles.size > 1) limitProfiles.delete(TRIAL_ENTITLEMENT_PROFILE);
+  const [profile] = limitProfiles;
   return {
     profileCodes: profiles.rows.map((profile) => profile.profile_code),
     hostedStorageBytes: maximum(profiles.rows, "hosted_storage_bytes"),
@@ -231,7 +238,8 @@ export async function effectiveEntitlement(
       profiles.rows,
       "max_application_replicas_per_collection"
     ),
-    maxHostedCollections: maximum(profiles.rows, "max_hosted_collections"),
+    maxHostedCollections,
+    collectionLimitPlan: limitProfiles.size === 1 ? profile! : null,
     maxFilesPerCollection: maximum(profiles.rows, "max_files_per_collection"),
     maxCollectionMemberSeats: maximum(
       profiles.rows,

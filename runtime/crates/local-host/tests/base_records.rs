@@ -71,6 +71,7 @@ fn submit(rep: &mut LocalReplica, op: Op) {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

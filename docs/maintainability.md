@@ -68,13 +68,16 @@ team aliases without changing protected paths.
 
 ## Required local checks
 
+The dependency audit runs daily and on main. Pull requests and merge groups
+check the candidate lockfile against the latest main advisory dataset. Only package advisories newly introduced relative to the base can block.
+They must be high or critical and published more than seven days ago. Use `pnpm audit:dependencies` for an on-demand registry check.
+
 Use the narrowest checks while iterating. Before handoff, run:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm version:check
 pnpm check:release-readiness
-pnpm audit:dependencies
 pnpm check:architecture
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings

@@ -21,7 +21,7 @@ function open(scope:"page"|"worker"="page"){
     redirect_uris:[`${origin}/callback`],requirements:{access:"full_collection",contracts:[]}}},{privateCollections:false});
   // Stand-in runtime/replica IO; the entry, its subscriptions, clock and timers are real.
   let status:SyncStatus={mode:"synced",confirmedThrough:1,headKnown:1,pending:0,holds:0,unresolved:0,connection:"online",incidents:[]};
-  let writes:WriteLedgerSnapshot={pending:[],rejected:[],saveState:"saved",restored:true};
+  let writes:WriteLedgerSnapshot={pending:[],rejected:[],saveState:"saved",deferred:false,restored:true};
   let link:"open"|"reconnecting"|"closed"="open";
   let onStatus:(next:SyncStatus)=>void=()=>{},onWrites=()=>{},onLink=()=>{};
   const setTransportDeferred=vi.fn();
@@ -45,7 +45,7 @@ function open(scope:"page"|"worker"="page"){
 it("is one object, with the ledger inside it and no separate writes field",async()=>{
   const t=open();
   expect(t.sync()).toEqual({state:"saved",connection:"online",health:null,live:true,pending:0,pendingFor:null,
-    writes:{pending:[],rejected:[],saveState:"saved",restored:true},attention:[],conflicts:0,holds:0,incidents:[]});
+    writes:{pending:[],rejected:[],saveState:"saved",deferred:false,restored:true},attention:[],conflicts:0,holds:0,incidents:[]});
   expect(Object.isFrozen(t.sync())).toBe(true);
   expect(t.app.getSnapshot()).not.toHaveProperty("writes");
   expect(t.app.getSnapshot().sync).toBe(t.app.getSnapshot().sync);

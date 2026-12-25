@@ -949,6 +949,7 @@ impl Node {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         );
         match res {

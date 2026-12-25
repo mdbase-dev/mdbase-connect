@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react";
-import { mergeTypeSchemas, PropertyList, propertiesFromSchema } from "@mdbase-dev/ui/properties";
-import { useMemo, useState, type JSX } from "react";
+import { isEmptyValue, mergeTypeSchemas, PropertyList, propertiesFromSchema, propertyLabels } from "@mdbase-dev/ui/properties";
+import { useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
 import { schemasOf, useCollection } from "./collection";
 import type { Host } from "./host";
 import type { Json, RecordDocument } from "./model";
@@ -9,14 +9,17 @@ import type { Json, RecordDocument } from "./model";
 /**
  * A new record of one type: a title and the properties the type declares, the required ones in
  * view. One create_record makes it; the collection chooses its path and checks it against the type.
+ * A refusal need not name the fields it is about, so the required ones still empty are pointed out.
  * It is not a form: hosts frame the view without letting forms submit, so Create is a plain button.
  */
-export function NewRecord({ host, connectionId, type, onCreated, onCancel }: {
+export function NewRecord({ host, connectionId, type, onCreated, onCancel, onUnsaved }: {
   readonly host: Host;
   readonly connectionId: string;
   readonly type: string;
   readonly onCreated: (record: RecordDocument) => void;
   readonly onCancel: () => void;
+  /** Whether anything was entered here. */
+  readonly onUnsaved?: ((unsaved: boolean) => void) | undefined;
 }): JSX.Element {
   useLingui();
   const collection = useCollection(host, connectionId);
@@ -29,6 +32,13 @@ export function NewRecord({ host, connectionId, type, onCreated, onCancel }: {
     const { properties, required } = mergeTypeSchemas(schemasOf(collection, [type]));
     return propertiesFromSchema(properties, required, undefined, draft);
   }, [collection, type, draft]);
+
+  const entered = title.trim() !== "" || Object.keys(draft).length > 0;
+  const unsaved = useEffectEvent((now: boolean) => onUnsaved?.(now));
+  useEffect(() => unsaved(entered), [entered]);
+
+  const missing = problem ? declared.filter((field) => field.required && isEmptyValue(field.name === "title" ? title.trim() : draft[field.name])).map((field) => field.name) : [];
+  const required = propertyLabels().required;
 
   async function create(): Promise<void> {
     if (busy) return;
@@ -50,14 +60,17 @@ export function NewRecord({ host, connectionId, type, onCreated, onCancel }: {
         className="mdbase-field"
         value={title}
         autoFocus
+        aria-invalid={missing.includes("title") || undefined}
         onChange={(event) => setTitle(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter") void create(); }}
       />
+      {missing.includes("title") && <span className="view-new-missing">{required}</span>}
     </label>
     <PropertyList
       values={draft}
       declared={declared}
       hidden={(name) => name === "title"}
+      errors={Object.fromEntries(missing.map((name) => [name, required]))}
       onChange={(name, value) => setDraft((current) => {
         const next = { ...current };
         if (value === null) delete next[name];

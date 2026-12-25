@@ -6,7 +6,20 @@ import {
 import { useCallback, useMemo, useRef, useState, type JSX } from "react";
 import { schemasOf, useCollection, type Collection } from "./collection";
 import type { Host } from "./host";
-import { recordTitle, rowAfter, sortOf, typeOfResults, type Groups, type Json, type Records, type Row } from "./model";
+import { failureOf, recordTitle, rowAfter, sortOf, typeOfResults, type Failure, type Groups, type Json, type Records, type Row } from "./model";
+import { Problem } from "./Problem";
+
+export function resultCount(shown: Records | Groups): string {
+  if (shown.kind === "groups") {
+    const count = shown.groups.length;
+    return plural(count, { one: "# group", other: "# groups" });
+  }
+  const count = shown.rows.length;
+  const total = shown.total;
+  return total !== undefined && total > count
+    ? t`${count} of ${total} records`
+    : plural(count, { one: "# record", other: "# records" });
+}
 
 /** The name column sorts by the file name. */
 const NAME_FIELD = "file.name";
@@ -17,25 +30,28 @@ const NAME_FIELD = "file.name";
  * update_record against the row's revision; the next page comes on request, and a new record of the results' type is made
  * from the footer.
  */
-export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, onSort, onRow, onCreate }: {
+export function RecordsTable({ host, connectionId, args, shown, folded = false, onOpen, onMore, onSort, onRow, onCreate }: {
   readonly host: Host;
   readonly connectionId: string;
   /** The query's arguments: what it is ordered by, and the type a new record would be. */
   readonly args: Json;
   readonly shown: Records;
+  readonly folded?: boolean;
   readonly onOpen: (row: Row) => void;
-  /** Loads the next page; resolves once it is shown or has failed. */
-  readonly onMore: () => Promise<void>;
-  /** Asks again ordered by a field; resolves once the results are shown or have failed. */
-  readonly onSort: (field: string) => Promise<void>;
+  /** Loads the next page; resolves once it is shown, or with why it could not be. */
+  readonly onMore: () => Promise<Failure | undefined>;
+  /** Asks again ordered by a field; resolves once the results are shown, or with why they could not be. */
+  readonly onSort: (field: string) => Promise<Failure | undefined>;
   /** A row changed here, optimistically or as saved. */
   readonly onRow: (row: Row) => void;
   readonly onCreate: (type: string) => void;
-}): JSX.Element {
+}): JSX.Element | null {
   useLingui();
   const collection = useCollection(host, connectionId);
   const [loading, setLoading] = useState<"more" | "sort" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Failure | null>(null);
+  /** Why the next page did not come, said beside the button that asks again. */
+  const [moreProblem, setMoreProblem] = useState<Failure | null>(null);
   const { rows, columns } = shown;
   /** Each row as last shown or saved, for the revision the next change is made against. */
   const latest = useRef(new Map<string, Row>());
@@ -48,9 +64,18 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
   const sort = sortOf(args);
   const type = collection?.creatable ? typeOfResults(args, rows) : undefined;
 
-  function busy(kind: "more" | "sort", work: Promise<void>): void {
-    setLoading(kind);
-    void work.finally(() => setLoading(null));
+  async function sortBy(field: string): Promise<void> {
+    setLoading("sort");
+    setProblem(null);
+    setProblem(await onSort(field) ?? null);
+    setLoading(null);
+  }
+
+  async function loadMore(): Promise<void> {
+    setLoading("more");
+    setMoreProblem(null);
+    setMoreProblem(await onMore() ?? null);
+    setLoading(null);
   }
 
   /**
@@ -70,7 +95,8 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
       if (result.kind !== "record") {
         const current = latest.current.get(row.path)!;
         onRow({ ...current, cells: { ...current.cells, [key]: was } });
-        setProblem(result.kind === "error" && result.message ? result.message : t`The change could not be saved.`);
+        const failure = failureOf(result);
+        setProblem(failure.message ? failure : { ...failure, message: t`The change could not be saved.` });
         return;
       }
       const after = rowAfter(before, columns, result.record);
@@ -84,6 +110,7 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
 
   // Pending sorts and page requests change the controls without changing the rows.
   const body = useMemo(() => {
+    if (folded) return null;
     const words = { yes, no };
     return <tbody>
       {rows.map((row) => {
@@ -109,19 +136,20 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
         </tr>;
       })}
     </tbody>;
-  }, [rows, columns, editable, declared, inUse, onOpen, save, yes, no]);
+  }, [folded, rows, columns, editable, declared, inUse, onOpen, save, yes, no]);
 
-  const count = rows.length;
-  const total = shown.total;
+  // Keep pending edits alive across a collapse and surface any refusal even while folded.
+  const alert = problem && <Problem host={host} failure={problem} />;
+  if (folded) return alert;
   return <section className="view-records" aria-label={t({ message: "Records", context: "Label of the query results table" })} aria-busy={loading === "sort"}>
-    {problem && <div className="view-problem" role="alert"><span>{problem}</span></div>}
-    {count === 0
+    {alert}
+    {rows.length === 0
       ? <p className="view-empty">{t`No records match.`}</p>
       : <div className="view-table-scroll">
         <table className="view-table">
           <thead>
             <tr>
-              <SortHeader field={NAME_FIELD} sort={sort} disabled={loading !== null} onSort={(field) => busy("sort", onSort(field))}>
+              <SortHeader field={NAME_FIELD} sort={sort} disabled={loading !== null} onSort={(field) => void sortBy(field)}>
                 {t({ message: "Name", context: "Column of record names" })}
               </SortHeader>
               {columns.map((column) => <SortHeader
@@ -129,7 +157,7 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
                 field={column.field ? column.key : undefined}
                 sort={sort}
                 disabled={loading !== null}
-                onSort={(field) => busy("sort", onSort(field))}
+                onSort={(field) => void sortBy(field)}
               >
                 <span className="view-column">
                   <ColumnIcon info={inUse.get(column.key)} rows={rows} column={column.key} />
@@ -141,10 +169,9 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
           {body}
         </table>
       </div>}
+    {moreProblem && <Problem host={host} failure={moreProblem} />}
     <footer className="view-records-foot">
-      <span className="view-muted">{total !== undefined && total > count
-        ? t`${count} of ${total} records`
-        : plural(count, { one: "# record", other: "# records" })}</span>
+      <span className="view-muted">{resultCount(shown)}</span>
       <span className="view-records-actions">
         {type && <button type="button" className="mdbase-button is-tertiary" onClick={() => onCreate(type)}>
           <span className="mdbase-button-label">{t({ message: `New ${type}`, context: "Makes a new record of the type the results show" })}</span>
@@ -154,7 +181,7 @@ export function RecordsTable({ host, connectionId, args, shown, onOpen, onMore, 
           className="mdbase-button"
           aria-busy={loading === "more"}
           disabled={loading !== null}
-          onClick={() => busy("more", onMore())}
+          onClick={() => void loadMore()}
         ><span className="mdbase-button-label">{t({ message: "Load more", context: "Loads the next page of query results" })}</span></button>}
       </span>
     </footer>

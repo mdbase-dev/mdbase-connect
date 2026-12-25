@@ -216,6 +216,10 @@ impl Method {
     pub const SHUTDOWN: &'static str = "shutdown";
     /// `[CollectionStatus]`.
     pub const COLLECTION_LIST: &'static str = "collection.list";
+    /// Local folder hints from a previously paired beta connector.
+    pub const LEGACY_FOLDERS: &'static str = "collection.legacy_folders";
+    /// Reconnect one explicitly confirmed local folder from the old connector.
+    pub const RECOVER_LEGACY_FOLDER: &'static str = "collection.recover_legacy_folder";
     /// [`AddCollection`] → [`CollectionStatus`].
     pub const COLLECTION_ADD: &'static str = "collection.add";
     /// `{collection}` → `{}`. Unregisters; never deletes files.
@@ -261,6 +265,8 @@ impl Method {
     /// [`ApproveDevice`] → `{approved: [collection]}`: give that computer the
     /// collection key. Answers once it is keyed (or the exchange fails).
     pub const DEVICE_APPROVE: &'static str = "device.approve";
+    /// [`CollectionRef`] → `{}`: restart this computer's paused request.
+    pub const DEVICE_ASK_AGAIN: &'static str = "device.ask_again";
     /// [`ApproveDevice`] → `{}`: durably decline an unsent grant.
     pub const DEVICE_REJECT: &'static str = "device.reject";
     /// `{collection}` → `{configured, device?}`.
@@ -409,6 +415,9 @@ pub struct AccountInfo {
     /// `authentication_required`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Last minimum daemon version announced for a data-loss P1 fix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_minimum_version: Option<String>,
     /// The paired account's ID (a UUID; not a secret), once signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
@@ -541,6 +550,10 @@ pub struct ConfirmedRecordDigest {
     pub confirmed_through: u64,
 }
 
+pub(crate) const APPROVAL_REQUEST_MISSING: &str = "approval_request_missing";
+pub(crate) const APPROVAL_REQUEST_MISSING_MESSAGE: &str =
+    "This computer no longer has the saved approval request.";
+
 /// One collection, as the CLI and desktop show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionStatus {
@@ -579,6 +592,12 @@ pub struct CollectionStatus {
     /// Code to compare visually on the approving computer; never typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_code: Option<String>,
+    /// Waiting for an explicit request after automatic renewal stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_paused: bool,
+    /// The requester has not yet read its saved approval window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_loading: bool,
     /// Notices.
     #[serde(default)]
     pub notices: Vec<Notice>,
@@ -873,6 +892,7 @@ pub const PRIVILEGED: &[&str] = &[
     Method::SETTINGS_SET,
     Method::DEVICE_PENDING,
     Method::DEVICE_APPROVE,
+    Method::DEVICE_ASK_AGAIN,
     Method::RECOVERY_CREATE,
     Method::RECOVERY_IMPORT,
     Method::PRIVATE_SETUP,

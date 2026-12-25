@@ -23,23 +23,30 @@ import type { MdbaseClient } from "../client.js";
 import { isMdbaseError, mdbaseError, type MdbaseError } from "../errors.js";
 import { mobileGrantReturnUrl } from "./return-url.js";
 import { urlOrigin } from "../app-host/app-origin.js";
+import { appRecordDraftsDatabase, eraseAppRecordDrafts } from "../app-host/sign-out-erase.js";
+import { browserDraftDatabase } from "../records/checkpoint.js";
+import type { RecordCheckpointStore } from "../records/types.js";
 import type { MdbaseApplicationDeclaration } from "./declaration.js";
 import type { MdbaseApplicationConnection, MdbaseApplicationReadinessSnapshot } from "./entry.js";
 import type { MdbaseSetupPlan, MdbaseSetupPlanOptions } from "./setup.js";
+import { bindApplicationFileAccess, type FileAccessDeclaration } from "./file-access.js";
 import { performanceMark } from "../performance-mark.js";
 import { fieldOf } from "../plain.js";
+import { declaredTimerCriteria } from "./timer-criteria.js";
+import type { ApplicationNotifications } from "@mdbase-dev/connect-protocol";
 
 /** The grant operations this controller uses (a fake in tests). */
-export type ApplicationPrivateGrants = Pick<MdbaseAppGrants, "collections" | "availability" | "waitForAvailable" | "connector" | "people" | "setup" | "forget" | "forgetAllGrants" | "authorize"> & Partial<Pick<MdbaseAppGrants,"prepareAuthorization" | "verifiedStoredNativeGrant">>;
+export type ApplicationPrivateGrants = Pick<MdbaseAppGrants, "collections" | "availability" | "waitForAvailable" | "connector" | "people" | "setup" | "forget" | "forgetAllGrants" | "authorize"> & Partial<Pick<MdbaseAppGrants,"prepareAuthorization" | "verifiedStoredNativeGrant" | "timers">>;
 
 export interface ApplicationPrivateCollectionsOptions {
   readonly declaration: MdbaseApplicationDeclaration;
+  readonly fileAccess: FileAccessDeclaration | null;
   /** A declared same-origin redirect chosen by the sign-in opener; defaults to {@link appGrantRedirectUri}. */
   readonly grantRedirectUri?: string;
   /** Loads the grants on first use (the relay, Noise and grant store load lazily). */
   readonly grants?: () => Promise<ApplicationPrivateGrants>;
   /** Open the thin client; defaults to `connect` over the grant's connector. */
-  readonly connect?: (grants: ApplicationPrivateGrants, collectionId: string, signal: AbortSignal, onWaiting?: (why: MdbaseError) => void) => Promise<MdbaseClient>;
+  readonly connect?: (grants: ApplicationPrivateGrants, collectionId: string, signal: AbortSignal, onWaiting: (why: MdbaseError) => void, drafts: RecordCheckpointStore) => Promise<MdbaseClient>;
   readonly onChange: () => void;
   /** How long an open waits for the person's computer (default 10 minutes). */
   readonly waitMs?: number;
@@ -137,6 +144,7 @@ export class ApplicationPrivateCollections {
   private closed = false;
   private bindings:readonly NativeCompletion[]|null=null;
   private bindingsAccount:string|null=null;
+  private installation:string|null=null;
   private native: {context:AppNativeAuthorizationContext;prepared:MdbasePreparedAuthorization|null;portal:AppWebSignInPortal;life:AbortController}|null=null;
   /** Bumped on every change: entries and state are stable between bumps. */
   revision = 0;
@@ -154,7 +162,8 @@ export class ApplicationPrivateCollections {
   private changed(): void { if (this.closed) return; this.revision++; try { this.options.onChange(); } catch { /* observers never own the collection */ } }
 
   /** Only verified SAME-account protected references may label stored keys. */
-  bind(account:string|null,grants:readonly NativeCompletion[]):void {
+  bind(account:string|null,grants:readonly NativeCompletion[],installation:string|null):void {
+    this.installation=installation;
     const next=grants.filter(c=>c.account_id===account);
     if(this.bindingsAccount===account && JSON.stringify(next)===JSON.stringify(this.bindings))return;
     const previous=this.bindings;
@@ -245,6 +254,7 @@ export class ApplicationPrivateCollections {
   private setList(found: readonly MdbasePrivateCollection[]): void {
     const next = Object.freeze(found.filter(c => UUID.test(c.collectionId)).map(c => Object.freeze({
       collectionId: c.collectionId, displayName: c.displayName,
+      ...(c.fileActions ? {fileActions:c.fileActions} : {}),
       // Display only (Connect checks every action); an unreported role reads as editor.
       role: c.role ?? "editor", availability: c.availability, kind: "private" as const,
     })));
@@ -302,16 +312,24 @@ export class ApplicationPrivateCollections {
       const client = await (this.options.connect ?? defaultConnect(this.options.declaration))(grants, collectionId, signal, why => {
         if (this.open === open && !signal.aborted && (why.reason === "not_served" || why.reason === "device_not_serving" || why.reason === "no_device_online"))
           this.set(open, { status: "blocked", problem: problemOf(why), problemDetail: problemDetailOf(why), readiness: readiness(false, null) });
-      });
+      }, browserDraftDatabase(appRecordDraftsDatabase({ ...scope, collection: collectionId })));
       if (this.open !== open || signal.aborted || client.collection !== collectionId) { client.close(); if (this.open === open && !signal.aborted) throw mdbaseError("invalid_request", "a different collection opened", "collection_mismatch"); return; }
       open.client = client;
       if (open.state.status === "blocked") this.set(open, { status: "opening", problem: null, readiness: readiness(true, null) });
       open.setup = grants.setup(client);
+      bindApplicationFileAccess(client.files, this.options.fileAccess,
+        () => this.list.find(c => c.collectionId === collectionId)?.fileActions ?? []);
+      const connectionScope = Object.freeze({ account: scope.account, installation: scope.installation, collection: collectionId });
+      const generation = crypto.randomUUID(), isCurrent = () => this.open === open && !signal.aborted && !this.closed;
+      // Reminders use the grant's own timers: opaque, scheduled by Connect once
+      // a computer reports approving the grant (policy.md §5.1).
+      const criteria = declaredTimerCriteria((this.options.declaration.manifest as { notifications?: ApplicationNotifications } | undefined)?.notifications);
+      const timers = criteria.length && grants.timers ? await grants.timers(client, { scope: connectionScope, generation, criteria, signal, isCurrent }) : undefined;
+      if (this.open !== open || signal.aborted) return;
       open.connection = Object.freeze({
         id: collectionId, displayName: this.list.find(c => c.collectionId === collectionId)?.displayName ?? "Collection",
-        scope: Object.freeze({ account: scope.account, installation: scope.installation, collection: collectionId }),
-        generation: crypto.randomUUID(), records: client, files: client.files, people: grants.people(collectionId, client),
-        isCurrent: () => this.open === open && !signal.aborted && !this.closed,
+        scope: connectionScope, generation, records: client, files: client.files, people: grants.people(collectionId, client),
+        ...(timers ? { timers } : {}), isCurrent,
       });
       performanceMark("mdbase:open:stage:checking_setup");
       await this.assessOpen(open);
@@ -380,9 +398,13 @@ export class ApplicationPrivateCollections {
     await this.refresh().catch(() => {});
     return granted.collectionId;
   }
-  /** Forget the grant in this browser (does not revoke it at Connect). */
+  /** Forget the grant and its record drafts in this browser (does not revoke
+   * it at Connect). The grant stays, to be forgotten again, if the drafts do. */
   async forget(collectionId: string): Promise<void> {
+    const account = this.bindingsAccount, installation = this.installation;
     if (this.open?.id === collectionId) this.close();
+    if (account && installation && !await eraseAppRecordDrafts({ account, installation, collection: collectionId }))
+      throw mdbaseError("unavailable", "This device couldn't remove the collection's drafts.", "grant_storage");
     const grants = await this.grants();
     const binding=this.bindings?.find(c=>c.collection_id===collectionId && c.account_id===this.bindingsAccount);
     if(this.bindings===null || binding && await grants.verifiedStoredNativeGrant?.(binding))await (binding?grants.forget(collectionId,{expectedNoisePublicKey:binding.client_noise_public_key}):grants.forget(collectionId));
@@ -414,8 +436,8 @@ export class ApplicationPrivateCollections {
 }
 
 function defaultConnect(declaration: MdbaseApplicationDeclaration) {
-  return async (grants: ApplicationPrivateGrants, collectionId: string, signal: AbortSignal, onWaiting?: (why: MdbaseError) => void) => {
+  return async (grants: ApplicationPrivateGrants, collectionId: string, signal: AbortSignal, onWaiting: (why: MdbaseError) => void, drafts: RecordCheckpointStore) => {
     const { connect } = await import("../client.js");
-    return connect({ connector: grants.connector(collectionId), app: { name: declaration.id, version: "1" }, signal, waitForDevice: true, onWaiting });
+    return connect({ connector: grants.connector(collectionId), app: { name: declaration.id, version: "1" }, signal, waitForDevice: true, onWaiting, drafts });
   };
 }

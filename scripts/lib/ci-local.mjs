@@ -17,7 +17,6 @@ export const localSteps = [
   { tier: "node", command: "pnpm check:release-downloads && pnpm test:release-downloads" },
   { tier: "node", command: "pnpm check:release-readiness" },
   { tier: "node", command: "pnpm check:release-components" },
-  { tier: "node", command: "pnpm audit:dependencies" },
   { tier: "node", command: "pnpm check:changelog" },
   { tier: "node", command: "pnpm check:generated" },
   { tier: "node", command: "pnpm check:architecture" },
@@ -45,11 +44,15 @@ export function selectSteps(requestedTiers, native) {
  * first command line. Each needs a reason a reviewer can check.
  */
 export const ciOnlySteps = [
+  { prefix: "snapshot=$(bash scripts/ci/npm-advisory-snapshot.sh)", reason: "requires the trusted main Actions artifact; age-policy fixtures run in pnpm test" },
   { prefix: "pnpm install --frozen-lockfile --filter \"mdbase-editor...\"", reason: "main-push Editor size history job; ci:local's full install covers it" },
   { prefix: "pnpm --filter \"mdbase-editor...\" build", reason: "main-push Editor size history job; ci:local's pnpm build covers the Editor" },
   { prefix: "node scripts/performance-report.mjs", reason: "main-only observations require Actions run provenance; collector regressions run in pnpm test" },
   { prefix: "node scripts/ci/prefetch-worker-tools.mjs", reason: "authenticated binary bootstrap for worker-build; local LAB uses the ops front door" },
   { prefix: "if [[ \"$GITHUB_EVENT_NAME\" == pull_request ]]", reason: "merge-queue qualification reuse" },
+  { prefix: "docker load --input \"$RUNNER_TEMP/linux-packages-fixtures.tar\"", reason: "restores Actions-cached fixture images; locally image.mjs reuses or builds the same Dockerfile-keyed tags" },
+  { prefix: "node apps/desktop/test/linux-packages/image.mjs --save", reason: "main-only export of fixture images to the Actions cache" },
+  { prefix: "node apps/desktop/test/linux-packages/image.mjs --cache-key", reason: "names the Actions cache entry for the fixture images; locally image.mjs reuses or builds the same tags" },
   { prefix: "rustup ", reason: "toolchain setup; rust-toolchain.toml selects it locally" },
   { prefix: "node scripts/ci/server-test-plan.mjs", reason: "pull-request path selection and full-suite matrix; ci:local applies serverTestPlan to its own diff" },
   { prefix: "node scripts/ci/runtime-reuse.mjs classify-native", reason: "merge-queue reuse of exact-tree native runtime test results" },

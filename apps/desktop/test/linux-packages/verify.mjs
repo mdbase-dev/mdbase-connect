@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve, dirname, basename } from "node:path";
 
-import { fixtureImage } from "./image.mjs";
+import { debFixtureImage, fixtureImage } from "./image.mjs";
 
 // Run package-manager operations only inside disposable containers, never on the host.
 // Optional previous packages exercise a real upgrade, in addition to fresh install.
@@ -64,8 +64,13 @@ check
 ${remove}
 test ! -e /usr/bin/mdbase && test ! -L /usr/bin/mdbase` : ""}
 `;
+  // The deb image already holds these packages' dependencies, so its lifecycle runs
+  // offline; dnf still resolves the rpm's dependencies from Fedora's GA tree.
+  const image = format === "deb"
+    ? ["--network", "none", debFixtureImage([artifact, previous].filter(Boolean))]
+    : [fixtureImage(format)];
   const result = spawnSync("docker", [
-    "run", "--rm", ...mounts, fixtureImage(format), "sh", "-c", script, "verify-linux-packages",
+    "run", "--rm", ...mounts, ...image, "sh", "-c", script, "verify-linux-packages",
     `/packages/${basename(artifact)}`,
     ...(previous ? [`/previous/${basename(previous)}`] : [])
   ], { stdio: "inherit" });

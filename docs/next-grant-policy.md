@@ -89,8 +89,10 @@ Both delivery orders fail closed: log-first waits for the matching feed, and
 feed-first waits for effective signed policy. Lease lapse uses
 `4000 / grant_lease_expired`, including PendingApproval restored without a live
 monotonic lease. Missing cached Private grants under a live lease and not-yet-effective
-signed policy use `4000 / authorization_unavailable`. Both are `unavailable`;
-`4403 / grant_inactive` remains terminal. The SDK's existing 30-second first-open
+signed policy use `4000 / authorization_unavailable`. An expired (unrevoked) access
+token on an otherwise active grant and device uses `4000 / token_expired` so clients
+refresh their access token and reconnect cleanly instead of treating expiry as revoked
+consent. These reasons are `unavailable`; `4403 / grant_inactive` remains terminal. The SDK's existing 30-second first-open
 wait accepts those actual retryable reasons, including Noise hello Problems,
 and resumes without another consent once both arrive.
 A device that is not serving a Private collection right now (paused, opening,

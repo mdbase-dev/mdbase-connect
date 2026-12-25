@@ -157,6 +157,17 @@ the platform trust channel owns replacement:
 - Unsigned macOS or Windows previews can be announced as manual downloads, but
   are never automatic targets.
 
+## Scheduled install
+
+The running app checks 30 seconds after launch, every six hours, and when the
+Linux background update finds it running. A release that is staged and ready
+installs at that check unless the app's window is open: the app restarts
+without asking, and a Linux app relaunches hidden, as it was. With the window
+open, the release waits for **Restart and update** or the next scheduled check.
+A staged release is not checked again, so before this an app that stayed in the
+tray for weeks stayed on the first release it staged. macOS relaunches the app
+with its window.
+
 ## Linux background updates and first install
 
 An app in a folder the user owns also updates while it is closed. Each launch
@@ -167,7 +178,7 @@ runs `mdbase-connect --mdbase-update` (`headless-update.ts`):
 
 1. If the app is running it holds the single-instance lock; the run asks it to
    check now (its `second-instance` handler, without showing a window) and
-   exits. The running app installs as it always does.
+   exits. The running app updates itself as its scheduled checks do (below).
 2. Otherwise it checks the signed channel exactly as the app does (staged
    rollout and blocked versions apply), stages a verified release and swaps it
    in, keeping `<app>.previous`. Nothing is relaunched.
@@ -331,3 +342,9 @@ Never repair a published manifest, reuse a tag, remove either bootstrap asset,
 change the v1 bootstrap shape, lower the trusted-version floor, or point an
 automatic target at an unsigned preview. Richer update metadata must use a new
 separately versioned asset; it must not alter the permanent bootstrap.
+
+## Minimum daemon version for sync
+
+Release may set `desktopSyncMinimum` in the server’s `desktop-sync-policy.ts` by reviewed PR only for a confirmed data-loss P1. Record the incident number and the first published Desktop version that fixes it. The default is no floor. The updater’s minimum and rollout percentage have separate purposes.
+
+Connect checks the requesting Desktop build before creating or joining a synced collection or renewing its log token. A missing or older version receives `sync_upgrade_required`. Older releases reporting `0.0.0` count as below any active floor. Previously issued tokens can last until expiry. Local-only collections remain available. Desktop Settings and `mdbase status` show the installed version and the last minimum received on this account’s relay connection. Existing incompatible-format verdicts continue to protect replicas independently.

@@ -1,3 +1,4 @@
+import { legacyUserEmailKey } from "../auth/email-identity.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -41,11 +42,12 @@ export function registerAccountSessionRoutes(
       email: z.email(),
       name: z.string().trim().min(1).max(100)
     }).parse(request.body);
+    const email = input.email.toLowerCase();
     const user = await options.db.query<User>(
-      `INSERT INTO users (id, email, name) VALUES ($1, $2, $3)
+      `INSERT INTO users (id, email, name, legacy_email_key) VALUES ($1, $2, $3, $4)
        ON CONFLICT(email) DO UPDATE SET name = excluded.name
        RETURNING id, email, name`,
-      [randomUUID(), input.email.toLowerCase(), input.name]
+      [randomUUID(), email, input.name, legacyUserEmailKey(email)]
     );
     const token = randomToken("ses");
     await ensureDevelopmentEntitlement(options.db, user.rows[0].id);

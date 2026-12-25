@@ -43,6 +43,7 @@ overrides:
   "tar@<7.5.21": "7.5.21"
   "tmp@<0.2.6": "0.2.7"
   "http-cache-semantics@<=4.2.0": "4.3.0"
+  "ws@>=8.0.0 <8.23.1": "8.23.1"
   "source-map-js@>=1.0.0 <1.2.2": "1.2.2"
   "vue@>=3.0.0 <3.5.42": "3.5.42"
   "@vue/server-renderer@>=3.0.0 <3.5.42": "3.5.42"
@@ -76,7 +77,8 @@ auditConfig:
 
 minimumReleaseAgeExclude:
   - '@mdbase-dev/panels@0.4.0'
-  - '@mdbase-dev/ui@0.2.103'
+  - '@mdbase-dev/ui@0.9.121'
+  - '@mdbase-dev/connect-protocol@0.9.121'
 
 patchedDependencies:
   '@sigstore/core@3.2.1': patches/@sigstore__core@3.2.1.patch

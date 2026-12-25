@@ -119,7 +119,8 @@ export class OAuthService {
       redirect_uri: z.url(),
       code_challenge: z.string().min(43).max(128),
       code_challenge_method: z.literal("S256"),
-      state: z.string().max(1_000).optional(),
+      // Clients' state is opaque to us and only echoed back; Gemini sends more than 1,000 characters.
+      state: z.string().max(8_192).optional(),
       scope: z.string().max(500).optional(),
       resource: z.url().optional()
     }).parse(input);
@@ -423,11 +424,14 @@ export class OAuthService {
     }).parse(input);
     const params = [tokenHash(token), client_id];
     // Token type hints are advisory. Both token types have distinct issuer-assigned prefixes.
+    // Any refresh token the client was issued, including one already rotated out,
+    // retires its whole connection set. The DELETE waits on the set's row lock, so a
+    // concurrent rotation commits first and its successors go with the set.
     if (token.startsWith("mrf_")) {
       await this.db.query(
         `DELETE FROM mcp_connection_sets WHERE id = (
            SELECT connection_set_id FROM mcp_refresh_tokens WHERE token_hash = $1 AND client_id = $2
-             AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
+             AND revoked_at IS NULL
          )`, params
       );
     } else {

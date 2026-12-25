@@ -71,6 +71,19 @@ describe("CodeEditor remote-apply undo boundary", () => {
     vi.useRealTimers();
   });
 
+  it("refuses an insertion before it enters the document or undo history", () => {
+    const props = baseProps("admission", value => !value.includes("refused"));
+    const { container } = render(<CodeEditor {...props} value="original" />);
+    const view = viewOf(container);
+    typeInto(view, " refused");
+    expect(view.state.doc.toString()).toBe("original");
+    expect(pressUndo(container)).toBe(false);
+    typeInto(view, " accepted");
+    expect(view.state.doc.toString()).toBe("original accepted");
+    expect(pressUndo(container)).toBe(true);
+    expect(view.state.doc.toString()).toBe("original");
+  });
+
   it("codeeditor remote apply undo boundary: single Ctrl-Z after external update never emits pre-remote local content", () => {
     const onChange = vi.fn();
     const { container, rerender } = render(

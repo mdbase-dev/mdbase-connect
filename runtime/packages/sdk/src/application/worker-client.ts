@@ -22,6 +22,7 @@ export class ApplicationWorkerReplyError extends Error {
 interface Slot {
   readonly id:number;readonly caller:AbortSignal;readonly done:Promise<void>;finish():void;
   resolve(value:AppWebSignInSnapshot):void;reject(error:unknown):void;
+  readonly adopt:ApplicationWorkerClientOwner["handoff"];
   cancel():void;fenced:boolean;reply:boolean;handoff:Promise<void>|null;
 }
 function nativeSnapshot(value:unknown):AppWebSignInSnapshot {
@@ -62,7 +63,7 @@ export class ApplicationWorkerClient {
     const request=applicationWorkerRequest([APPLICATION_WORKER_PROTOCOL,this.binding,id,action,payload],this.binding);
     try{this.port.postMessage(request);}catch{this.quarantine("application_worker_unavailable");throw this.fault;}
   }
-  request(action:Exclude<ApplicationWorkerAction,"close"|"foreground">,payload:Exclude<ApplicationWorkerPayload,boolean>,caller:AbortSignal,portal?:AppWebSignInPortal):Promise<AppWebSignInSnapshot>{
+  request(action:Exclude<ApplicationWorkerAction,"close"|"foreground">,payload:Exclude<ApplicationWorkerPayload,boolean>,caller:AbortSignal,portal?:AppWebSignInPortal,adopt=this.owner.handoff):Promise<AppWebSignInSnapshot>{
     if(this.fault||this.stopping||caller.aborted)return Promise.reject(this.fault??new ApplicationWorkerError("application_worker_fenced"));
     if(this.active)return Promise.reject(new ApplicationWorkerError("application_worker_busy"));
     let id:number;try{id=this.id();applicationWorkerRequest([APPLICATION_WORKER_PROTOCOL,this.binding,id,action,payload],this.binding);}catch(error){return Promise.reject(error);}
@@ -78,7 +79,7 @@ export class ApplicationWorkerClient {
     }
     let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
     return new Promise((resolve,reject)=>{
-      const slot:Slot={id,caller,done,finish,resolve,reject,fenced:false,reply:false,handoff:null,cancel:()=>{
+      const slot:Slot={id,caller,adopt,done,finish,resolve,reject,fenced:false,reply:false,handoff:null,cancel:()=>{
         slot.fenced=true;reject(new ApplicationWorkerError("application_worker_fenced"));
         // Keep original active slot and all original operations until reply/drain.
       }};
@@ -128,7 +129,7 @@ export class ApplicationWorkerClient {
       if(kind==="fatal"){if(id!==0)throw new ApplicationWorkerError("application_worker_binding");this.quarantine("application_worker_stop_failed");return;}
       if(kind==="nativeAuthorization"){
         const call=nativeAuthorizationCall(value),held=this.portal;
-        if(id===this.closedPortal&&held?.id!==id){
+        if((id===this.closedPortal&&held?.id!==id)||(held&&held.id===id&&held.caller.aborted)){
           // The person closed this window and this page released it at that
           // report, or a later request replaced it. A call the Worker makes for it (posted before the report
           // arrived, or on the final read after it) is refused and never run:
@@ -137,7 +138,7 @@ export class ApplicationWorkerClient {
           if(call.action!=="cancel")this.port.postMessage([APPLICATION_WORKER_PROTOCOL,this.binding,"nativeAuthorizationReply",id,{rpc:call.rpc,ok:false}]);
           return;
         }
-        if(!held||held.id!==id||this.stopping||held.caller.aborted||call.rpc<=held.lastRpc)throw new ApplicationWorkerError("application_worker_fenced");
+        if(!held||held.id!==id||this.stopping||call.rpc<=held.lastRpc)throw new ApplicationWorkerError("application_worker_fenced");
         held.lastRpc=call.rpc;
         if(call.action==="cancel")held.life.abort();
         else if(held.busy)throw new ApplicationWorkerError("application_worker_binding");
@@ -157,6 +158,7 @@ export class ApplicationWorkerClient {
         if(!value||!["navigate","focus","close"].includes(value.action))throw new ApplicationWorkerError("application_worker_binding");
         const portal=this.portal;if(!portal||portal.id!==id)return; // old original reservation already closed, never reused
         if(value.action==="close"){portal.life.abort();portal.value.close();this.portal=null;}
+        else if(portal.caller.aborted)return; // an in-flight gesture for a fenced window
         else if(value.action==="focus"){try{portal.value.focus?.();}catch{/* best-effort: the person can reopen it */}}
         else {if(this.stopping||typeof value.uri!=="string"||value.uri.length>8192)throw new ApplicationWorkerError("application_worker_binding");portal.value.navigate(value.uri);}
         return;
@@ -182,7 +184,7 @@ export class ApplicationWorkerClient {
         }
         // Dispatch immediately; native HELLO/port traffic may be required before
         // the original Worker operation replies. Do not wait for a new RPC.
-        slot.handoff=Promise.resolve().then(()=>this.owner.handoff(value as AppWebCollectionHandoff,slot.caller));
+        slot.handoff=Promise.resolve().then(()=>slot.adopt(value as AppWebCollectionHandoff,slot.caller));
         void slot.handoff.catch(()=>{});return;
       }
       if(kind!=="reply"||!value||typeof value.ok!=="boolean"||(!value.ok&&(!value.problem||typeof value.problem.code!=="string"||value.problem.code.length>128)))throw new ApplicationWorkerError("application_worker_binding");

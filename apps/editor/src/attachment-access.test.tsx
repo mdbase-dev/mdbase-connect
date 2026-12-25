@@ -1,6 +1,7 @@
 // @vitest-environment-options {"url":"https://editor.mdbase.dev/"}
 import { afterEach, expect, it, vi } from "vitest";
-import { act, renderHook } from "./test/locale";
+import { fireEvent, render, screen, waitFor } from "./test/locale";
+import userEvent from "@testing-library/user-event";
 import { MdbaseEntry } from "../node_modules/@mdbase-dev/sdk/dist/application/entry.js";
 import { applicationDeclaration } from "../node_modules/@mdbase-dev/sdk/dist/application/declaration.js";
 import { compileApplicationManifest } from "../node_modules/@mdbase-dev/sdk/dist/application/manifest.js";
@@ -8,11 +9,9 @@ import { fileAccessDeclaration, fileAccessGate } from "../node_modules/@mdbase-d
 import { bindFileAccess } from "../node_modules/@mdbase-dev/sdk/dist/files.js";
 import sdkPackage from "../node_modules/@mdbase-dev/sdk/package.json";
 import manifest from "../public/.well-known/mdbase-app.json";
-import { useAttachmentUpload } from "./AttachmentUpload";
+import { App } from "./App";
 import { NativeEditorGateway } from "./native-gateway";
 import { closeNativeFixtures, readyFixture } from "./test/native-fixture";
-import { CollectionMutationScope } from "./collection-mutation-scope";
-import { FileInventoryController } from "./file-inventory-controller";
 
 afterEach(closeNativeFixtures);
 
@@ -20,7 +19,7 @@ afterEach(closeNativeFixtures);
 // file_actions. Use the installed SDK's entry and FilesApi gate; only the
 // Worker/Connect response and popup are scripted.
 async function installation(decision: "granted" | "declined" | "cancelled") {
-  const { mdbase, connection } = await readyFixture();
+  const { mdbase, connection } = await readyFixture({}, replica => replica.seed({ path: "Notes/plan.md", body: "Plan" }));
   const declaration = { id: manifest.id, name: manifest.name, origin: manifest.homepage.replace(/\/$/, ""), environment: "production" as const, manifest };
   const entry = new MdbaseEntry(declaration, { session: { build: "test", host: false }, followVisibility: false });
   let state: "granted" | "declined" | "expired" | undefined;
@@ -44,28 +43,32 @@ async function installation(decision: "granted" | "declined" | "cancelled") {
   const requestAccess = vi.fn(entry.mdbase.requestAccess);
   const reauthorize = vi.fn(mdbase.reauthorize);
   const gateway = new NativeEditorGateway({ ...mdbase, requestAccess, reauthorize }, connection);
-  const inventory = new FileInventoryController(gateway);
-  const scope = new CollectionMutationScope();
-  scope.changeOwner(connection.id);
-  const setNotice = vi.fn();
-  const hook = renderHook(() => useAttachmentUpload({ gateway, inventory, scope, activeSession: () => undefined, setNotice }));
-  const close = async () => { gateway.dispose(); await entry.mdbase.close(); };
-  return { ...hook, close, popup, requestAccess, reauthorize, gateway, setNotice, inventory, consented };
+  const view = render(<App gateway={gateway} />);
+  const list = await screen.findByRole("listbox", { name: "Collection notes and files" });
+  const drop = (files: readonly File[]) => fireEvent.drop(list, { dataTransfer: { types: ["Files"], files } });
+  const close = async () => { view.unmount(); gateway.dispose(); await entry.mdbase.close(); };
+  return { close, popup, requestAccess, reauthorize, gateway, consented, files: connection.files, drop };
 }
 
 it("uploads two selections on the original approval, asking once per gesture and reusing the first decision", async () => {
   const f = await installation("granted");
   try {
+    const legacy = sdkPackage.version === "0.2.104";
+    const legacyActions = ["add", "delete", "list", "move", "read", "replace"];
+    const actions = () => [...(f.files.grant?.actions ?? [])].sort();
+    expect(actions()).toEqual(legacy ? legacyActions : ["list", "read"]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "New menu" }));
+    expect(screen.getByRole("menuitem", { name: /Upload files/ })).toBeEnabled();
+    await user.keyboard("{Escape}");
     for (const name of ["first.txt", "second.txt"]) {
-      await act(async () => {
-        const upload = f.result.current.dropFiles([new File(["text"], name)]);
-        expect(f.requestAccess).toHaveBeenCalledWith({ files: ["add"] }, expect.objectContaining({ reason: expect.any(String) }));
-        await upload;
-      });
+      f.drop([new File(["text"], name)]);
+      expect(f.requestAccess).toHaveBeenCalledWith({ files: ["add"] }, expect.objectContaining({ reason: expect.any(String) }));
+      await waitFor(async () => expect(await f.gateway.listFiles()).toContainEqual(expect.objectContaining({ path: `Attachments/${name}` })));
+      expect(actions()).toEqual(legacy ? legacyActions : ["add", "list", "read"]);
     }
-    expect(f.inventory.getSnapshot().files.map(file => file.path).sort()).toEqual(["Attachments/first.txt", "Attachments/second.txt"]);
     expect(f.requestAccess).toHaveBeenCalledTimes(2);
-    const prompts = sdkPackage.version === "0.2.104" ? 0 : 1;
+    const prompts = legacy ? 0 : 1;
     expect(f.popup).toHaveBeenCalledTimes(prompts);
     expect(f.consented).toHaveLength(prompts);
     expect(f.reauthorize).not.toHaveBeenCalled();
@@ -78,10 +81,10 @@ it.skipIf(sdkPackage.version === "0.2.104").each([
   const f = await installation(decision);
   try {
     const upload = vi.spyOn(f.gateway, "uploadFile");
-    await act(() => f.result.current.dropFiles([new File(["text"], "first.txt"), new File(["text"], "second.txt")]));
+    f.drop([new File(["text"], "first.txt"), new File(["text"], "second.txt")]);
+    expect(await screen.findByText(message)).toBeVisible();
     expect(f.requestAccess).toHaveBeenCalledOnce();
     expect(f.popup).toHaveBeenCalledOnce();
-    expect(f.setNotice).toHaveBeenCalledWith(message, expect.any(String));
     expect(upload).not.toHaveBeenCalled();
     expect(f.reauthorize).not.toHaveBeenCalled();
   } finally { await f.close(); }

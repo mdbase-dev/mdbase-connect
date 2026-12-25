@@ -128,7 +128,10 @@ test("client publishers retain qualified source guards and cannot publish on an 
       assert.match(text, /workflow_run:/);
       assert.match(text, /workflows: \[Server CI(?:, Runtime CI)?\]/);
       assert.doesNotMatch(text, /^  push:/m);
-      assert.match(text, /compatible/);
+      if (name === "publish-npm") {
+        assert.match(text, /staging-npm-qualification\.mjs/);
+        assert.match(text, /scripts\/ci\/verify-qualified-commit "\$GITHUB_SHA"\s+node scripts\/continuous-sdk-release\.mjs publish/);
+      } else assert.match(text, /compatible/);
       const source = await readFile(new URL("./continuous-client-release.mjs", import.meta.url), "utf8");
       assert.match(source, /scripts\/ci\/verify-qualified-commit/);
     }
@@ -181,8 +184,8 @@ test("Editor publishes only through main-ref immutable-source dispatch; pushes n
   assert.doesNotMatch(text, /release\/native-|\[\[ "\$GITHUB_SHA" == "\$SOURCE_SHA"/);
   assert.match(jobs.split("  native-inputs:\n")[1], /needs: native-dispatch/);
   assert.match(jobs.split("  test:\n")[1].split("\n  native-dispatch:")[0], /if: github.event_name != 'workflow_dispatch'/);
-  assert.match(text, /group: editor-pages-\$\{\{ github.event_name == 'workflow_dispatch' && inputs.target \|\| github.ref \}\}/);
-  assert.match(text, /cancel-in-progress: \$\{\{ github.event_name != 'workflow_dispatch' \}\}/);
+  assert.match(text, /group: editor-pages-\$\{\{ github.event_name == 'workflow_dispatch' && inputs.target \|\| github.event_name == 'push' && github.run_id \|\| github.ref \}\}/);
+  assert.match(text, /cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
   assert.match(upload, /rollback.mjs snapshot/);
   assert.match(upload, /rollback.mjs recover/);
   assert.match(text, /node --test scripts\/lib\/\*publication\*.test.mjs/);

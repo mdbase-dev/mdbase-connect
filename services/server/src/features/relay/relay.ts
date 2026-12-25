@@ -27,6 +27,7 @@ import {
   ExactPolicyPublisher, handlePolicyPushCommand, RelayPolicySession,
   requestPolicyPush, type ExactPolicyAcknowledgement
 } from "./relay-policy-session.js";
+import { desktopSyncMinimum } from "../next/desktop-sync-policy.js";
 import type { WebSocket } from "ws";
 import { recordConnectorProtocolUsage } from "../usage/protocol-telemetry.js";
 import {
@@ -98,6 +99,22 @@ export class RelayHub {
   }
 
   useNextDevices(devices: NextRelayDevices): void { this.nextDevices = devices; }
+
+  /** Privacy-safe counts for the heap gauge. */
+  stats(): Record<string, number> {
+    let maxBufferedBytes = 0;
+    for (const session of this.connectors.values()) {
+      maxBufferedBytes = Math.max(maxBufferedBytes, session.socket.bufferedAmount);
+    }
+    return {
+      connectors: this.connectors.size,
+      pending: this.pending.size,
+      file_pending: this.files.stats().pending,
+      detached_policy_pushes: this.detachedPolicyPushes.size,
+      max_socket_buffered_bytes: maxBufferedBytes
+    };
+  }
+
   beginHandshake(socket: WebSocket): Promise<RelayHello | null> {
     return receiveRelayHello(socket);
   }
@@ -269,7 +286,9 @@ export class RelayHub {
           entries?: unknown[];
         };
         if (this.nextDevices?.handlesMessage(message.type)) {
-          return void this.nextDevices.handleMessage(socket, connectorId, generation, message as Record<string, unknown>);
+          return void this.nextDevices.handleMessage(socket, connectorId, generation, message as Record<string, unknown>).catch(() => {
+            if (socket.readyState === 1) socket.close(1011, "Device relay unavailable");
+          });
         }
         if (message.type === "protocol_usage_report") {
           if (
@@ -443,6 +462,7 @@ export class RelayHub {
 
     socket.send(JSON.stringify({
       type: "relay_welcome",
+      ...(desktopSyncMinimum && { sync_minimum_version: desktopSyncMinimum.version }),
       protocol_version: CONTROL_PROTOCOL_VERSION,
       session_id: generation,
       capabilities: [...RELAY_CAPABILITIES],

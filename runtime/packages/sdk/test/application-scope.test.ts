@@ -1,4 +1,5 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
+import type {FileAction} from "../src/files.js";
 import {MdbaseClient} from "../src/client.js";
 import {MemoryReplica} from "../src/testing/index.js";
 import {ApplicationScope} from "../src/application/scope.js";
@@ -11,14 +12,26 @@ const declaration=applicationDeclaration({id:"org.example.app",name:"Example",or
 function handoff():Web.AppWebCollectionHandoff{
  const a=new MessageChannel(),b=new MessageChannel();cleanup.push(()=>{a.port1.close();a.port2.close();b.port1.close();b.port2.close();});return{schema:"mdbn-app-collection/1",scope:{account:"11111111-1111-4111-8111-111111111111",installation:"22222222-2222-4222-8222-222222222222",collection},generation:crypto.randomUUID(),displayName:"Original",setupMode:"inspect",dataPort:a.port1,controlPort:b.port1,people:true};
 }
-async function fixture(){
+async function fixture(manifest=declaration,replica=new MemoryReplica({collection}),consented:()=>readonly FileAction[]=()=>[]){
  // Actual SDK client/ports/journal/control/people wrappers. Memory transport
  // stand-in only; these tests neither authenticate approval nor qualify native.
- const client=await MdbaseClient.connect({app:{name:"Example",version:"1"},connector:new MemoryReplica({collection}).connector()}),connect=vi.spyOn(MdbaseClient,"connect").mockResolvedValue(client),signal=new AbortController(),owner=new ApplicationScope(compileApplicationManifest(declaration),{name:"Example",version:"1"},signal.signal);
+ const client=await MdbaseClient.connect({app:{name:"Example",version:"1"},connector:replica.connector()}),connect=vi.spyOn(MdbaseClient,"connect").mockResolvedValue(client),signal=new AbortController(),owner=new ApplicationScope(compileApplicationManifest(manifest),{name:"Example",version:"1"},signal.signal,"block",consented);
  cleanup.push(async()=>{await owner.close().catch(()=>{});client.close();});return{client,connect,signal,owner};
 }
 afterEach(async()=>{for(const close of cleanup.splice(0))await close();vi.restoreAllMocks();});
 describe("SDK original scope facet composition",()=>{
+ describe.each([false,true])("with optional delete granted=%s",granted=>{
+  it.each([false,true])("offers delete only when granted and reviewed (reviewed=%s)",async reviewed=>{
+   const manifest=applicationDeclaration({...declaration,manifest:{...declaration.manifest,requirements:{
+    access:"full_collection",contracts:[],capabilities:{contract_version:2,required:["collection.read"],optional:["records.delete"]},
+    files:{required:["list","read"],optional:["delete"],scope:{kind:"collection"}},
+   }}});
+   const replica=new MemoryReplica({collection,capabilities:granted?["collection.read","records.delete"]:["collection.read"]});
+   const f=await fixture(manifest,replica,()=>reviewed?["delete"]:[]);
+   const connection=await f.owner.adopt(handoff(),f.signal.signal,()=>true);
+   expect(connection.files.grant?.actions).toEqual(granted&&reviewed?["list","read","delete"]:["list","read"]);
+  });
+ });
  it("passes original private resourceSetup/journal to canonical configuration without public loans",async()=>{
   const f=await fixture(),open=Web.openAppWebCollectionClient,configuration=vi.spyOn(Configuration,"createApplicationConfiguration");let helper:Web.AppWebCollectionClient|undefined;
   vi.spyOn(Web,"openAppWebCollectionClient").mockImplementation(async(...args)=>{helper=await open(...args);return helper;});

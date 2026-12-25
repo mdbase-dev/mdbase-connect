@@ -222,6 +222,7 @@ fn submit(app: &mut App, session: SessionId, ops: Vec<Op>, mutation: u8) {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();

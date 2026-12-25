@@ -4,13 +4,14 @@ use super::*;
 
 impl Daemon {
     pub(super) async fn add(&self, p: AddCollection) -> Result<Value, ControlError> {
-        self.add_with_pause(p, false).await
+        let _gate = self.account_gate.lock().await;
+        self.add_locked(p, None).await
     }
 
-    pub(super) async fn add_with_pause(
+    pub(super) async fn add_locked(
         &self,
         p: AddCollection,
-        paused: bool,
+        recovery: Option<&legacy_folders::FolderHint>,
     ) -> Result<Value, ControlError> {
         if !p.path.is_absolute() {
             return Err(ControlError::invalid(
@@ -25,8 +26,10 @@ impl Daemon {
                 "a collection cannot contain or sit inside the daemon's state directory",
             ));
         }
-        let claim = classify_folder(&root)?;
-        if claim == FolderClaim::OrphanedIdentity && !p.remove_legacy_identity {
+        // Recovery checks the exact ID and receipt under the beta daemon lock.
+        let orphaned =
+            recovery.is_none() && classify_folder(&root)? == FolderClaim::OrphanedIdentity;
+        if orphaned && !p.remove_legacy_identity {
             return Err(ControlError::new(
                 "conflict",
                 "orphaned_legacy_identity",
@@ -36,7 +39,6 @@ impl Daemon {
                 ),
             ));
         }
-        let orphaned = claim == FolderClaim::OrphanedIdentity;
         let name = p
             .name
             .as_deref()
@@ -50,7 +52,6 @@ impl Daemon {
         let id = secrets::new_uuid().map_err(|e| ControlError::internal(e.to_string()))?;
         let replica_id = secrets::new_uuid().map_err(|e| ControlError::internal(e.to_string()))?;
         let origin = Origin::Adopted;
-        let _gate = self.account_gate.lock().await;
         let owner = self.authority.active_account().ok_or_else(|| {
             ControlError::new(
                 "unauthenticated",
@@ -74,7 +75,7 @@ impl Daemon {
             origin,
             description: None,
             added_at_ms: fsutil::now_ms() as u64,
-            paused,
+            paused: false,
             ever_e2e: false,
             owner_account: Some(secrets::uuid_string(&owner.0)),
             device: Some(secrets::uuid_string(&device)),
@@ -82,7 +83,9 @@ impl Daemon {
         let mut inner = self.inner.lock().await;
         let mut next = inner.registry.clone();
         next.add(entry.clone()).map_err(registry_error)?;
-        if orphaned {
+        if let Some(hint) = recovery {
+            hint.retire_identity(&self.profile, &entry.root)?;
+        } else if orphaned {
             remove_legacy_identity(&entry.root)?;
         }
         if p.initialize {

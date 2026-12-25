@@ -42,6 +42,9 @@ export interface WriteLedgerSnapshot {
   readonly pending: readonly WriteLedgerEntry[];
   readonly rejected: readonly WriteLedgerEntry[];
   readonly saveState: SaveState;
+  /** Writes cannot reach the log now: the client has no replica, the replica
+   * has no log service, or the host's transport is failing or offline. */
+  readonly deferred: boolean;
   /** False until the entries from before this session have been reconciled. */
   readonly restored: boolean;
 }
@@ -95,6 +98,7 @@ export class WriteLedger implements WriteLedgerView {
       pending: all.filter((e) => e.state === "pending"),
       rejected: all.filter((e) => e.state === "rejected"),
       saveState: this.stateOf(),
+      deferred: this.deferred,
       restored: this.restored,
     };
   };

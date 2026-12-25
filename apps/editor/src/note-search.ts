@@ -119,19 +119,25 @@ export function searchNoteResults(
   bodies?: IndexedBodies
 ): NoteSearchResult[] {
   const parsed = parseSearchQuery(query);
+  // Share the runtime's current answers across the scan and its lazy contexts.
   const tokens = parsed.words.flatMap((word) => {
     const text = normalize(word);
+    const term = bodySearchTerm(word);
     return text ? [{
       text,
-      term: bodySearchTerm(word),
+      term,
+      bodyPaths: term === undefined ? undefined : bodies?.paths(term),
       exact: parsed.phrases.has(word),
       wordStart: new RegExp(`(?:^|[\\s/_.-])${escapeRegExp(text)}`)
     }] : [];
   });
   const contextTokens = highlightTokens(parsed.words);
+  const tagPaths = bodies && parsed.tags.map(tag => bodies.tagged(tag));
   const candidates = parsed.tags.length || parsed.types.length
-    ? index.filter(({ note }) => parsed.tags.every((tag) => bodies ? bodies.tagged(tag)?.has(note.path) === true : noteHasTag(note, tag))
-      && parsed.types.every((type) => noteHasType(note, type)))
+    ? index.filter(({ note }) => (tagPaths
+      ? tagPaths.every(paths => paths?.has(note.path))
+      : parsed.tags.every(tag => noteHasTag(note, tag)))
+      && parsed.types.every(type => noteHasType(note, type)))
     : index;
   if (!tokens.length) {
     return candidates.slice(0, limit).map((entry) => {
@@ -192,6 +198,7 @@ interface SearchToken {
   text: string;
   /** The word as the runtime matches it in note text, if long enough. */
   term?: string;
+  bodyPaths?: ReadonlySet<string>;
   /** A quoted phrase: matched as written, never as scattered letters. */
   exact: boolean;
   wordStart: RegExp;
@@ -206,13 +213,15 @@ function noteScore(
     const remaining = cutoff - score - penalty + boost;
     let tokenScore = fuzzyScore(entry.title, token, remaining);
     if (tokenScore > 0.1) tokenScore = Math.min(tokenScore, aliasScore(entry, token, remaining));
-    if (tokenScore > 0.35) tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token, remaining - 0.35) + 0.35);
+    if (tokenScore > 0.35 && entry.filename !== entry.title) {
+      tokenScore = Math.min(tokenScore, fuzzyScore(entry.filename, token, remaining - 0.35) + 0.35);
+    }
     if (tokenScore > 0.75) tokenScore = Math.min(tokenScore, fuzzyScore(entry.path, token, remaining - 0.75) + 0.75);
     // No remaining field can score under 2, and later tokens add nonnegative
     // scores. Skip metadata and bodies when even that bound cannot rank.
     if (score + Math.min(tokenScore, 2) + penalty - boost >= cutoff) return Number.POSITIVE_INFINITY;
     if (tokenScore > 2) tokenScore = Math.min(tokenScore, substringScore(entry.metadata, token) + 2);
-    if (tokenScore > 4) tokenScore = Math.min(tokenScore, (bodies ? indexedBodyScore(entry, token, bodies) : bodyScore(entry, token)) + 4);
+    if (tokenScore > 4) tokenScore = Math.min(tokenScore, (bodies ? indexedBodyScore(entry, token) : bodyScore(entry, token)) + 4);
     if (!Number.isFinite(tokenScore)) return Number.POSITIVE_INFINITY;
     score += tokenScore;
   }
@@ -238,16 +247,13 @@ function fuzzyScore(value: string, token: SearchToken, remaining = Number.POSITI
   }
   if (token.exact || remaining < 2.2) return Number.POSITIVE_INFINITY;
 
-  let queryIndex = 0;
-  let first = -1;
-  let last = -1;
-  for (let valueIndex = 0; valueIndex < value.length && queryIndex < query.length; valueIndex += 1) {
-    if (value[valueIndex] !== query[queryIndex]) continue;
-    if (first < 0) first = valueIndex;
-    last = valueIndex;
-    queryIndex += 1;
+  const first = value.indexOf(query[0]);
+  if (first < 0) return Number.POSITIVE_INFINITY;
+  let last = first;
+  for (let i = 1; i < query.length; i += 1) {
+    last = value.indexOf(query[i], last + 1);
+    if (last < 0) return Number.POSITIVE_INFINITY;
   }
-  if (queryIndex !== query.length) return Number.POSITIVE_INFINITY;
   return 2.2 + (last - first - query.length + 1) * 0.08 + first * 0.005;
 }
 
@@ -267,15 +273,15 @@ function bodyScore(entry: NoteSearchEntry, token: SearchToken): number {
   return score;
 }
 
-function indexedBodyScore(entry: NoteSearchEntry, token: SearchToken, bodies: IndexedBodies): number {
-  return token.term !== undefined && bodies.paths(token.term)?.has(entry.note.path) ? 0 : Number.POSITIVE_INFINITY;
+function indexedBodyScore(entry: NoteSearchEntry, token: SearchToken): number {
+  return token.bodyPaths?.has(entry.note.path) ? 0 : Number.POSITIVE_INFINITY;
 }
 
 /** Words too short to be asked of the index cannot rule a body excerpt out;
  * every word that was asked must match. */
-function indexedBodyContextScore(entry: NoteSearchEntry, tokens: SearchToken[], bodies: IndexedBodies): number {
+function indexedBodyContextScore(entry: NoteSearchEntry, tokens: SearchToken[]): number {
   const asked = tokens.filter((token) => token.term !== undefined);
-  return asked.length ? combinedScore(entry.body, asked, (_, token) => indexedBodyScore(entry, token, bodies)) : Number.POSITIVE_INFINITY;
+  return asked.length && asked.every(token => token.bodyPaths?.has(entry.note.path)) ? 0 : Number.POSITIVE_INFINITY;
 }
 
 function substringScore(value: string, token: SearchToken): number {
@@ -331,7 +337,7 @@ function bestSearchContext(entry: NoteSearchEntry, query: string[], tokens: Sear
     { kind: "path" as const, score: combinedScore(entry.path, tokens, fuzzyScore) + 0.75 },
     { kind: "metadata" as const, score: combinedScore(entry.metadata, tokens, substringScore) + 2 },
     { kind: "body" as const, score: bodies
-      ? indexedBodyContextScore(entry, tokens, bodies) + 4
+      ? indexedBodyContextScore(entry, tokens) + 4
       : combinedScore(entry.body, tokens, substringScore) + 4 }
   ].sort((left, right) => left.score - right.score);
   const best = fields.find((field) => Number.isFinite(field.score))?.kind;
@@ -365,14 +371,26 @@ function searchContext(
   return { kind, text, ranges: textRanges(text, query) };
 }
 
+export function firstBodyMatch(body: string, query: string): SearchTextRange | undefined {
+  return firstMatch(body, highlightTokens(parseSearchQuery(query).words));
+}
+
+function firstMatch(value: string, tokens: string[]): SearchTextRange | undefined {
+  const folded = foldWithOffsets(value);
+  let first: SearchTextRange | undefined;
+  for (const token of tokens) {
+    const at = folded.text.indexOf(token);
+    if (at < 0) continue;
+    const from = folded.start?.[at] ?? at;
+    if (!first || from < first.from) first = { from, to: folded.end?.[at + token.length - 1] ?? at + token.length };
+  }
+  return first;
+}
+
 function searchExcerpt(value: string, query: string[], maximumLength = 104): string {
   const text = value.replace(/\s+/g, " ").trim();
   if (text.length <= maximumLength) return text;
-  const folded = foldWithOffsets(text);
-  const matches = query.map((token) => folded.text.indexOf(token))
-    .filter((index) => index >= 0)
-    .map((index) => folded.start?.[index] ?? index);
-  const anchor = matches.length ? Math.min(...matches) : 0;
+  const anchor = firstMatch(text, query)?.from ?? 0;
   let from = Math.max(0, anchor - Math.floor(maximumLength * 0.34));
   let to = Math.min(text.length, from + maximumLength);
   if (to === text.length) from = Math.max(0, to - maximumLength);

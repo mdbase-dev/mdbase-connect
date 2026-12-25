@@ -248,6 +248,13 @@ document record or of a file without frontmatter). New and re-emitted entries
 use it, and an entry copied from another version (rule 5) has its line endings
 converted. The model uses `\r\n` if the source contains any.
 
+For Markdown writes and creates, an empty mapping needs no block unless the
+reader would consume a leading body character as the document BOM or read
+part of the body as frontmatter (spec 03). In that case Core emits two
+delimiter lines in the document's line ending before
+the exact body. A closing delimiter at EOF likewise gains its line ending
+before a nonempty body, including in a whole-block merge (N22).
+
 **N13. A new key when there are no entries.** Rule 4 puts a new key after the
 last entry. With no entries (only comments, or empty frontmatter) the model
 inserts it at the start. *Core:* same.

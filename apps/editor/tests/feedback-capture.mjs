@@ -1,6 +1,6 @@
-// Opt-in regression: run against a local demo/fixture with feedback configured.
+// Opt-in regression: run against a local Editor with feedback configured.
 // xvfb-run -a -s '-screen 0 1800x1400x24' node tests/feedback-capture.mjs
-// FEEDBACK_CAPTURE_URL defaults to the isolated Vite demo below. No reports are submitted.
+// FEEDBACK_CAPTURE_URL defaults to the configured Editor. No reports are submitted.
 import assert from "node:assert/strict";
 import { chromium } from "@playwright/test";
 
@@ -11,7 +11,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
   const posts = [];
   await page.route("**/v1/feedback", (route) => { posts.push(route.request().method()); return route.abort(); });
-  await page.goto(process.env.FEEDBACK_CAPTURE_URL ?? "http://127.0.0.1:8877/?demo=4");
+  await page.goto(process.env.FEEDBACK_CAPTURE_URL ?? "http://127.0.0.1:8877/");
   await page.evaluate(() => { document.title = "mdbase feedback capture regression"; });
   await page.getByRole("button", { name: "Send feedback", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Send feedback" });

@@ -219,6 +219,7 @@
 .mdbase-collections-button.is-quiet:hover:not([aria-disabled="true"]) {
   background: transparent;
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .mdbase-collections-button.is-danger {
@@ -241,9 +242,21 @@
   stroke-linecap: round;
 }
 
+/* A link stands beside quiet buttons (Manage access after Choose a different
+ * collection) and reads as one of them: underlined only under the pointer. */
 .mdbase-collections-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 2px;
+  border: 1px solid transparent;
   color: var(--_accent);
+  font-weight: var(--_weight-medium);
+  text-decoration: none;
   text-underline-offset: 2px;
+}
+
+.mdbase-collections-link:hover {
+  text-decoration: underline;
 }
 
 .mdbase-collections-button:focus-visible,
@@ -554,12 +567,43 @@
   color: var(--_text-soft);
 }
 
+/* The footer's actions are one kind of control: the app's feedback button
+ * takes the quiet button's type and colour, and all of them start on the
+ * footer's edge, in line with the account line when the footer wraps. */
+.mdbase-collections-footer .mdbase-feedback-trigger {
+  gap: 6px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  color: var(--_accent);
+  font-size: inherit;
+  font-weight: var(--_weight-medium);
+  line-height: inherit;
+}
+
+.mdbase-collections-footer .mdbase-feedback-trigger:hover {
+  color: var(--_accent);
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mdbase-collections-footer .mdbase-feedback-bug {
+  width: 18px;
+  height: 18px;
+}
+
+.mdbase-collections-footer
+  :is(.mdbase-collections-button.is-quiet, .mdbase-collections-link, .mdbase-feedback-trigger) {
+  padding-inline: 0;
+  border-inline-width: 0;
+}
+
 /* The app's own actions lead the footer. */
 .mdbase-collections-footer-extra {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 8px 16px;
   min-width: 0;
 }
 

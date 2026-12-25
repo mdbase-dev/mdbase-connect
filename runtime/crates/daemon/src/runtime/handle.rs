@@ -2,9 +2,19 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(crate) enum ApprovalWait {
+    #[default]
+    Loading,
+    Active,
+    Paused,
+    RequestMissing,
+}
+
 /// A handle to a running collection runtime.
 pub struct Runtime {
     tx: std_mpsc::Sender<Cmd>,
+    pub(crate) approval_wait: std::sync::Mutex<ApprovalWait>,
     grant_changes: watch::Receiver<()>,
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg(test)]
@@ -112,6 +122,7 @@ impl Runtime {
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Runtime {
                 tx,
+                approval_wait: Default::default(),
                 grant_changes,
                 thread: std::sync::Mutex::new(Some(thread)),
                 #[cfg(test)]

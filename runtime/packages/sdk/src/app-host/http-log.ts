@@ -211,7 +211,7 @@ export class AppHttpLogTransport implements AppLogTransport {
     const raw = await this.read(nr, 128, signal, receive);
     try { this.check(signal); const nonce = nonceFromHex(new TextDecoder("utf-8", { fatal: true }).decode(raw).trim()); if (!nonce) throw error("shape"); return nonce; } finally { raw.fill(0); }
   }
-  private async rpc(frame: Uint8Array, method: string, id: bigint, signal: AbortSignal, receive: (bytes: number) => void, originalId = id, allowSpare = true): Promise<Uint8Array> {
+  private async rpc(frame: Uint8Array, method: string, id: bigint, signal: AbortSignal, receive: (bytes: number) => void, originalId = id, allowSpare = true): Promise<{ bytes: Uint8Array; response: MapValue }> {
     this.check(signal); const token = await this.authority.accessToken({ signal }); this.check(signal);
     if (typeof token !== "string" || !token || token.length > 16 * 1024 || /[\r\n]/.test(token)) throw error("shape");
     // Steady state: the previous response's piggybacked nonce, so one request per RPC.
@@ -228,11 +228,11 @@ export class AppHttpLogTransport implements AppLogTransport {
       if (r.status === 401) this.authority.invalidateToken?.(token);
       if (!r.ok) throw await this.refusal(r, signal, receive);
       const reply = await this.read(r, method === "append" ? 64 * 1024 : MAX_FRAME, signal, receive);
-      let refused: boolean;
-      try { this.check(signal); refused = nonceRefusal(this.response(reply, id)); } catch (e) { reply.fill(0); throw e; }
+      let response: MapValue;
+      try { this.check(signal); response = this.response(reply, id); } catch (e) { reply.fill(0); throw e; }
       // A refused spare (clock skew, or reused) was rejected before dispatch: retry once fresh.
-      if (spare && refused) { reply.fill(0); return await this.rpc(frame, method, id, signal, receive, originalId, false); }
-      return reply;
+      if (spare && nonceRefusal(response)) { reply.fill(0); return await this.rpc(frame, method, id, signal, receive, originalId, false); }
+      return { bytes: reply, response };
     } finally { signature?.fill(0); p.frame.fill(0); p.nonce.fill(0); p.bodyHash.fill(0); p.tokenHash.fill(0); p.digest.fill(0); }
   }
   private direct(value: CborValue | undefined, checksum: Uint8Array): Direct {
@@ -319,8 +319,10 @@ export class AppHttpLogTransport implements AppLogTransport {
         const body = sidecar ?? bytes(inline);
         if (body.length !== size || !equal(sha256(body), ck)) throw error("integrity");
       }
-      reply = await this.rpc(frame, request.method, request.id, options.signal, receive); this.check(options.signal);
-      const response = this.response(reply, request.id);
+      const result = await this.rpc(frame, request.method, request.id, options.signal, receive);
+      reply = result.bytes;
+      this.check(options.signal);
+      const response = result.response;
       if (response.has(3)) { const result = reply; reply = null; return result; }
       if (request.method === "put_object") {
         const result = map(response.get(2)), status = result.get(0);
@@ -336,10 +338,10 @@ export class AppHttpLogTransport implements AppLogTransport {
         const committed = await this.rpc(commit, "commit_object", id, options.signal, receive, request.id);
         try {
           this.check(options.signal);
-          const c = this.response(committed, id), result = c.get(2);
+          const c = committed.response, result = c.get(2);
           if (c.has(3) || !(result instanceof Map) || result.size !== 1 || (result as Map<number, CborValue>).get(0) !== true) throw error("unavailable");
         }
-        finally { committed.fill(0); }
+        finally { committed.bytes.fill(0); }
         const normalized = new Map(result); normalized.delete(1); normalized.set(0, 0);
         response.set(2, struct(normalized)); return encode(struct(response));
       }

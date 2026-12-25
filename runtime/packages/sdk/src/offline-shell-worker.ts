@@ -37,7 +37,10 @@ export function installOfflineShell(worker: ShellWorker, manifest: OfflineShellM
   const index = new URL("index.html", root).href;
   const assets = new Map(manifest.assets.map(asset => [new URL(asset.path, root).href, asset.sha256]));
   const fetchAsset = async (url: string, expected: string): Promise<Response> => {
-    const response = await fetch(url, { cache: "reload", credentials: "omit", redirect: "error" });
+    // Revalidate rather than reload: a body the page already downloaded (its own
+    // bundle, or an app's idle prefetch) is reused when the origin answers 304.
+    // The manifest digest below still decides whether the bytes are this release's.
+    const response = await fetch(url, { cache: "no-cache", credentials: "omit", redirect: "error" });
     if (!response.ok) throw new Error("Offline shell asset unavailable");
     const bytes = await response.clone().arrayBuffer();
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));

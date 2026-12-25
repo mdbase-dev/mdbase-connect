@@ -53,6 +53,7 @@ production.
 | `collections` | `collections`, `hosted_collections`, `next_collections` | Local, hosted, and native adoption. |
 | `storage` | `account_file_usage`, written by the hourly file quota pass, and active `account_entitlement_grants` | Whether Free's storage limits anyone, before and after the first-month trial. See [Storage](#storage). |
 | `transport_users_in_window` | `protocol_usage_telemetry` for direct and relay; the hosted provider's protocol usage, mapped through `account_storage_accounts`, for hosted; `device_activity_days` by device kind for `native` | Direct, relay, hosted, and native reliance. `hosted` is `null` when no provider is configured. |
+| `egress` | `egress_bytes`, the server's own hourly byte counts | Which routes, relay traffic and applications drive outbound bandwidth. See [Egress](#egress). |
 | `retention` | `users.created_at`, `access_tokens` issuance days, and `device_activity_days` | Whether people come back after setup. |
 | `applications` | `grants`, `applications`, `authorization_requests`, `access_tokens`, `installation_device_pairings`, `installation_device_credentials` and `device_activity_days` through them | Which applications are connected and in use, and which lose people at consent. |
 
@@ -129,6 +130,44 @@ Each holds `accounts`, `with_files` (more than 0 bytes) and the cumulative
 `at_least_25_mib`, `at_least_250_mib` (Free's storage), `at_least_1_gib` and
 `at_least_5_gib` (the trial's). The figures are as of the last pass, not over
 the window.
+
+## Egress
+
+`egress` reports bytes the Connect server sent and received in the window, to
+the hour: the window starts at the beginning of the hour it falls in. Every
+instance counts in memory and adds its counts to `egress_bytes` once a minute
+and when it shuts down, so a crash loses at most a minute. The counts cover all
+traffic, including test accounts and release canaries, because bytes are not
+attributed to accounts.
+
+- `http`: response bytes, status line and headers included, as written to the
+  socket, before any compression or TLS a proxy in front adds. `bytes` and
+  `responses` cover every route; `routes` lists the ten largest by bytes and
+  sums the rest under `(other)`. A route is its method and Fastify route
+  template (`GET /v1/pairing-requests/:pairingId`), never a URL. The Portal's
+  content-hashed files are `GET /assets/*`; requests no route matched,
+  including Portal pages served as `index.html`, are `GET (no route)`.
+  WebSocket upgrades are left to `websocket`.
+- `websocket`: message payload bytes, without WebSocket framing, in `received`
+  (from the peer) and `sent` (to the peer, the server's egress) for each kind:
+  - `pipe_client_to_device` and `pipe_device_to_client`: Noise pipe bytes.
+    `pipe_client_to_device.received` arrives on the client's
+    `/v1/next/relay/client` socket and `.sent` leaves on the daemon's
+    `/v1/relay` socket; `pipe_device_to_client` the other way round. The two
+    sockets can be on different instances. Pipe open and close messages on the
+    client socket count as pipe bytes; on the daemon socket they are JSON and
+    count as `connector_relay`.
+  - `connector_relay`: JSON messages on a daemon's `/v1/relay` socket.
+  - `file_relay`: binary file frames on a daemon's `/v1/relay` socket. The
+    HTTP request that asked for the file counts under its route.
+- `pipe_bundles`: the client side of Noise pipes by the bundle family of the
+  application whose grant opened the pipe (`bundle:<id>`), the six largest and
+  `(other)`. `(unknown)` is the authentication message before admission and an
+  application with no bundle.
+
+HTTP responses are not split by application: that would need a token lookup on
+every request. A response whose client disconnects before it finishes is not
+counted.
 
 ## Consent installations
 
@@ -220,3 +259,6 @@ authorization and are older than 395 days (about 13 months):
 
 An authorization request that produced a grant is kept with that grant.
 Account deletion continues to cascade immediately.
+
+`egress_bytes` hours older than 91 days are deleted in the same pass: they name
+no account and the longest pushed window is 90 days.

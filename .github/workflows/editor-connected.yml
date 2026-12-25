@@ -1,0 +1,48 @@
+name: Connected Editor trial
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  editor-offline:
+    if: github.event.label.name == 'run-editor-offline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 11.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install workspace and local harness dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          pnpm install --frozen-lockfile
+          npm ci --prefix runtime/packages/sdk
+          npm ci --prefix runtime/deploy/hosted-worker
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools dbus-daemon libglib2.0-bin
+          pnpm --filter mdbase-editor exec playwright install --with-deps chromium
+      - name: Build Editor fixtures and the local hosted Worker
+        run: |
+          pnpm build:packages
+          pnpm --filter mdbase-editor build:e2e
+          cd runtime
+          cargo build --locked --target wasm32-unknown-unknown --profile wasm-release -p mdbn-hosted-worker --features local-rehearsal
+      - name: Run connected Editor trial
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/apps/editor/node_modules/@playwright/test/index.mjs
+        run: node runtime/packages/sdk/scripts/app-private-device-local-e2e.mjs --editor-offline

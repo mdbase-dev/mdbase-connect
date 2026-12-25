@@ -2,6 +2,8 @@
 
 The normal app Sign in/Add chooser lists eligible Private and cloud-copy collections using the same collection IDs and names. Private account consent does not require computer-side confirmation. Listing or linking a collection is not consent, custody, Native completion, or READY.
 
+The Private chooser displays the manifest's optional file actions included in the signed request. If preparation reveals new permissions after a click, the chooser displays them and waits for another click. Connect records the displayed actions on the authorization grant, limited to actions it issued. The collection inventory returns that record alongside the grant ID. Earlier approvals have no record of displayed actions. Re-approving creates a fresh grant with the displayed permissions.
+
 ## Original-attempt composition
 
 After original device attestation and account confirmation, the SDK prepares the existing signed Native authorization without navigating or closing the popup. Its signed authorization nonce is the base64url encoding of the original 32-byte installation challenge. The callback listener precedes attachment.

@@ -14,17 +14,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mdbn_replica::replica::{
-    ApprovalDisposition, ApprovalPeerEnvelope, ApprovalPeerMessage, ApprovalSecretJournal,
-};
+use mdbn_replica::replica::{ApprovalDisposition, ApprovalPeerEnvelope, ApprovalPeerMessage};
 use mdbn_wire::common::{B16, B32};
 use mdbn_wire::policy::DeviceKind;
 use serde_json::{Value, json};
 
 use super::{Daemon, HostSession, cloud_refusal, problem_error, to_value};
+use crate::approval_journal::RequesterJournal;
 use crate::cloud::CloudError;
-use crate::control::{ApproveDevice, ControlError, DevicePending, PendingDevice};
+use crate::control::{
+    APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE, ApproveDevice, ControlError,
+    DevicePending, PendingDevice,
+};
 use crate::registry::SyncMode;
+use crate::runtime::ApprovalWait;
+
 use crate::runtime::{DeviceApprovalOp as Op, DeviceApprovalReply as Reply, Runtime};
 
 /// How often the approving computer reads its inbox for the reveal.
@@ -90,6 +94,8 @@ fn retryable(e: &CloudError) -> bool {
 
 /// One waiting collection, as the requester loop last saw it.
 struct Waiting {
+    /// Fixed across every background retry, including inbox gaps and restarts.
+    deadline: u64,
     /// When this run first saw it waiting.
     since: Instant,
     /// The last successful inbox read (0: not since this daemon started).
@@ -117,7 +123,17 @@ impl Waiting {
     }
 
     fn should_renew(&self, now: u64, gap: bool, answered: bool, needs_logging: bool) -> bool {
-        (gap || now.saturating_sub(self.renewed_ms) >= RELOG_MS) && !answered && !needs_logging
+        now < self.deadline
+            && (gap || now.saturating_sub(self.renewed_ms) >= RELOG_MS)
+            && !answered
+            && !needs_logging
+    }
+
+    fn should_log(&self, now: u64, commit: B32) -> bool {
+        now < self.deadline
+            && self
+                .logged
+                .is_none_or(|(c, at)| c != commit || now.saturating_sub(at) >= RELOG_MS)
     }
 }
 
@@ -470,6 +486,53 @@ impl Daemon {
         }
     }
 
+    /// Only the privileged local command may start a second window. The
+    /// collection actor serializes this with challenge receipt and other clicks.
+    pub(super) async fn device_ask_again(
+        &self,
+        p: crate::control::CollectionRef,
+    ) -> Result<Value, ControlError> {
+        let id = self.registered_collection(&p.collection).await?;
+        let (_, inc, identity) = self.account_parts()?;
+        let rt = self
+            .inner
+            .lock()
+            .await
+            .hosts
+            .iter()
+            .find(|h| h.entry().id == id)
+            .and_then(|h| h.private_requester_runtime())
+            .ok_or_else(stopped)?;
+        let host = HostSession::open(&rt).await?;
+        let journal = RequesterJournal::new(
+            self.secrets.clone(),
+            uuid(&id, "collection")?.0,
+            inc.account.0,
+            identity.device_id,
+            inc.epoch,
+        )
+        .map_err(|_| ControlError::internal("requester journal"))?;
+        match run(&rt, Op::Window(host.id, Box::new(journal), true)).await? {
+            Reply::Restarted => {
+                *rt.approval_wait.lock().unwrap() = ApprovalWait::Active;
+                self.approval_wake.notify_one();
+                Ok(json!({}))
+            }
+            Reply::RequestMissing => Err(ControlError::invalid(
+                APPROVAL_REQUEST_MISSING,
+                APPROVAL_REQUEST_MISSING_MESSAGE,
+            )),
+            Reply::WindowUnavailable => Err(ControlError::unavailable(
+                "requester_state_uncertain",
+                "could not save the approval request",
+            )),
+            _ => Err(ControlError::invalid(
+                "approval_not_paused",
+                "this computer has no paused approval request",
+            )),
+        }
+    }
+
     /// On a computer waiting to open private collections: answer an approving
     /// computer's challenge, and log a fresh commitment when the old one may be
     /// spent. Runs for the daemon's life.
@@ -485,9 +548,15 @@ impl Daemon {
             started = false;
             tokio::select! {
                 _ = stop.wait_for(|s| *s) => break,
+                _ = self.approval_wake.notified() => {}
                 _ = tokio::time::sleep(delay) => {}
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn requester_once(&self) {
+        self.requester_pass(&mut HashMap::new(), true).await;
     }
 
     /// One pass over the private collections here; the delay before the next.
@@ -514,8 +583,8 @@ impl Daemon {
             let Ok(collection) = uuid(&id, "collection") else {
                 continue;
             };
-            let journal = || -> Option<Box<dyn ApprovalSecretJournal + Send>> {
-                crate::approval_journal::RequesterJournal::new(
+            let journal = || {
+                RequesterJournal::new(
                     self.secrets.clone(),
                     collection.0,
                     inc.account.0,
@@ -523,7 +592,7 @@ impl Daemon {
                     inc.epoch,
                 )
                 .ok()
-                .map(|j| Box::new(j) as Box<dyn ApprovalSecretJournal + Send>)
+                .map(Box::new)
             };
             let Ok(host) = HostSession::open(&rt).await else {
                 continue;
@@ -531,40 +600,52 @@ impl Daemon {
             let Some(j) = journal() else {
                 continue;
             };
-            let mut to_log = match run(&rt, Op::Waiting(host.id, j, false)).await {
-                Ok(Reply::Waiting {
-                    waiting: true,
-                    to_log,
-                    ..
-                }) => to_log,
-                Ok(reply) => {
-                    // Keyed by the approver the user allowed this computer on:
-                    // only now is it kept, so its later key grants are used
-                    // after a restart too.
-                    if let Reply::Waiting {
-                        trusted: Some(approver),
-                        ..
-                    } = reply
+            let (deadline, mut to_log) = match run(&rt, Op::Window(host.id, j, false)).await {
+                Ok(Reply::Window { deadline, to_log }) => (deadline, to_log),
+                Ok(Reply::Waiting { trusted, .. }) => {
+                    // Only an applied grant makes this approver a trusted signer.
+                    if let Some(approver) = trusted
                         && let Err(e) = self.trust_signer(&id, &collection, approver)
                     {
                         tracing::warn!(collection = %id, reason = ?e.reason, "approver not saved");
                     }
+                    let mut observed = rt.approval_wait.lock().unwrap();
+                    if !matches!(*observed, ApprovalWait::Loading) {
+                        *observed = ApprovalWait::Active;
+                    }
                     waiting.remove(&id);
                     continue;
                 }
+                Ok(Reply::RequestMissing) => {
+                    *rt.approval_wait.lock().unwrap() = ApprovalWait::RequestMissing;
+                    waiting.remove(&id);
+                    continue;
+                }
+                Ok(_) => continue,
                 Err(e) => {
                     tracing::debug!(collection = %id, reason = ?e.reason, "approval request state unavailable");
                     continue;
                 }
             };
             let now = now_ms();
+            *rt.approval_wait.lock().unwrap() = if now >= deadline {
+                ApprovalWait::Paused
+            } else {
+                ApprovalWait::Active
+            };
             let w = waiting.entry(id.clone()).or_insert(Waiting {
+                deadline,
                 since: Instant::now(),
                 read_ms: if started { 0 } else { now },
                 logged: None,
                 renewed_ms: now,
                 exchange_expires_ms: None,
             });
+            if w.deadline != deadline {
+                w.deadline = deadline;
+                w.renewed_ms = now;
+                w.since = Instant::now();
+            }
             match ctx
                 .cloud
                 .approval_peer_inbox(collection, &ctx.connector_id, &identity, &current)
@@ -620,6 +701,7 @@ impl Daemon {
                     }
                     // A challenge may have been spent by the approver but never
                     // delivered. Renew even when inbox polling has no gap.
+                    let now = now_ms();
                     if w.should_renew(now, gap, answered, to_log.is_some())
                         && let Some(j) = journal()
                         && let Ok(Reply::Waiting { to_log: fresh, .. }) =
@@ -633,9 +715,9 @@ impl Daemon {
                     tracing::debug!(collection = %id, error = %e, "approval inbox unavailable")
                 }
             }
+            let now = now_ms();
             if let Some(commit) = to_log
-                && w.logged
-                    .is_none_or(|(c, at)| c != commit || now.saturating_sub(at) >= RELOG_MS)
+                && w.should_log(now, commit)
             {
                 w.logged = Some((commit, now));
                 if let Err(e) = ctx
@@ -729,6 +811,7 @@ mod tests {
     #[test]
     fn requester_wakes_at_verified_expiry_and_polls_for_its_replacement() {
         let w = Waiting {
+            deadline: 1_810_000,
             since: Instant::now() - REQUESTER_PATIENT,
             read_ms: 10_000,
             logged: None,
@@ -745,6 +828,7 @@ mod tests {
     #[test]
     fn lost_challenge_renews_on_timer_without_restart_or_inbox_gap() {
         let w = Waiting {
+            deadline: 1_810_000,
             since: Instant::now(),
             read_ms: 10_000,
             logged: None,
@@ -757,5 +841,18 @@ mod tests {
         // its already prepared replacement has reached the control plane.
         assert!(!w.should_renew(10_000 + RELOG_MS, false, true, false));
         assert!(!w.should_renew(10_000 + RELOG_MS, false, false, true));
+        let mut w = w;
+        for minute in [5, 10, 15, 20, 25] {
+            let now = 10_000 + minute * 60_000;
+            assert!(w.should_renew(now, false, false, false));
+            assert!(w.should_log(now, B32([1; 32])));
+            w.renewed_ms = now;
+            w.logged = Some((B32([1; 32]), now));
+        }
+        for now in [w.deadline, w.deadline + RELOG_MS, u64::MAX] {
+            assert!(!w.should_renew(now, true, false, false));
+            assert!(!w.should_log(now, B32([1; 32])));
+            assert!(!w.should_log(now, B32([2; 32])));
+        }
     }
 }

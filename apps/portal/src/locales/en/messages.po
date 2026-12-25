@@ -55,7 +55,6 @@ msgstr "{0, plural, one {# collection is unavailable} other {# collections are u
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, one {# permission} other {# permissions}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (mobile)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} and {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{0} of {1} used"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "{0} records"
 
@@ -221,6 +220,7 @@ msgstr "{0} records"
 msgid "{0} retained file storage included"
 msgstr "{0} retained file storage included"
 
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
@@ -246,7 +246,7 @@ msgstr "{0} will lose access to {1} on all its devices. Previously downloaded da
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}, and {1}"
 
@@ -441,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "Access approved"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "Access as your account"
@@ -460,6 +460,7 @@ msgid "Access denied"
 msgstr "Access denied"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "Access to this collection is paused on its computer."
 
@@ -467,6 +468,7 @@ msgstr "Access to this collection is paused on its computer."
 msgid "Access you allow continues until you revoke it."
 msgstr "Access you allow continues until you revoke it."
 
+#: src/OpenRecord.tsx
 #: src/portal-ui.tsx
 msgid "Account"
 msgstr "Account"
@@ -520,8 +522,10 @@ msgstr "Account upgrade paused"
 msgid "Account upgrade scheduled"
 msgstr "Account upgrade scheduled"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "Account: {0}"
 
@@ -564,7 +568,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "Add collection"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "Add new files"
@@ -589,7 +593,7 @@ msgstr "Add your first collection"
 msgid "Additional collection access"
 msgstr "Additional collection access"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "Additional file actions approved: {0}"
@@ -637,6 +641,10 @@ msgstr "Allow access"
 msgid "Allow at least one permission to continue."
 msgstr "Allow at least one permission to continue."
 
+#: src/OpenRecord.tsx
+msgid "Allow browser storage or reopen the link after signing in."
+msgstr "Allow browser storage or reopen the link after signing in."
+
 #: src/authority-workflows.tsx
 msgid "Allow mdbase on this computer to use your account. This is needed after installing or updating the desktop app, even on a computer you used before. It will publish collection names and route app requests, but not local folder paths."
 msgstr "Allow mdbase on this computer to use your account. This is needed after installing or updating the desktop app, even on a computer you used before. It will publish collection names and route app requests, but not local folder paths."
@@ -671,6 +679,11 @@ msgstr "Already allowed collection (currently unavailable)"
 msgid "Already connected"
 msgstr "Already connected"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "Already have an account? <0>Sign in</0>"
@@ -682,6 +695,10 @@ msgstr "Already-allowed access stays in place. Revoke access separately if you n
 #: src/authorization-view.tsx
 msgid "Also works with {collectionName}"
 msgstr "Also works with {collectionName}"
+
+#: src/OpenRecord.tsx
+msgid "Always ask"
+msgstr "Always ask"
 
 #: src/AccountManagement.tsx
 msgid "Always on"
@@ -740,15 +757,14 @@ msgstr "Approval recorded"
 msgid "Approve computer"
 msgstr "Approve computer"
 
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "Approve will create this collection and open it in {0}."
-
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
 msgid "Approving…"
 msgstr "Approving…"
+
+#: src/OpenRecord.tsx
+msgid "Apps"
+msgstr "Apps"
 
 #: src/ApplicationAccess.tsx
 #: src/ConnectApp.tsx
@@ -818,6 +834,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "Browser sessions"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "Building zip archive…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "Can create collections for your account"
@@ -841,6 +862,7 @@ msgstr "Can view and connect read-only apps"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "Cancel"
 
@@ -928,10 +950,22 @@ msgstr "Check again"
 msgid "Check the app."
 msgstr "Check the app."
 
+#: src/OpenRecord.tsx
+msgid "Check your account or ask the owner for access. This link doesn’t grant access."
+msgstr "Check your account or ask the owner for access. This link doesn’t grant access."
+
+#: src/OpenRecord.tsx
+msgid "Check your connection and try again."
+msgstr "Check your connection and try again."
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Check your email"
 msgstr "Check your email"
+
+#: src/OpenRecord.tsx
+msgid "Checking access…"
+msgstr "Checking access…"
 
 #: src/AccountManagement.tsx
 msgid "Checking active sessions…"
@@ -1073,6 +1107,8 @@ msgstr "Collection ID"
 msgid "Collection invitation link"
 msgstr "Collection invitation link"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "Collection name"
@@ -1090,6 +1126,10 @@ msgstr "Collection permissions"
 #: src/ConnectApp.tsx
 msgid "Collection settings"
 msgstr "Collection settings"
+
+#: src/OpenRecord.tsx
+msgid "Collection unavailable"
+msgstr "Collection unavailable"
 
 #: src/AccountManagement.tsx
 #: src/ConnectApp.tsx
@@ -1157,6 +1197,10 @@ msgstr "Connect an app"
 msgid "Connect apps to your Markdown files, on your computers or hosted by mdbase."
 msgstr "Connect apps to your Markdown files, on your computers or hosted by mdbase."
 
+#: src/OpenRecord.tsx
+msgid "Connect Editor to this collection, then try again."
+msgstr "Connect Editor to this collection, then try again."
+
 #: src/ConnectApp.tsx
 msgid "Connect management closed"
 msgstr "Connect management closed"
@@ -1182,6 +1226,11 @@ msgstr "Connected"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "Connected"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "Connecting to collection…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1245,6 +1294,10 @@ msgctxt "Connect interface"
 msgid "Copy link"
 msgstr "Copy link"
 
+#: src/OpenRecord.tsx
+msgid "Couldn’t check access"
+msgstr "Couldn’t check access"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Couldn’t connect"
@@ -1295,6 +1348,16 @@ msgstr "Create an account"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "Create and maintain timers that run while the app is closed."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "Create and open {0}"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "Create and review access"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "Create and update record types and apply declared type packs."
@@ -1318,6 +1381,11 @@ msgstr "Create records"
 msgid "Create records and add files"
 msgstr "Create records and add files"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "Create your first collection"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "Create, change, and delete saved view definitions."
@@ -1337,8 +1405,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "Created, but this browser could not clear its request. Retrying will use the same collection."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "Creates this collection and opens it in {0}."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1439,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "Creating…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "Creating…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "Creating…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "Creation hasn't finished. Approve continues the same named collection."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "Creation hasn't finished. Continuing finishes the same named collection."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1389,6 +1471,10 @@ msgstr "Current password"
 msgctxt "Color theme"
 msgid "Dark"
 msgstr "Dark"
+
+#: src/OpenRecord.tsx
+msgid "Default"
+msgstr "Default"
 
 #: src/ConnectApp.tsx
 msgid "Delete"
@@ -1423,7 +1509,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "delete files"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "Delete files"
@@ -1544,6 +1630,10 @@ msgid "Don't allow"
 msgstr "Don't allow"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Download your Markdown notes, type definitions, and files as a zip archive."
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "Downloads only"
@@ -1562,6 +1652,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "Edit records and files"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1679,6 +1770,25 @@ msgstr "Expert details"
 msgid "Explore apps"
 msgstr "Explore apps"
 
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "Export {0}"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "Export {0} as zip"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "Export as zip"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "Exported {0}"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Feedback is unavailable"
@@ -1689,6 +1799,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "Feedback unavailable"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"
@@ -1886,6 +1997,10 @@ msgstr "Installation details"
 msgid "Installation reference {0}"
 msgstr "Installation reference {0}"
 
+#: src/OpenRecord.tsx
+msgid "Invalid record link"
+msgstr "Invalid record link"
+
 #: src/ConnectApp.tsx
 msgid "Invitation ready"
 msgstr "Invitation ready"
@@ -1916,6 +2031,11 @@ msgstr "Invitee code"
 #: src/auth-view.tsx
 msgid "Join the signup waitlist"
 msgstr "Join the signup waitlist"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "Journal"
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1975,7 +2095,7 @@ msgstr "Light"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "Link your account to an editable record in this collection. Collection access is approved separately."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "List file names and metadata"
 
@@ -2048,12 +2168,12 @@ msgstr "Manage saved views"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "Manage the main copy of {0} and its synced Markdown folders."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "manage timers"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "manage types"
@@ -2120,7 +2240,7 @@ msgstr "More apps from mdbase"
 msgid "More regular updates about new features and improvements."
 msgstr "More regular updates about new features and improvements."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "Move and rename files"
@@ -2264,6 +2384,10 @@ msgctxt "Connect interface"
 msgid "No computers match"
 msgstr "No computers match"
 
+#: src/OpenRecord.tsx
+msgid "No connected app can open this record"
+msgstr "No connected app can open this record"
+
 #: src/ConnectApp.tsx
 msgid "No member seats left"
 msgstr "No member seats left"
@@ -2306,6 +2430,11 @@ msgstr "Not connected yet"
 #: src/ConnectApp.tsx
 msgid "Not now"
 msgstr "Not now"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "Notes"
 
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
@@ -2372,6 +2501,7 @@ msgstr "Open an existing collection or delete a synced collection you own if Del
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "Open desktop app"
 
@@ -2434,6 +2564,10 @@ msgstr "Open the link from the email again, or change email preferences in your 
 msgid "Open the mdbase Connect desktop app and choose Connect this computer."
 msgstr "Open the mdbase Connect desktop app and choose Connect this computer."
 
+#: src/OpenRecord.tsx
+msgid "Open the original link again or ask for a new one."
+msgstr "Open the original link again or ask for a new one."
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Open this collection in"
@@ -2442,6 +2576,10 @@ msgstr "Open this collection in"
 #: src/auth-view.tsx
 msgid "Open this through Tailscale"
 msgstr "Open this through Tailscale"
+
+#: src/OpenRecord.tsx
+msgid "Open with…"
+msgstr "Open with…"
 
 #: src/auth-view.tsx
 msgid "Open your account"
@@ -2619,6 +2757,11 @@ msgstr "Private collection — key kept on this device"
 msgid "Private collection — on your computers"
 msgstr "Private collection — on your computers"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2628,7 +2771,7 @@ msgstr "Product updates"
 msgid "Public account creation is temporarily unavailable."
 msgstr "Public account creation is temporarily unavailable."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "Read file contents"
@@ -2647,6 +2790,22 @@ msgstr "Read records and files"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "Read this collection"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "Reading"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "Reading collection files…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "Reading files ({0} of {1})…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -2678,6 +2837,14 @@ msgstr "Registration"
 #: src/ConnectApp.tsx
 msgid "Reload Connect"
 msgstr "Reload Connect"
+
+#: src/OpenRecord.tsx
+msgid "Remember for manuscripts in this collection"
+msgstr "Remember for manuscripts in this collection"
+
+#: src/OpenRecord.tsx
+msgid "Remember for records in this collection"
+msgstr "Remember for records in this collection"
 
 #: src/authority-workflows.tsx
 msgid "Reminders are off. You can turn them on in the app by approving reminders again."
@@ -2760,7 +2927,7 @@ msgstr "Renamed {0} to {1}"
 msgid "Renews {renewal}"
 msgstr "Renews {renewal}"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "Replace existing files"
@@ -2806,6 +2973,7 @@ msgstr "Resolve the conflicting changes in the desktop app on the computers hold
 msgid "Restored {0}."
 msgstr "Restored {0}."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3132,6 +3300,10 @@ msgstr "Sharing code"
 msgid "Short approval code"
 msgstr "Short approval code"
 
+#: src/OpenRecord.tsx
+msgid "Sign in"
+msgstr "Sign in"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Sign in"
@@ -3149,6 +3321,10 @@ msgstr "Sign in on a computer"
 msgctxt "Account sign-in"
 msgid "Sign in to continue"
 msgstr "Sign in to continue"
+
+#: src/OpenRecord.tsx
+msgid "Sign in to open this record"
+msgstr "Sign in to open this record"
 
 #: src/auth-view.tsx
 msgid "Sign in, review the request, and return to the app."
@@ -3315,6 +3491,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Tailscale identity"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "Tasks"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "Terms"
@@ -3365,6 +3546,10 @@ msgstr "The collection requested by this app is not available."
 msgid "the computer holding this collection"
 msgstr "the computer holding this collection"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3404,6 +3589,7 @@ msgstr "The link is invalid, expired, already used, or password sign-in is tempo
 msgid "The main copy has moved to a computer."
 msgstr "The main copy has moved to a computer."
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "The mdbase Connect app on this computer needs to be updated before you can continue."
@@ -3508,6 +3694,10 @@ msgstr "This collection does not provide {0}."
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "This collection is no longer available. Choose a collection again."
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "This collection is not available to export right now. Refresh and try again."
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "This collection stays on your computer. It can connect when a computer signed in to this account is available."
@@ -3548,6 +3738,10 @@ msgstr "This is taking longer than usual. Keep this page open; it continues auto
 #: src/AccountManagement.tsx
 msgid "This is your only sign-in method."
 msgstr "This is your only sign-in method."
+
+#: src/OpenRecord.tsx
+msgid "This link doesn’t grant access."
+msgstr "This link doesn’t grant access."
 
 #: src/AccountManagement.tsx
 msgid "This method is used by the current session."
@@ -3601,7 +3795,9 @@ msgstr "Try a different computer name. Filtering does not revoke access."
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
+#: src/OpenRecord.tsx
 msgid "Try again"
 msgstr "Try again"
 
@@ -3788,6 +3984,7 @@ msgstr "Verify with Google"
 msgid "version {0} or later"
 msgstr "version {0} or later"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3797,6 +3994,11 @@ msgstr "Viewer"
 msgid "Waiting for mdbase Connect"
 msgstr "Waiting for mdbase Connect"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "Waiting for your computer…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3805,10 +4007,6 @@ msgstr "Waiting to sync"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "We couldn't confirm collection creation finished. Please try again."
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3854,9 +4052,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "Work with files"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "Workouts"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "Writing"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +4064,10 @@ msgstr "You allowed reminders for the selected collections."
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "You can close this tab."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "You can rename it or sync it with a folder on your computer later."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3884,8 +4087,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "Your account has reached its synced collection limit."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."
@@ -3903,9 +4106,22 @@ msgstr "Your change was saved, but account details could not refresh. Reload to 
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "Your collection may already exist. Retry to finish setting up the same collection."
+
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "Your collections were not deleted."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "Your computer has not approved export access yet. Open the desktop app and try again."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."
@@ -3930,6 +4146,11 @@ msgstr "Your mdbase account will be upgraded soon, so {app} can't use it yet. Si
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

@@ -46,7 +46,7 @@ describe("work before connecting", () => {
     const line = container.querySelector<HTMLElement>(".mdbase-collections-unsynced");
     if (!line) throw new Error("No saved-only line");
     expect(line).toHaveTextContent(SAVED_ONLY);
-    fireEvent.click(within(line).getByRole("button", { name: "Connect to sync your work" }));
+    fireEvent.click(within(line).getByRole("button", { name: "Sign in to sync" }));
     await waitFor(() => expect(h.calls("authorize")).toHaveLength(1));
   }, 30_000);
 

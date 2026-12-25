@@ -5,7 +5,7 @@
 //! production implementation over [`crate::crypto`]: epoch keys learned from
 //! `rekey`/`key_grant` items (checked against their commitments), age-v1
 //! STREAM sealing, Ed25519 `verify_strict`. [`PlainSealer`] is **test-only** (no
-//! cryptography) and compiled only under `cfg(test)` or the `testing` feature.
+//! cryptography) and compiled only under `cfg(test)` or the `test-fixtures` feature.
 //!
 //! Policy (who may sign what, and when a key is current) is not decided here: the
 //! replica applies [`crate::policy::PolicyState`] and tells the sealer the epoch in
@@ -130,8 +130,8 @@ pub trait Sealer {
         None
     }
     /// Seal an unsigned ephemeral stream message under the CURRENT held epoch:
-    /// sets `epoch`, `salt` and `body` (`sealed-envelope.md` §9). Received
-    /// messages open with [`Sealer::open`].
+    /// sets `epoch`, `salt` and `body` (`sealed-envelope.md` §9), without
+    /// compression. Received messages open with [`Sealer::open_ephemeral`].
     fn seal_ephemeral(
         &self,
         _item: &mut Item,
@@ -338,6 +338,16 @@ pub trait Sealer {
     }
     /// Open a sealed item's body, from its bytes exactly as received.
     fn open(&self, item: &Item, raw: &[u8]) -> Result<Vec<u8>, OpenError>;
+    /// Open an ephemeral stream message sealed by [`Sealer::seal_ephemeral`]:
+    /// uncompressed, and at most `max_plain` bytes of plaintext.
+    fn open_ephemeral(
+        &self,
+        _item: &Item,
+        _raw: &[u8],
+        _max_plain: usize,
+    ) -> Result<Vec<u8>, OpenError> {
+        Err(OpenError::Aead)
+    }
     /// Additive consumer-bound DATA opening. Caller must hold its shared input,
     /// metadata and crypto peak/work reservations through the returned output.
     /// This does not verify signer/policy/currentness or mint install authority.
@@ -424,10 +434,10 @@ pub trait Sealer {
     fn export(&self) -> Option<Zeroizing<Vec<u8>>>;
     /// Restore a keyring from [`Sealer::export`].
     fn import(&mut self, bytes: &[u8]) -> Result<(), SealError>;
-    /// **Test only** (`testing` feature): copies of every epoch key this sealer
+    /// **Test only** (`test-fixtures` feature): copies of every epoch key this sealer
     /// holds, for oracles that prove no key reaches the log service (sim gate 1).
-    /// Shipped crates can't enable `testing` (xtask arch rule, release-feature check).
-    #[cfg(any(test, feature = "testing"))]
+    /// Shipped crates can't enable `test-fixtures` (xtask arch rule, release-feature check).
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn testing_epoch_keys(&self) -> Vec<(u64, Zeroizing<[u8; 32]>)> {
         Vec::new()
     }
@@ -924,6 +934,18 @@ impl Sealer for KeyringSealer {
         crate::crypto::raw::open_item_bytes(key.expose(), raw).map_err(|_| OpenError::Aead)
     }
 
+    fn open_ephemeral(
+        &self,
+        item: &Item,
+        raw: &[u8],
+        max_plain: usize,
+    ) -> Result<Vec<u8>, OpenError> {
+        let epoch = item.epoch.ok_or(OpenError::Aead)?;
+        let key = self.key(epoch).ok_or(OpenError::NoKey)?;
+        crate::crypto::raw::open_ephemeral_bytes(key.expose(), raw, max_plain)
+            .map_err(|_| OpenError::Aead)
+    }
+
     fn open_bounded_borrowed(
         &self,
         item: &crate::crypto::raw::BorrowedEnvelope<'_>,
@@ -1086,7 +1108,7 @@ impl Sealer for KeyringSealer {
         KeyEvent::Keyed { epoch: want }
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn testing_epoch_keys(&self) -> Vec<(u64, Zeroizing<[u8; 32]>)> {
         self.keys
             .iter()
@@ -1213,10 +1235,10 @@ impl Sealer for KeyringSealer {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use plain::PlainSealer;
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 mod plain {
     use mdbn_wire::common::{B16, B32, B64, Bytes, Hash, Uuid};
     use mdbn_wire::envelope::{
@@ -1363,6 +1385,18 @@ mod plain {
                 _ => Err(OpenError::NoKey),
             }
         }
+        fn open_ephemeral(
+            &self,
+            item: &Item,
+            raw: &[u8],
+            max_plain: usize,
+        ) -> Result<Vec<u8>, OpenError> {
+            let plain = self.open(item, raw)?;
+            if plain.len() > max_plain {
+                return Err(OpenError::Aead);
+            }
+            Ok(plain)
+        }
         fn verifier(&self) -> &dyn SigVerifier {
             &ZeroVerifier
         }
@@ -1461,7 +1495,7 @@ mod plain {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use plain::ZeroVerifier;
 
 #[cfg(test)]

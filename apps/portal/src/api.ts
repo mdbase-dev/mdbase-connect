@@ -46,6 +46,7 @@ export interface DevicePairing {
   signed_in_account_provider?: string;
   signed_in_account_login?: string;
   selected_collection_id?: string | null;
+  private_file_actions?: ApplicationFileAction[];
   native_authorization_id?: string | null;
   recovery_collection_id?: string;
   collection_hint?: string | null;

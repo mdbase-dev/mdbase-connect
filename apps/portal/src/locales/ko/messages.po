@@ -55,7 +55,6 @@ msgstr "{0, plural, other {사용할 수 없는 컬렉션 #개}}"
 #. placeholder {0}: grant.operations.length
 #. placeholder {0}: operations.size
 #: src/ApplicationAccess.tsx
-#: src/ConnectApp.tsx
 msgid "{0, plural, one {# permission} other {# permissions}}"
 msgstr "{0, plural, other {권한 #개}}"
 
@@ -97,7 +96,7 @@ msgstr "{0} (모바일)"
 
 #. placeholder {0}: words[0]
 #. placeholder {1}: words[1]
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} and {1}"
 msgstr "{0} 및 {1}"
 
@@ -212,7 +211,7 @@ msgid "{0} of {1} used"
 msgstr "{1} 중 {0} 사용"
 
 #. placeholder {0}: joinWords(verbs)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0} records"
 msgstr "레코드 {0}개"
 
@@ -221,6 +220,7 @@ msgstr "레코드 {0}개"
 msgid "{0} retained file storage included"
 msgstr "포함된 보관 파일 저장 공간 {0}"
 
+#. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #. placeholder {0}: literal(unavailableConnectors.map((connector) => connector.reason === "paused" ? t(i18n)`${connector.connector_name} has remote access paused.` : t(i18n)`${connector.connector_name} is offline.`).join(" "))
 #: src/authorization-view.tsx
 msgid "{0} Those local collections cannot be selected until their computer is available."
@@ -246,7 +246,7 @@ msgstr "{0}이(가) 모든 기기에서 {1}에 대한 액세스 권한을 잃습
 
 #. placeholder {0}: words.slice(0, -1).join(", ")
 #. placeholder {1}: words.at(-1)
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgid "{0}, and {1}"
 msgstr "{0}, 그리고 {1}"
 
@@ -441,7 +441,7 @@ msgctxt "Application access approval"
 msgid "Access approved"
 msgstr "액세스 승인됨"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "Access as your account"
 msgstr "내 계정으로 액세스"
@@ -460,6 +460,7 @@ msgid "Access denied"
 msgstr "액세스 거부됨"
 
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Access to this collection is paused on its computer."
 msgstr "이 컬렉션에 대한 액세스가 해당 컴퓨터에서 일시 중지되었습니다."
 
@@ -467,6 +468,7 @@ msgstr "이 컬렉션에 대한 액세스가 해당 컴퓨터에서 일시 중�
 msgid "Access you allow continues until you revoke it."
 msgstr "허용한 접근 권한은 철회할 때까지 유지됩니다."
 
+#: src/OpenRecord.tsx
 #: src/portal-ui.tsx
 msgid "Account"
 msgstr "계정"
@@ -520,8 +522,10 @@ msgstr "계정 업그레이드 일시 중지됨"
 msgid "Account upgrade scheduled"
 msgstr "계정 업그레이드 예정"
 
+#. placeholder {0}: literal(account)
 #. placeholder {0}: literal(installationAccountLabel(pairing))
 #: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 msgid "Account: {0}"
 msgstr "계정: {0}"
 
@@ -564,7 +568,7 @@ msgctxt "Connect interface"
 msgid "Add collection"
 msgstr "컬렉션 추가"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Add new files"
 msgstr "새 파일 추가"
@@ -589,7 +593,7 @@ msgstr "첫 컬렉션 추가"
 msgid "Additional collection access"
 msgstr "추가 컬렉션 액세스"
 
-#. placeholder {0}: entry.approved_optional_file_actions.join(", ")
+#. placeholder {0}: actions.map(fileActionLabel).join(", ")
 #: src/ApplicationAccess.tsx
 msgid "Additional file actions approved: {0}"
 msgstr "승인된 추가 파일 작업: {0}"
@@ -637,6 +641,10 @@ msgstr "액세스 허용"
 msgid "Allow at least one permission to continue."
 msgstr "계속하려면 하나 이상의 권한을 허용하세요."
 
+#: src/OpenRecord.tsx
+msgid "Allow browser storage or reopen the link after signing in."
+msgstr "브라우저 저장 공간을 허용하거나 로그인 후 링크를 다시 여세요."
+
 #: src/authority-workflows.tsx
 msgid "Allow mdbase on this computer to use your account. This is needed after installing or updating the desktop app, even on a computer you used before. It will publish collection names and route app requests, but not local folder paths."
 msgstr "이 컴퓨터의 mdbase에서 내 계정을 사용하도록 허용합니다. 이전에 사용하던 컴퓨터라도 데스크톱 앱을 설치하거나 업데이트한 후에는 필요합니다. 컬렉션 이름을 게시하고 애플리케이션 요청을 전달하지만 로컬 폴더 경로는 게시하지 않습니다."
@@ -671,6 +679,11 @@ msgstr "이미 허용된 컬렉션(현재 사용할 수 없음)"
 msgid "Already connected"
 msgstr "이미 연결됨"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Already have a folder or Obsidian vault? Sync it in <0>mdbase Desktop</0>, then return to this page."
+msgstr "이미 폴더나 Obsidian 보관함이 있나요? <0>mdbase Desktop</0>에서 동기화한 뒤 이 페이지로 돌아오세요."
+
 #: src/auth-view.tsx
 msgid "Already have an account? <0>Sign in</0>"
 msgstr "이미 계정이 있나요? <0>로그인</0>"
@@ -682,6 +695,10 @@ msgstr "이미 허용된 접근 권한은 유지됩니다. 더 이상 원하지 
 #: src/authorization-view.tsx
 msgid "Also works with {collectionName}"
 msgstr "{collectionName}에서도 사용 가능"
+
+#: src/OpenRecord.tsx
+msgid "Always ask"
+msgstr "항상 묻기"
 
 #: src/AccountManagement.tsx
 msgid "Always on"
@@ -740,15 +757,14 @@ msgstr "승인 기록됨"
 msgid "Approve computer"
 msgstr "컴퓨터 승인"
 
-#. placeholder {0}: literal(pairing.connector_name)
-#: src/authority-workflows.tsx
-msgid "Approve will create this collection and open it in {0}."
-msgstr "승인하면 이 컬렉션을 만들고 {0}에서 엽니다."
-
 #: src/authority-workflows.tsx
 msgctxt "Collection connection"
 msgid "Approving…"
 msgstr "승인하는 중…"
+
+#: src/OpenRecord.tsx
+msgid "Apps"
+msgstr "앱"
 
 #: src/ApplicationAccess.tsx
 #: src/ConnectApp.tsx
@@ -818,6 +834,11 @@ msgctxt "Account management"
 msgid "Browser sessions"
 msgstr "브라우저 세션"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Building zip archive…"
+msgstr "ZIP 아카이브를 만드는 중…"
+
 #: src/ApplicationAccess.tsx
 msgid "Can create collections for your account"
 msgstr "내 계정의 컬렉션 생성 가능"
@@ -841,6 +862,7 @@ msgstr "읽기 전용 앱 확인 및 연결 가능"
 #: src/authority-workflows.tsx
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Cancel"
 msgstr "취소"
 
@@ -928,10 +950,22 @@ msgstr "다시 확인"
 msgid "Check the app."
 msgstr "애플리케이션을 확인하세요."
 
+#: src/OpenRecord.tsx
+msgid "Check your account or ask the owner for access. This link doesn’t grant access."
+msgstr "계정을 확인하거나 소유자에게 접근 권한을 요청하세요. 이 링크로는 권한이 부여되지 않습니다."
+
+#: src/OpenRecord.tsx
+msgid "Check your connection and try again."
+msgstr "연결을 확인하고 다시 시도하세요."
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Check your email"
 msgstr "이메일을 확인하세요"
+
+#: src/OpenRecord.tsx
+msgid "Checking access…"
+msgstr "접근 권한 확인 중…"
 
 #: src/AccountManagement.tsx
 msgid "Checking active sessions…"
@@ -1073,6 +1107,8 @@ msgstr "컬렉션 ID"
 msgid "Collection invitation link"
 msgstr "컬렉션 초대 링크"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgid "Collection name"
 msgstr "컬렉션 이름"
@@ -1090,6 +1126,10 @@ msgstr "컬렉션 권한"
 #: src/ConnectApp.tsx
 msgid "Collection settings"
 msgstr "컬렉션 설정"
+
+#: src/OpenRecord.tsx
+msgid "Collection unavailable"
+msgstr "컬렉션을 사용할 수 없습니다"
 
 #: src/AccountManagement.tsx
 #: src/ConnectApp.tsx
@@ -1157,6 +1197,10 @@ msgstr "앱 연결"
 msgid "Connect apps to your Markdown files, on your computers or hosted by mdbase."
 msgstr "컴퓨터 또는 mdbase에 호스팅된 Markdown 파일에 앱을 연결하세요."
 
+#: src/OpenRecord.tsx
+msgid "Connect Editor to this collection, then try again."
+msgstr "Editor를 이 컬렉션에 연결하고 다시 시도하세요."
+
 #: src/ConnectApp.tsx
 msgid "Connect management closed"
 msgstr "Connect 관리 종료됨"
@@ -1182,6 +1226,11 @@ msgstr "연결됨"
 msgctxt "Connect interface"
 msgid "Connected"
 msgstr "연결됨"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Connecting to collection…"
+msgstr "컬렉션에 연결하는 중…"
 
 #: src/ConnectApp.tsx
 msgid "Contact the person who operates this mdbase Connect deployment."
@@ -1245,6 +1294,10 @@ msgctxt "Connect interface"
 msgid "Copy link"
 msgstr "링크 복사"
 
+#: src/OpenRecord.tsx
+msgid "Couldn’t check access"
+msgstr "접근 권한을 확인할 수 없습니다"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Couldn’t connect"
@@ -1295,6 +1348,16 @@ msgstr "계정 만들기"
 msgid "Create and maintain timers that run while the app is closed."
 msgstr "애플리케이션을 닫은 후에도 실행되는 타이머를 만들고 관리합니다."
 
+#. placeholder {0}: pairing.connector_name
+#: src/authority-workflows.tsx
+msgid "Create and open {0}"
+msgstr "만들고 {0} 열기"
+
+#: src/authorization-view.tsx
+msgctxt "Application access approval"
+msgid "Create and review access"
+msgstr "만들고 접근 권한 검토"
+
 #: src/authorization-capabilities.ts
 msgid "Create and update record types and apply declared type packs."
 msgstr "레코드 유형을 만들고 업데이트하며 선언된 유형 팩을 적용합니다."
@@ -1318,6 +1381,11 @@ msgstr "레코드 만들기"
 msgid "Create records and add files"
 msgstr "레코드 만들기 및 파일 추가"
 
+#: src/authority-workflows.tsx
+#: src/authorization-view.tsx
+msgid "Create your first collection"
+msgstr "첫 컬렉션 만들기"
+
 #: src/authorization-capabilities.ts
 msgid "Create, change, and delete saved view definitions."
 msgstr "저장된 뷰 정의를 만들고 변경하고 삭제합니다."
@@ -1337,8 +1405,17 @@ msgid "Created, but this browser could not clear its request. Retrying will use 
 msgstr "생성되었지만 이 브라우저에서 요청을 지우지 못했습니다. 다시 시도하면 같은 컬렉션을 사용합니다."
 
 #: src/authorization-view.tsx
+msgid "Creates a plain mdbase collection with a cloud copy, available from any device. You'll review app permissions next."
+msgstr "모든 기기에서 사용할 수 있는 클라우드 사본이 있는 일반 mdbase 컬렉션을 만듭니다. 다음 단계에서 앱 권한을 검토합니다."
+
+#: src/authorization-view.tsx
 msgid "Creates a plain mdbase collection with a cloud copy. App access is still approved separately."
 msgstr "클라우드 사본이 있는 일반 mdbase 컬렉션을 만듭니다. 앱 접근은 따로 승인합니다."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Creates this collection and opens it in {0}."
+msgstr "이 컬렉션을 만들고 {0}에서 엽니다."
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1362,14 +1439,19 @@ msgctxt "Application access approval"
 msgid "Creating…"
 msgstr "만드는 중…"
 
+#: src/authority-workflows.tsx
+msgctxt "Collection connection"
+msgid "Creating…"
+msgstr "만드는 중…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Creating…"
 msgstr "만드는 중…"
 
 #: src/authority-workflows.tsx
-msgid "Creation hasn't finished. Approve continues the same named collection."
-msgstr "생성이 아직 끝나지 않았습니다. 승인하면 이름을 지정한 동일한 컬렉션에서 계속됩니다."
+msgid "Creation hasn't finished. Continuing finishes the same named collection."
+msgstr "생성이 아직 끝나지 않았습니다. 계속하면 이름을 지정한 동일한 컬렉션 생성을 마칩니다."
 
 #: src/AccountManagement.tsx
 msgctxt "Browser session status"
@@ -1389,6 +1471,10 @@ msgstr "현재 비밀번호"
 msgctxt "Color theme"
 msgid "Dark"
 msgstr "어둡게"
+
+#: src/OpenRecord.tsx
+msgid "Default"
+msgstr "기본값"
 
 #: src/ConnectApp.tsx
 msgid "Delete"
@@ -1423,7 +1509,7 @@ msgctxt "Application access approval"
 msgid "delete files"
 msgstr "파일 삭제"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Delete files"
 msgstr "파일 삭제"
@@ -1544,6 +1630,10 @@ msgid "Don't allow"
 msgstr "허용하지 않음"
 
 #: src/ConnectApp.tsx
+msgid "Download your Markdown notes, type definitions, and files as a zip archive."
+msgstr "Markdown 노트, 유형 정의 및 파일을 ZIP 아카이브로 다운로드합니다."
+
+#: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Downloads only"
 msgstr "다운로드 전용"
@@ -1562,6 +1652,7 @@ msgctxt "Application access approval"
 msgid "Edit records and files"
 msgstr "레코드 및 파일 편집"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Editor"
@@ -1679,6 +1770,25 @@ msgstr "고급 정보"
 msgid "Explore apps"
 msgstr "앱 살펴보기"
 
+#. placeholder {0}: collection.name
+#: src/ExportCollectionDialog.tsx
+msgid "Export {0}"
+msgstr "{0} 내보내기"
+
+#. placeholder {0}: collection.name
+#: src/portal-commands.ts
+msgid "Export {0} as zip"
+msgstr "{0}을(를) ZIP으로 내보내기"
+
+#: src/ConnectApp.tsx
+msgid "Export as zip"
+msgstr "ZIP으로 내보내기"
+
+#. placeholder {0}: result.filename
+#: src/ExportCollectionDialog.tsx
+msgid "Exported {0}"
+msgstr "{0}을(를) 내보냈습니다"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Feedback is unavailable"
@@ -1689,6 +1799,7 @@ msgctxt "Connect interface"
 msgid "Feedback unavailable"
 msgstr "피드백 이용 불가"
 
+#: src/authority-workflows.tsx
 #: src/authorization-review.tsx
 msgctxt "Application access approval"
 msgid "File permissions"
@@ -1886,6 +1997,10 @@ msgstr "설치 세부 정보"
 msgid "Installation reference {0}"
 msgstr "설치 참조 번호 {0}"
 
+#: src/OpenRecord.tsx
+msgid "Invalid record link"
+msgstr "잘못된 레코드 링크"
+
 #: src/ConnectApp.tsx
 msgid "Invitation ready"
 msgstr "초대 준비됨"
@@ -1916,6 +2031,11 @@ msgstr "초대받은 사람 코드"
 #: src/auth-view.tsx
 msgid "Join the signup waitlist"
 msgstr "가입 대기 명단에 등록"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Journal"
+msgstr "일기"
 
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
@@ -1975,7 +2095,7 @@ msgstr "밝게"
 msgid "Link your account to an editable record in this collection. Collection access is approved separately."
 msgstr "이 컬렉션에서 내 계정을 편집 가능한 레코드에 연결합니다. 컬렉션 액세스는 별도로 승인됩니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgid "List file names and metadata"
 msgstr "파일 이름 및 메타데이터 목록 보기"
 
@@ -2048,12 +2168,12 @@ msgstr "저장된 뷰 관리"
 msgid "Manage the main copy of {0} and its synced Markdown folders."
 msgstr "{0}의 기본 사본과 동기화된 Markdown 폴더를 관리합니다."
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage timers"
 msgstr "타이머 관리"
 
-#: src/ConnectApp.tsx
+#: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
 msgid "manage types"
 msgstr "유형 관리"
@@ -2120,7 +2240,7 @@ msgstr "mdbase의 다른 앱"
 msgid "More regular updates about new features and improvements."
 msgstr "새 기능과 개선 사항에 관한 정기 소식을 더 자주 받습니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Move and rename files"
 msgstr "파일 이동 및 이름 변경"
@@ -2264,6 +2384,10 @@ msgctxt "Connect interface"
 msgid "No computers match"
 msgstr "일치하는 컴퓨터 없음"
 
+#: src/OpenRecord.tsx
+msgid "No connected app can open this record"
+msgstr "이 레코드를 열 수 있는 연결된 앱이 없습니다"
+
 #: src/ConnectApp.tsx
 msgid "No member seats left"
 msgstr "남은 멤버 자리가 없습니다"
@@ -2306,6 +2430,11 @@ msgstr "아직 연결되지 않음"
 #: src/ConnectApp.tsx
 msgid "Not now"
 msgstr "나중에"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Notes"
+msgstr "노트"
 
 #: src/authorization-view.tsx
 msgid "Nothing is allowed until you review access."
@@ -2372,6 +2501,7 @@ msgstr "기존 컬렉션을 열거나, 삭제 옵션이 있는 경우 소유한 
 
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
 msgid "Open desktop app"
 msgstr "데스크톱 앱 열기"
 
@@ -2434,6 +2564,10 @@ msgstr "이메일의 링크를 다시 열거나 계정 설정에서 이메일 �
 msgid "Open the mdbase Connect desktop app and choose Connect this computer."
 msgstr "mdbase Connect 데스크톱 앱을 열고 '이 컴퓨터 연결'을 선택하세요."
 
+#: src/OpenRecord.tsx
+msgid "Open the original link again or ask for a new one."
+msgstr "원래 링크를 다시 열거나 새 링크를 요청하세요."
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Open this collection in"
@@ -2442,6 +2576,10 @@ msgstr "이 컬렉션을 다음 앱에서 열기"
 #: src/auth-view.tsx
 msgid "Open this through Tailscale"
 msgstr "Tailscale을 통해 열기"
+
+#: src/OpenRecord.tsx
+msgid "Open with…"
+msgstr "다음으로 열기…"
 
 #: src/auth-view.tsx
 msgid "Open your account"
@@ -2619,6 +2757,11 @@ msgstr "비공개 컬렉션 — 키를 이 기기에 보관"
 msgid "Private collection — on your computers"
 msgstr "비공개 컬렉션 — 내 컴퓨터에 저장"
 
+#: src/ConnectApp.tsx
+#: src/ExportCollectionDialog.tsx
+msgid "Private collections stay encrypted on your computers. Open the desktop app on a computer holding this collection to export it."
+msgstr "비공개 컬렉션은 컴퓨터에 암호화된 상태로 유지됩니다. 내보내려면 이 컬렉션이 있는 컴퓨터에서 데스크톱 앱을 여세요."
+
 #: src/AccountManagement.tsx
 msgctxt "Account management"
 msgid "Product updates"
@@ -2628,7 +2771,7 @@ msgstr "제품 소식"
 msgid "Public account creation is temporarily unavailable."
 msgstr "공개 계정 생성을 일시적으로 사용할 수 없습니다."
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Read file contents"
 msgstr "파일 내용 읽기"
@@ -2647,6 +2790,22 @@ msgstr "레코드 및 파일 읽기"
 msgctxt "Application access approval"
 msgid "Read this collection"
 msgstr "이 컬렉션 읽기"
+
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Reading"
+msgstr "독서"
+
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Reading collection files…"
+msgstr "컬렉션 파일을 읽는 중…"
+
+#. placeholder {0}: progress.completed
+#. placeholder {1}: progress.total
+#: src/ExportCollectionDialog.tsx
+msgid "Reading files ({0} of {1})…"
+msgstr "파일을 읽는 중({0}/{1})…"
 
 #: src/ApplicationAccess.tsx
 msgctxt "Connect interface"
@@ -2678,6 +2837,14 @@ msgstr "등록"
 #: src/ConnectApp.tsx
 msgid "Reload Connect"
 msgstr "Connect 새로고침"
+
+#: src/OpenRecord.tsx
+msgid "Remember for manuscripts in this collection"
+msgstr "이 컬렉션의 원고에 이 선택 기억"
+
+#: src/OpenRecord.tsx
+msgid "Remember for records in this collection"
+msgstr "이 컬렉션의 레코드에 이 선택 기억"
 
 #: src/authority-workflows.tsx
 msgid "Reminders are off. You can turn them on in the app by approving reminders again."
@@ -2760,7 +2927,7 @@ msgstr "{0}의 이름을 {1}(으)로 변경했습니다"
 msgid "Renews {renewal}"
 msgstr "{renewal}에 갱신"
 
-#: src/authorization-review.tsx
+#: src/portal-model.ts
 msgctxt "Application access approval"
 msgid "Replace existing files"
 msgstr "기존 파일 교체"
@@ -2806,6 +2973,7 @@ msgstr "이 컬렉션이 저장된 컴퓨터의 데스크톱 앱에서 변경 �
 msgid "Restored {0}."
 msgstr "{0}을(를) 복원했습니다."
 
+#: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Retry creation"
@@ -3132,6 +3300,10 @@ msgstr "공유 코드"
 msgid "Short approval code"
 msgstr "짧은 승인 코드"
 
+#: src/OpenRecord.tsx
+msgid "Sign in"
+msgstr "로그인"
+
 #: src/auth-view.tsx
 msgctxt "Account sign-in"
 msgid "Sign in"
@@ -3149,6 +3321,10 @@ msgstr "컴퓨터에서 로그인"
 msgctxt "Account sign-in"
 msgid "Sign in to continue"
 msgstr "계속하려면 로그인하세요"
+
+#: src/OpenRecord.tsx
+msgid "Sign in to open this record"
+msgstr "로그인하여 레코드 열기"
 
 #: src/auth-view.tsx
 msgid "Sign in, review the request, and return to the app."
@@ -3315,6 +3491,11 @@ msgctxt "Account management"
 msgid "Tailscale identity"
 msgstr "Tailscale 식별 정보"
 
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Tasks"
+msgstr "할 일"
+
 #: src/auth-view.tsx
 msgid "Terms"
 msgstr "약관"
@@ -3365,6 +3546,10 @@ msgstr "이 애플리케이션에서 요청한 컬렉션을 사용할 수 없습
 msgid "the computer holding this collection"
 msgstr "이 컬렉션이 있는 컴퓨터"
 
+#: src/ExportCollectionDialog.tsx
+msgid "The computer holding this collection is offline. Open the desktop app on that computer and try again."
+msgstr "이 컬렉션이 있는 컴퓨터가 오프라인입니다. 해당 컴퓨터에서 데스크톱 앱을 열고 다시 시도하세요."
+
 #. placeholder {0}: collection.detail
 #: src/ConnectApp.tsx
 msgid "The editor can reach this collection through {0}."
@@ -3404,6 +3589,7 @@ msgstr "링크가 유효하지 않거나 만료되었거나 이미 사용되었�
 msgid "The main copy has moved to a computer."
 msgstr "기본 사본이 컴퓨터로 이동했습니다."
 
+#: src/ExportCollectionDialog.tsx
 #: src/portal-model.ts
 msgid "The mdbase Connect app on this computer needs to be updated before you can continue."
 msgstr "계속하려면 이 컴퓨터의 mdbase Connect 앱을 업데이트해야 합니다."
@@ -3508,6 +3694,10 @@ msgstr "이 컬렉션은 {0}을(를) 제공하지 않습니다."
 msgid "This collection is no longer available. Choose a collection again."
 msgstr "이 컬렉션을 더 이상 사용할 수 없습니다. 컬렉션을 다시 선택하세요."
 
+#: src/ExportCollectionDialog.tsx
+msgid "This collection is not available to export right now. Refresh and try again."
+msgstr "지금은 이 컬렉션을 내보낼 수 없습니다. 새로 고친 후 다시 시도하세요."
+
 #: src/authority-workflows.tsx
 msgid "This collection stays on your computer. It can connect when a computer signed in to this account is available."
 msgstr "이 컬렉션은 내 컴퓨터에 남습니다. 이 계정에 로그인한 컴퓨터를 사용할 수 있으면 연결할 수 있습니다."
@@ -3548,6 +3738,10 @@ msgstr "평소보다 오래 걸립니다. 이 페이지를 열어 두세요. 설
 #: src/AccountManagement.tsx
 msgid "This is your only sign-in method."
 msgstr "이 방법이 유일한 로그인 방법입니다."
+
+#: src/OpenRecord.tsx
+msgid "This link doesn’t grant access."
+msgstr "이 링크로는 접근 권한이 부여되지 않습니다."
 
 #: src/AccountManagement.tsx
 msgid "This method is used by the current session."
@@ -3601,7 +3795,9 @@ msgstr "다른 컴퓨터 이름을 입력하세요. 필터링은 접근 권한�
 #: src/authorization-view.tsx
 #: src/ConnectApp.tsx
 #: src/ConnectPrimitives.tsx
+#: src/ExportCollectionDialog.tsx
 #: src/onboarding-view.tsx
+#: src/OpenRecord.tsx
 msgid "Try again"
 msgstr "다시 시도"
 
@@ -3788,6 +3984,7 @@ msgstr "Google로 확인"
 msgid "version {0} or later"
 msgstr "버전 {0} 이상"
 
+#: src/authority-workflows.tsx
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Viewer"
@@ -3797,6 +3994,11 @@ msgstr "열람자"
 msgid "Waiting for mdbase Connect"
 msgstr "mdbase Connect 기다리는 중"
 
+#: src/ExportCollectionDialog.tsx
+msgctxt "Collection export"
+msgid "Waiting for your computer…"
+msgstr "컴퓨터를 기다리는 중…"
+
 #: src/ConnectApp.tsx
 msgctxt "Connect interface"
 msgid "Waiting to sync"
@@ -3805,10 +4007,6 @@ msgstr "동기화 대기 중"
 #: src/authority-workflows.tsx
 msgid "We couldn't confirm collection creation finished. Please try again."
 msgstr "컬렉션 생성이 완료되었는지 확인하지 못했습니다. 다시 시도하세요."
-
-#: src/ConnectApp.tsx
-msgid "We couldn't confirm whether the collection was created. Retrying won't create a second copy."
-msgstr "컬렉션이 만들어졌는지 확인할 수 없습니다. 다시 시도해도 중복으로 만들어지지 않습니다."
 
 #: src/onboarding-view.tsx
 msgid "We couldn't create your collection"
@@ -3854,9 +4052,10 @@ msgctxt "Application access approval"
 msgid "Work with files"
 msgstr "파일 작업"
 
-#: src/authorization-view.tsx
-msgid "Workouts"
-msgstr "운동 기록"
+#: src/portal-model.ts
+msgctxt "Suggested collection name"
+msgid "Writing"
+msgstr "글쓰기"
 
 #: src/authority-workflows.tsx
 msgid "You allowed reminders for the selected collections."
@@ -3865,6 +4064,10 @@ msgstr "선택한 컬렉션의 리마인더를 허용했습니다."
 #: src/authority-workflows.tsx
 msgid "You can close this tab."
 msgstr "이 탭을 닫아도 됩니다."
+
+#: src/authority-workflows.tsx
+msgid "You can rename it or sync it with a folder on your computer later."
+msgstr "나중에 이름을 바꾸거나 컴퓨터의 폴더와 동기화할 수 있습니다."
 
 #: src/AccountManagement.tsx
 msgid "You will need to sign in again to manage your collections."
@@ -3884,8 +4087,8 @@ msgid "Your account has reached its synced collection limit."
 msgstr "계정의 동기화 컬렉션 한도에 도달했습니다."
 
 #: src/collection-quota-copy.generated.ts
-msgid "Your account has reached its synced collection limit. Open an existing collection, delete one you own if Delete is available, or, if you're on the Free plan, upgrade to Plus from your mdbase account page."
-msgstr "계정의 동기화된 컬렉션 수가 한도에 도달했습니다. 기존 컬렉션을 열거나, 삭제 기능을 사용할 수 있다면 소유한 컬렉션을 삭제하거나, Free 요금제를 사용 중이라면 mdbase 계정 페이지에서 Plus로 업그레이드하세요."
+msgid "Your account has reached its synced collection limit. Open an existing collection or delete one you own if Delete is available."
+msgstr "계정의 동기화 컬렉션 수가 한도에 도달했습니다. 기존 컬렉션을 열거나 삭제 옵션이 있는 경우 소유한 컬렉션을 삭제하세요."
 
 #: src/onboarding-view.tsx
 msgid "Your account is ready. Create a collection now, or continue without one."
@@ -3903,9 +4106,22 @@ msgstr "변경 사항이 저장되었지만 계정 세부 정보를 새로고침
 msgid "Your choices are being checked with the collection’s main copy. The app does not have access yet."
 msgstr "선택한 설정을 컬렉션의 기본 사본에서 확인하고 있습니다. 애플리케이션에는 아직 액세스 권한이 없습니다."
 
+#: src/authorization-view.tsx
+#: src/ConnectApp.tsx
+msgid "Your collection may already exist. Retry to finish setting up the same collection."
+msgstr "컬렉션이 이미 생성되었을 수 있습니다. 다시 시도하여 같은 컬렉션의 설정을 마치세요."
+
 #: src/ConnectApp.tsx
 msgid "Your collections were not deleted."
 msgstr "컬렉션은 삭제되지 않았습니다."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer has not approved export access yet. Open the desktop app and try again."
+msgstr "컴퓨터가 아직 내보내기 액세스를 승인하지 않았습니다. 데스크톱 앱을 열고 다시 시도하세요."
+
+#: src/ExportCollectionDialog.tsx
+msgid "Your computer is online, but it is not serving this collection right now. Open the desktop app to check it."
+msgstr "컴퓨터가 온라인이지만 지금은 이 컬렉션을 제공하고 있지 않습니다. 데스크톱 앱을 열어 확인하세요."
 
 #: src/auth-view.tsx
 msgid "Your email is verified. Choose a name and password to finish setting up your account."
@@ -3930,6 +4146,11 @@ msgstr "mdbase 계정이 곧 업그레이드되므로 {app}에서 아직 사용�
 #: src/portal-model.ts
 msgid "Your mdbase account's upgrade was paused, so {app} can't use it yet. Your account and collections still work with your current mdbase apps. Email support@mdbase.dev if you need help."
 msgstr "mdbase 계정 업그레이드가 일시 중지되어 {app}에서 아직 사용할 수 없습니다. 현재 사용하는 mdbase 앱에서 계정과 컬렉션은 계속 작동합니다. 도움이 필요하면 support@mdbase.dev로 이메일을 보내세요."
+
+#. placeholder {0}: literal(pairing.connector_name)
+#: src/authority-workflows.tsx
+msgid "Your notes stay as plain Markdown files with a cloud copy, ready in {0} and other mdbase apps."
+msgstr "노트는 클라우드 사본이 있는 일반 Markdown 파일로 유지되며 {0} 및 다른 mdbase 앱에서 바로 사용할 수 있습니다."
 
 #: src/auth-view.tsx
 msgid "Your other browser sessions have been signed out. This browser is now signed in with the new password."

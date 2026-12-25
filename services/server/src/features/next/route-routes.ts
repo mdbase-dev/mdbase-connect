@@ -228,14 +228,14 @@ export function registerNextRouteRoutes(app: FastifyInstance, options: { db: Dat
     const self = caller.rows[0];
     if (!self) return reply.code(401).send(apiError("invalid_token", "Access token is invalid or expired."));
     const grants = await options.db.query<{
-      grant_id: string; authorization_grant: string; collection: string; display_name: string; operations: string[];
+      grant_id: string; authorization_grant: string; collection: string; display_name: string; operations: string[]; reviewed_file_actions: string[] | null;
       sync: "private" | "cloud_copy" | null; native_sync: "private" | "cloud_copy" | null;
       routable: boolean; native: boolean; superseded: boolean; local: boolean;
     }>(
       `SELECT COALESCE(binding.log_grant_id, g.id) AS grant_id, g.id AS authorization_grant,
               COALESCE(col.local_id::text, hc.id::text, g.next_collection_id::text) AS collection,
               CASE WHEN nc.runtime='next' AND nc.sync IN ('cloud_copy','private') AND nc.left_sync_at IS NULL THEN COALESCE(nc.display_name,'New collection')
-                   ELSE COALESCE(col.display_name, hc.display_name, nc.display_name) END AS display_name, g.operations,
+                   ELSE COALESCE(col.display_name, hc.display_name, nc.display_name) END AS display_name, g.operations, g.reviewed_file_actions,
               nc.sync, (k.grant_id IS NOT NULL AND (nc.runtime IS DISTINCT FROM 'next' OR binding.active = true)) AS routable,
               (g.next_collection_id IS NOT NULL) AS native, g.next_collection_sync AS native_sync,
               (g.collection_id IS NOT NULL) AS local,
@@ -292,6 +292,7 @@ export function registerNextRouteRoutes(app: FastifyInstance, options: { db: Dat
         ...(row.authorization_grant !== row.grant_id ? { authorization_grant: row.authorization_grant } : {}),
         state: row.sync === "cloud_copy" ? "synced" : row.sync === "private" ? "synced_e2e" : "local",
         operations: row.operations,
+        ...(row.reviewed_file_actions ? {reviewed_file_actions:row.reviewed_file_actions} : {}),
         routable: row.routable && !row.superseded && !unmigrated,
         ...(availability ? { availability } : {}),
         ...(role === "owner" || role === "editor" || role === "viewer" ? { role } : {})

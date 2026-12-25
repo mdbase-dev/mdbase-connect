@@ -1,9 +1,11 @@
+import { replaceDocumentFrontmatter } from "./record-source";
 import { describe, expect, it } from "vitest";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import {
   createdBody,
   editableNote,
   folderTree,
+  frontmatterPatch,
   markdownPlainText,
   noteExcerpt,
   noteHeadings,
@@ -19,7 +21,6 @@ import {
   types
 } from "./note";
 import { fieldReferencePatch } from "./field-reference";
-import { frontmatterPatch } from "./draft-recovery";
 import type { NoteDocument, NoteSummary } from "./model";
 
 describe("note editing", () => {
@@ -37,6 +38,16 @@ describe("note editing", () => {
     expect(editable).toEqual({ title: "Heading title", body: "First paragraph.\n", source: { kind: "heading" } });
     expect(persistedBody("Changed", editable.body, editable.source)).toBe("# Changed\n\nFirst paragraph.\n");
   });
+
+  it.each(["# \n\nKeep this paragraph.\n\nTail", "#\t \r\n\r\nKeep this paragraph.\r\n\r\nTail", "#  \nKeep this paragraph."])(
+    "keeps an empty first heading in the body when retitling %j", body => {
+      const note = { ...document({}, body), path: "notes/plain.md" };
+      const draft = editableNote(note);
+      expect(draft).toEqual({ title: "plain", body, source: { kind: "path", title: "plain" } });
+      expect(noteTitle(note)).toBe("plain");
+      expect(persistedBody("Renamed", draft.body, draft.source)).toContain(body);
+    }
+  );
 
   it("shows the filename for a heading-less record without writing it unless retitled", () => {
     const editable = editableNote({ ...document({ title: "Owned by another app" }, ""), path: "tasks/20261012150909.md" });
@@ -139,10 +150,10 @@ describe("collection helpers", () => {
     ]);
   });
 
-  it("creates null removals for persisted property patches", () => {
+  it("keeps removals distinct from null in SDK field patches", () => {
     expect(frontmatterPatch({ keep: 1, remove: true }, { keep: 2, add: "yes" })).toEqual({
       keep: 2,
-      remove: null,
+      remove: undefined,
       add: "yes"
     });
   });
@@ -172,6 +183,7 @@ function document(frontmatter: Record<string, unknown>, body: string, noteTypes:
     frontmatter,
     effectiveFrontmatter: structuredClone(frontmatter),
     body,
+    document: replaceDocumentFrontmatter(body, frontmatter),
     types: noteTypes,
     revision: "rev-1",
     file: { name: "note.md", folder: "Notes", size: 0, mtime: "" }

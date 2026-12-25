@@ -89,13 +89,26 @@ describe("mdbase Claude plugin", () => {
       url: (await read("mcp.json")).mcpServers.mdbase.url
     });
 
-    const packagedIcon = await readFile(new URL(manifest.icon, plugin));
-    expect(packagedIcon.equals(await readFile(new URL("assets/mdbase-app-icon-512.png", repository)))).toBe(true);
+    // The claude-plugin branch carries no images (the directory refuses images
+    // it can't check), so the listing icon is uploaded in the portal instead.
+    expect(manifest).not.toHaveProperty("icon");
     for (const field of ["documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"]) {
       expect(new URL(manifest[field]).protocol).toBe("https:");
     }
     const readme = (await readFile(new URL("README.md", plugin), "utf8")).replace(/```[\s\S]*?```/g, "");
     expect(readme.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(40);
+
+    // The directory's automated review refuses skills that mention downloads,
+    // web addresses or links other than plain [text](target), as it did for
+    // 0.1.3 on 9 December 2026.
+    for (const file of await skillFiles()) {
+      const text = await readFile(file, "utf8");
+      expect(text, file).not.toMatch(/download|https?:\/\/|\[\[|www\./i);
+    }
+    // It refused 0.1.4 too; 0.1.5 went live after the interface skill stopped
+    // writing dotted names such as `file.path`, which read like web addresses.
+    const frontends = await readFile(new URL("skills/mdbase-frontends/SKILL.md", plugin), "utf8");
+    expect(frontends).not.toMatch(/\b[a-z_]+\.[a-z_]+\b/i);
   });
 });
 

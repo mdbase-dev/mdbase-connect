@@ -75,7 +75,7 @@ collection-mode transition documented in
   - `mdbn-hosted-worker` + `runtime/deploy/hosted-worker`: Cloudflare Worker +
     Durable Object hosting Cloud copy replicas over WASM with AWS KMS key
     custody.
-  - `mdbn-log-service` / `mdbn-log-server` / `runtime/deploy/log-service`:
+  - `mdbn-log-service` / `mdbn-log-server` / `runtime/deploy/cloudflare-do`:
     blind shared log service (WASM Durable Object and native server).
   - `mdbn-wasm`, `mdbase`, `mdbase-node`, `mdbase-wasm`: embeddable Rust,
     Node.js, and WASM libraries.
@@ -132,6 +132,9 @@ dependency direction, and quality gates are enforced by
 `pnpm check:architecture` (TypeScript/server boundaries) and
 `cargo xtask arch` (Rust crate boundaries and WASM portability). See
 [code-quality.md](code-quality.md) and [maintainability.md](maintainability.md).
+
+The [npm release line](continuous-sdk-release.md) binds the six SDK, UI,
+translation and protocol package identities to one qualified build and version.
 
 ### TaskNotes setup from a plugin collection
 

@@ -1,3 +1,4 @@
+import { DEADLINE_MS, requestIdentity, requestTimeoutMs, withRequestDeadline } from "./request-deadline.js";
 import { performanceMark } from "./performance-mark.js";
 
 /**
@@ -24,7 +25,7 @@ import { FilesApi } from "./files.js";
 import { recordHistory, recordHistoryParams, recordVersion, recordVersionParams, type HistoryOptions, type RecordHistory, type RecordVersion } from "./history.js";
 import { settleWrite, type Settlement, type SettleOptions } from "./settle.js";
 import { readMany as readManyRecords, queryPages as readQueryPages, type ReadManyOptions } from "./read-helpers.js";
-import {RecordsApi, type Records, type RecordOpenOptions, type RecordLease} from "./records.js";
+import {RecordsApi, type Records, type RecordOpenOptions, type RecordLease, type RecordCheckpointStore} from "./records.js";
 import {executeSavedView, listSavedViews, readSavedViewSource, type ExecuteViewOptions, type ListViewsResult} from "./saved-views.js";
 import {createViewSource, updateViewSource, readViewSourceRecord, type ViewSourceCreateInput, type ViewSourceWriteOptions, type ViewSourceReadOptions} from "./view-sources.js";
 import { contractRecordWire, contractWritePlan, type ContractRecordView, type ContractSelector, type ContractWritePlan } from "./contract-records.js";
@@ -32,6 +33,7 @@ import { contractQueryResult, type ContractQueryOptions, type ContractQueryResul
 import { LiveListener, LiveQueryState, LiveResult } from "./live.js";
 import { RecordSet, type RecordSetOptions } from "./record-set.js";
 import { PRESENCE_FEATURE, PresenceApi } from "./presence.js";
+import { ROOM_FEATURE, ROOM_FILE_FEATURE } from "./records/room.js";
 import { rememberWitness, witnessesFor } from "./witness.js";
 import { API_VERSIONS, isReplicaResponseProblem, problemCodec, schemaToError, Session, withMutation, WriteRefusal } from "./session.js";
 import type { Connector } from "./transport/port.js";
@@ -121,6 +123,10 @@ export interface ClientOptions {
   onWaiting?: (why: MdbaseError) => void;
   /** Where the write ledger persists (default: memory). Web apps get the replica's store. */
   ledger?: WriteLedgerStore;
+  /** Where record drafts persist when `checkpoint.store` names none (default: this browser's
+   * shared IndexedDB store). Web apps get a store of their installation and collection,
+   * erased with it. */
+  drafts?: RecordCheckpointStore;
   signal?: AbortSignal;
 }
 
@@ -291,6 +297,9 @@ export interface UpdateInput {
   body?: string;
   bodyEdits?: BodyEdit[];
   bodyBase?: string;
+  /** The body `bodyBase` names, for a merge against a body the record has
+   * since moved on from. Without it the replica needs to have kept that body. */
+  bodyBaseText?: string;
   /** Opt-in whole-document CAS. */
   ifRevision?: string;
   /**
@@ -357,6 +366,9 @@ export interface WriteOptions {
    * advertise `submit-external-source-v1` (`upgrade_required`).
    */
   source?: MutationSource;
+  /** Makes the one `update` op a room checkpoint carrying these bytes
+   * (`replica-client-api.md` §15). The room module sends it. */
+  room?: Uint8Array;
   signal?: AbortSignal;
 }
 
@@ -632,6 +644,7 @@ export class MdbaseClient {
     private opts: ClientOptions,
     session: Session,
   ) {
+    this.recordSessions = new RecordsApi(this, opts.drafts);
     this.session = session;
     this.collectionId = session.hello.collection;
     this.lastStatus = session.hello.status;
@@ -696,6 +709,10 @@ export class MdbaseClient {
    * This is initial hello only: no application request or unknown write is replayed.
    */
   static async connect(opts: ClientOptions): Promise<MdbaseClient> {
+    return withRequestDeadline(DEADLINE_MS.connect, opts.signal, signal => MdbaseClient.open({ ...opts, signal }));
+  }
+
+  private static async open(opts: ClientOptions): Promise<MdbaseClient> {
     // A next-relay connection keeps its original connector/policy across awaits.
     const nextRelay = usesNextRelayFence(opts.connector);
     if (nextRelay) opts = { ...opts };
@@ -756,7 +773,7 @@ export class MdbaseClient {
       versions: API_VERSIONS,
       clientName: opts.app.name,
       clientVersion: opts.app.version,
-      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
+      features: [...new Set([...(opts.features ?? []), PRESENCE_FEATURE, ROOM_FEATURE, ROOM_FILE_FEATURE, "declared-collection-setup-v1", "file-stream-failure-v1", VALIDATE_PAGE, BASES_DISCOVERY_UNREADABLE, BASES_ROW_PROPERTIES, CONTRACT_QUERY_ORDER, CONTRACT_QUERY_ORDER_MTIME, SUBMIT_EXTERNAL_SOURCE])],
       ...(tz ? { timezone: tz } : {}),
     };
   }
@@ -805,6 +822,10 @@ export class MdbaseClient {
   /** @internal Wait for the next-relay consistency floor (other connectors never wait). */
   async readFence(signal?: AbortSignal): Promise<void> {
     if (!this.fenceReads) return;
+    return withRequestDeadline(DEADLINE_MS.read, signal, bounded => this.waitForReadFence(bounded));
+  }
+
+  private async waitForReadFence(signal: AbortSignal): Promise<void> {
     while (this.readFencedAt !== null) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while the replica catches up");
@@ -861,14 +882,24 @@ export class MdbaseClient {
 
   /** @internal Wait until a session is open (or the client closes); `o.signal` cancels the wait. */
   async ready(o: ReadOptions = {}): Promise<Session> {
-    const signal = o.signal;
+    if (this.session && !this.session.closed && !o.signal?.aborted) return this.session;
+    return withRequestDeadline(DEADLINE_MS.connect, o.signal, signal => this.waitForSession(signal));
+  }
+
+  private async waitForSession(signal: AbortSignal): Promise<Session> {
     for (;;) {
       if (this.linkState === "closed") throw this.linkError ?? mdbaseError("unavailable", "client closed");
       if (this.session && !this.session.closed) return this.session;
       if (signal?.aborted) throw mdbaseError("cancelled", "aborted while reconnecting");
       await new Promise<void>((res) => {
-        this.reconnectWaiters.push(res);
-        signal?.addEventListener("abort", () => res(), { once: true });
+        const wake = () => {
+          signal.removeEventListener("abort", wake);
+          const index = this.reconnectWaiters.indexOf(wake);
+          if (index >= 0) this.reconnectWaiters.splice(index, 1);
+          res();
+        };
+        this.reconnectWaiters.push(wake);
+        signal.addEventListener("abort", wake, { once: true });
       });
     }
   }
@@ -887,6 +918,14 @@ export class MdbaseClient {
     method: string,
     p: CborValue,
     o: { signal?: AbortSignal; codec?: Codec<T>; retry?: boolean } = {},
+  ): Promise<CborValue | Plain<T>> {
+    return withRequestDeadline(requestTimeoutMs(method, p), o.signal,
+      signal => this.callOnSession(method, p, { ...o, signal }), requestIdentity(method, p));
+  }
+
+  private async callOnSession<T>(
+    method: string, p: CborValue,
+    o: { signal: AbortSignal; codec?: Codec<T>; retry?: boolean },
   ): Promise<CborValue | Plain<T>> {
     // Pin the decoder before any route/request await. Observation must use the
     // SAME codec passed to dispatch, not caller options mutated while pending.
@@ -1341,14 +1380,30 @@ export class MdbaseClient {
 
   /**
    * One page of a query, evaluated by the replica (body predicates and links
-   * included, §4). Pass `result.cursor` back as `query.cursor` for the next.
+   * included, §4). Pass `result.cursor` back as `query.cursor` for the next:
+   * more pages follow exactly while there is a cursor, and a page may hold
+   * fewer than `limit` records. A page is empty only when nothing more
+   * matches.
    * `o.include` adds the body and other parts to each record; `o.signal`
    * cancels the read.
    * `o.contract` is not supported by the live replica dispatch. Supplying it
    * returns `invalid_request` with reason `unknown_param`; no contract filter
    * is applied. The option remains encoded unchanged for API compatibility.
    */
-  query(query: Query, o: RecordReadOptions & { contract?: string } = {}): Promise<QueryResult> {
+  async query(query: Query, o: RecordReadOptions & { contract?: string } = {}): Promise<QueryResult> {
+    let result = await this.queryPage(query, o);
+    // A page whose where terms the index cannot answer ends at the request's
+    // source budget, and may have read only records that do not match
+    // (replica-client-api §4): follow its cursor, so one page never answers
+    // "nothing" while matches may follow (connect#2511).
+    while (result.records.length === 0 && result.hasMore === true && result.cursor !== undefined) {
+      o.signal?.throwIfAborted();
+      result = await this.queryPage({ ...query, cursor: result.cursor }, o);
+    }
+    return this.firstQueryResult(result);
+  }
+
+  private queryPage(query: Query, o: RecordReadOptions & { contract?: string }): Promise<QueryResult> {
     return this.call(
       "query",
       params([
@@ -1357,7 +1412,7 @@ export class MdbaseClient {
         [2, o.contract],
       ]),
       { codec: queryResult, retry: true, ...(o.signal ? { signal: o.signal } : {}) },
-    ).then(result => this.firstQueryResult(result));
+    );
   }
 
   private firstQueryResult<T>(result: T): T {
@@ -1551,7 +1606,7 @@ export class MdbaseClient {
   });
 
   /** Shared native record editor leases; no app-specific record index. */
-  private readonly recordSessions = new RecordsApi(this);
+  private readonly recordSessions: RecordsApi;
   readonly records: Records = Object.freeze({open: (ref:RecordRef, options?:RecordOpenOptions):Promise<RecordLease> => this.recordSessions.open(ref,options)});
 
   /** Saved views (§4.3). Source helpers use ordinary record ops/full CAS reads;
@@ -1883,7 +1938,7 @@ export class MdbaseClient {
     const {targets,expected}=captureValidation(o.refs);
     const call = (p: Map<number, CborValue>) => this.call("validate", p, {
       codec: recordValidations, retry: true, ...(signal ? { signal } : {}),
-    });
+    }).catch(error => { signal?.throwIfAborted(); throw error; });
     if (targets !== undefined || !this.hello.features.includes(VALIDATE_PAGE)) {
       const result = await call(params([[0, targets]]));
       signal?.throwIfAborted();
@@ -1976,6 +2031,8 @@ export class MdbaseClient {
       throw new WriteRefusal(mdbaseError("upgrade_required", "This collection's replica does not support external-source submits.", "external_source_unsupported"));
     }
     if (o.intent !== undefined && o.mutationId === undefined) o = { ...o, mutationId: (await intentIds(this.collectionId, o.intent))[0] };
+    // Before the ledger takes the intent: a write that cannot be sent is not one to recover.
+    if (this.closing) throw new WriteRefusal(mdbaseError("unavailable", "client closed"));
     const mutationId = o.mutationId ?? uuidv7();
     const p: SubmitParams = { ops, mutationId };
     if (o.conflictMode) p.conflictMode = o.conflictMode;
@@ -1985,18 +2042,18 @@ export class MdbaseClient {
     if (o.wait) p.wait = o.wait;
     if (o.validation) p.validation = o.validation;
     if (o.source) p.source = o.source;
-    // The ledger holds the intent before the replica can capture it.
-    if (!o.dryRun) {
-      this.startLedger();
-      await this.writeLedger.begin(mutationId, ops);
-    }
-    // Idempotent by mutation ID: safe to resubmit after a dropped link.
+    if (o.room) p.room = o.room;
     let receipt: Receipt;
     try {
-      const receipts = await this.call("submit", submitParams.enc(p), {
-        codec: submitResult,
-        retry: true,
-        ...(o.signal ? { signal: o.signal } : {}),
+      const receipts = await withRequestDeadline(DEADLINE_MS.write, o.signal, async signal => {
+        // Persistence belongs to the same request budget. Its store can settle
+        // late, but an expired intent must never dispatch from that continuation.
+        if (!o.dryRun) {
+          this.startLedger();
+          await this.writeLedger.begin(mutationId, ops);
+          signal.throwIfAborted();
+        }
+        return this.call("submit", submitParams.enc(p), { codec: submitResult, retry: true, signal });
       });
       // One mutation has one receipt.
       if (receipts.length !== 1) throw mdbaseError("internal", "submit answered without exactly one receipt", "invalid_submit_response");
@@ -2006,7 +2063,12 @@ export class MdbaseClient {
       // cancellation and unknown/internal outcomes can follow capture, including
       // when delivered as response problems. A lost earlier attempt also lacks
       // response provenance (see call's retry boundary).
-      if (o.dryRun) throw e;
+      if (o.dryRun) {
+        if (isMdbaseError(e) && (e.code === "cancelled" || e.code === "outcome_unknown")) {
+          throw withMutation(e, "submit", { mutationId });
+        }
+        throw e;
+      }
       if (isReplicaResponseProblem(e) && [
         "invalid_request", "invalid_record", "not_found", "conflict",
         "unauthenticated", "forbidden", "collection_invalid", "rate_limited",
@@ -2069,11 +2131,12 @@ export class MdbaseClient {
     const plan = await this.contractPlan(contract, target, c.patch ? toFmMap(c.patch) : undefined, c.unset, o.signal, c.promote);
     // The body is the record's own, not a contract field: it rides the same op.
     const seen = typeof target === "object" && "frontmatter" in target ? target : plan.id!;
-    const body = this.updateOp(seen, { body: c.body, bodyEdits: c.bodyEdits, bodyBase: c.bodyBase });
+    const body = this.updateOp(seen, { body: c.body, bodyEdits: c.bodyEdits, bodyBase: c.bodyBase, bodyBaseText: c.bodyBaseText });
     const op: Op & { kind: "update" } = { kind: "update", id: plan.id! };
     if (body.body !== undefined) op.body = body.body;
     if (body.bodyEdits) op.bodyEdits = body.bodyEdits;
     if (body.bodyBase !== undefined) op.bodyBase = body.bodyBase;
+    if (body.bodyBaseText !== undefined) op.bodyBaseText = body.bodyBaseText;
     if (plan.patch.size) op.patch = plan.patch;
     if (plan.unset.length) op.unset = plan.unset;
     if (plan.base.length) op.base = plan.base;
@@ -2113,6 +2176,7 @@ export class MdbaseClient {
         if (c.bodyBase) op.bodyBase = c.bodyBase;
       }
     }
+    if (c.bodyBaseText !== undefined && op.bodyBase !== undefined) op.bodyBaseText = c.bodyBaseText;
     if (seen) {
       const base: BaseField[] = [];
       const touched = [...(op.patch?.keys() ?? []), ...(op.unset ?? [])];
@@ -2418,9 +2482,15 @@ export class MdbaseClient {
     this.fenceHandler = handler;
   }
 
-  /** Report the files open in editors (on open, close, dirty change, and after saves). */
+  /**
+   * Report the files open in editors (on every connection, and on open, close,
+   * dirty change, and after saves). A report says what the editors hold now and
+   * replaces the one before it, so it is sent once: when the link drops first
+   * this rejects `unavailable`, and the report to make on the next connection
+   * is a new one.
+   */
   reportFence(open: FenceReportEntry[]): Promise<void> {
-    return this.call("fence_report", fenceReport.enc({ open }), { retry: true }).then(() => {});
+    return this.call("fence_report", fenceReport.enc({ open })).then(() => {});
   }
 }
 

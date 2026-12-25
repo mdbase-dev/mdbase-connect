@@ -516,11 +516,12 @@ describe("bridge scope and session regressions", () => {
     } as unknown as ApplicationPrivateGrants;
     const states: unknown[] = [];
     const controller = new ApplicationPrivateCollections({
+      fileAccess: null,
       declaration: { id: "pending-test" } as MdbaseApplicationDeclaration,
       grants: async () => grants, onChange: () => states.push(controller.state()),
     });
     let failure: unknown;
-    const opening = controller.openCollection(w.collection, { account: "original", installation: "original" }).catch(e => { failure = e; });
+    const opening = controller.openCollection(w.collection, { account: crypto.randomUUID(), installation: crypto.randomUUID() }).catch(e => { failure = e; });
     try {
       await vi.waitFor(() => expect(refused.length).toBe(1));
       expect(controller.state()).toMatchObject({ status: "opening", problem: null });
@@ -667,7 +668,7 @@ describe("bridge scope and session regressions", () => {
     };
     const connector = nextRelayConnector({ next, collection: w.collection, staticKey: generateKeyPair() });
     await expect(connect({ app, connector, reconnect: false, signal: controller.signal })).rejects.toMatchObject({ code: "cancelled" });
-    expect(seen[0]).toBe(controller.signal);
+    expect(seen[0]?.aborted).toBe(true);
     expect(opened).toBe(0);
   });
 

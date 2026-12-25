@@ -30,7 +30,7 @@ export function YourPersonPanel({ gateway, description, canCreate, canEdit, canI
   const [directory, setDirectory] = useState<PeopleDirectory>();
   const [contacts, setContacts] = useState<ContactCandidate[]>([]);
   const [confirmClaimed, setConfirmClaimed] = useState(false);
-  const [conversion, setConversion] = useState<{ path: string; revision: string; patch: JsonObject; typeName: string }>();
+  const [conversion, setConversion] = useState<{ id?: string; path: string; revision: string; patch: JsonObject; typeName: string }>();
   const [path, setPath] = useState("");
   const [typeName, setTypeName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -166,7 +166,7 @@ export function YourPersonPanel({ gateway, description, canCreate, canEdit, canI
         assertCurrent();
         if (fresh.people.some((person) => person.path === path)) throw new Error(t`This record is already a person record. Reload these settings.`);
         const patch = contactPersonPatch(description, record.frontmatter, contact.source, implementation, identity);
-        setConversion({ patch, path, revision: record.revision, typeName: implementation.typeName });
+        setConversion({ patch, path, id: record.id, revision: record.revision, typeName: implementation.typeName });
         return;
       }
       const selected = fresh.people.find((record) => record.path === path);
@@ -179,7 +179,7 @@ export function YourPersonPanel({ gateway, description, canCreate, canEdit, canI
       assertCurrent();
       const record = await gateway.read(path);
       assertCurrent();
-      await gateway.updateProperties(path, identityPatch(record.frontmatter, target, identity), record.revision);
+      await gateway.updateProperties(record, identityPatch(record.frontmatter, target, identity), record.revision);
       if (!lifecycle.current?.signal.aborted) setRevision((value) => value + 1);
     } catch (reason) {
       if (!lifecycle.current?.signal.aborted) setError(reason instanceof Error ? reason.message : t`Could not link this person.`);
@@ -193,7 +193,7 @@ export function YourPersonPanel({ gateway, description, canCreate, canEdit, canI
       assertCurrent();
       await freshUnlinkedDirectory();
       assertCurrent();
-      await gateway.updateProperties(conversion.path, conversion.patch, conversion.revision);
+      await gateway.updateProperties(conversion, conversion.patch, conversion.revision);
       if (!lifecycle.current?.signal.aborted) setRevision((value) => value + 1);
     } catch (reason) {
       if (!lifecycle.current?.signal.aborted) setError(reason instanceof Error ? reason.message : t`Could not convert this contact. Its type may need additional fields or compatible mappings.`);

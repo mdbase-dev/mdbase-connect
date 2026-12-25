@@ -1,5 +1,6 @@
 import { t, plural } from "@lingui/core/macro";
 import { i18n } from "@mdbase-dev/ui/i18n";
+import type { StatusGlyphState } from "@mdbase/connect-ui/status-glyph";
 function missingOpenReason() { return t(i18n)`It failed to open.`; }
 // Presentation of the mdbase daemon's status, collections and app access. Pure, so
 // the wording and grouping are testable without a renderer.
@@ -42,6 +43,7 @@ export interface CloudSetting {
   /** Signed in to an mdbase account. */
   configured: boolean;
   serverUrl: string | null;
+  syncVersions?: { daemon: string; minimum: string };
   online: boolean;
   /** A sign-in waiting for browser approval: the page to open. */
   pairing: string | null;
@@ -51,11 +53,12 @@ export interface CloudSetting {
 }
 
 /** The account part of the daemon's `status`, as sign-in and Settings show it. */
-export function cloudSetting(status: { account: StatusLike["account"] & { server?: string; computer_name?: string } }): CloudSetting {
+export function cloudSetting(status: { readiness?: { binary_version: string }; account: StatusLike["account"] & { server?: string; computer_name?: string; sync_minimum_version?: string } }): CloudSetting {
   const account = status.account;
   return {
     configured: account.signed_in,
     serverUrl: account.server ?? null,
+    ...(status.readiness && account.sync_minimum_version && { syncVersions: { daemon: status.readiness.binary_version, minimum: account.sync_minimum_version } }),
     online: account.online,
     pairing: account.pairing ?? null,
     lastError: account.last_error ?? null,
@@ -92,12 +95,19 @@ interface CollectionLike {
   reason?: string;
   sync?: { pending: number; holds: number; unresolved: number; connection: string; resyncing?: boolean; last_error?: string };
   other_devices_online?: number;
+  approval_loading?: boolean;
   notices?: ReadonlyArray<{ code: string; message: string }>;
 }
 
 export interface CollectionPresentation {
-  mode: string;
+  /** Absent while sync is being turned on: the collection is not synced yet. */
+  mode?: string;
   status: string;
+  /** Drawn beside the status when the collection is anything but simply available. Work in
+   *  progress uses the moving mark: the daemon reports what is left, not a share of the whole. */
+  glyph?: StatusGlyphState;
+  /** Someone has to do something before this collection works normally again. */
+  attention: boolean;
   detail?: string;
   canEnableSync: boolean;
   canResume: boolean;
@@ -129,7 +139,10 @@ const REASONS: Record<string, string> = {
   get joining_sync() { return t(i18n)({ message: "Joining this collection…", context: "Local connection status" }); },
   get detached_sync() { return t(i18n)({ message: "This copy stopped following the collection. Join it again to keep it in sync." }); },
   get adopt_failed() { return t(i18n)({ message: "Turning on sync did not finish. Choose Turn on sync again to continue." }); },
-  get adopting() { return t(i18n)({ message: "Turning on sync: uploading the files in the folder…" }); },
+  get sync_upgrade_required() { return t(i18n)`Update mdbase to resume sync.`; },
+  get adopting() { return t(i18n)({ message: "Uploading the files in the folder. Apps can use this collection when it finishes." }); },
+  get sync_integrity() { return t(i18n)({ message: "Sync stopped after a consistency check. mdbase tries again a few times on its own. Choose Resume to try now." }); },
+  get storage_fault() { return t(i18n)({ message: "Sync stopped because storage on this computer kept failing. Check the disk, free space and keychain, then choose Resume." }); },
   get private_sync_pending() { return t(i18n)({ message: "Turning on Private sync so apps that used this collection keep working. mdbase finishes this on its own; your files are untouched." }); }
 };
 
@@ -138,9 +151,26 @@ function reasonText(reason: string | undefined): string | undefined {
   return Object.hasOwn(REASONS, reason) ? REASONS[reason] : undefined;
 }
 
-export function presentCollection(collection: CollectionLike): CollectionPresentation {
+/** Reasons that clear without the user: mdbase or another app finishes first. */
+const WAITING_REASONS = new Set(["runtime_pending", "joining_sync", "collection_policy_required", "hosted_elsewhere"]);
+
+/** Notices about the last failed sync setup; the folder needs a recheck before another attempt. */
+export function isSyncSetupNotice(notice: { code: string }): boolean {
+  return notice.code === "resource_ingest_deferred" || notice.code === "resource_ingest_paths_omitted";
+}
+
+/** `running` is false when the daemon does not answer, so its last snapshot says nothing about now. */
+export function presentCollection(collection: CollectionLike, running = true): CollectionPresentation {
   const holds = collection.sync?.holds ?? 0;
+  if (!running) {
+    return {
+      mode: MODES[collection.mode] ?? collection.mode,
+      status: t(i18n)({ message: "Not running", context: "Local connection status" }),
+      attention: false, canEnableSync: false, canResume: false, paused: collection.state === "paused", holds: 0
+    };
+  }
   const base = {
+    attention: false,
     mode: MODES[collection.mode] ?? collection.mode,
     canEnableSync: collection.mode === "local" && collection.state === "ready",
     // A collection stopped by a sync consistency check reopens on its own; Resume retries it now.
@@ -151,48 +181,68 @@ export function presentCollection(collection: CollectionLike): CollectionPresent
     holds
   };
   if (collection.reason === "collection_deleted") {
-    return { ...base, mode: t(i18n)`Sync stopped`, status: t(i18n)`Collection deleted`, detail: t(i18n)`This collection was deleted by its owner. Your local files are untouched. Choose Remove to remove its local registration.`, canEnableSync: false };
+    return { ...base, mode: t(i18n)`Sync stopped`, status: t(i18n)`Collection deleted`, glyph: "attention", attention: true, detail: t(i18n)`This collection was deleted by its owner. Your local files are untouched. Choose Remove to remove its local registration.`, canEnableSync: false };
   }
   const pendingText = collection.sync && collection.sync.pending > 0 ? t(i18n)`${plural(collection.sync.pending, { one: "# change to sync", other: "# changes to sync" })}` : undefined;
   switch (collection.state) {
     case "paused":
       // Taken over from mdbase Connect: an interrupted turn-on of Private sync, retried automatically.
       if (collection.reason === "private_sync_pending") {
-        return { ...base, status: t(i18n)`Turning on Private sync…`, detail: reasonText(collection.reason) };
+        return { ...base, status: t(i18n)`Turning on Private sync…`, glyph: "connecting", detail: reasonText(collection.reason) };
       }
-      return { ...base, status: t(i18n)`Paused`, detail: collection.mode === "local"
-        ? t(i18n)`Resume this collection to check its files before turning on sync.`
-        : t(i18n)`Apps cannot use it until you resume it.` };
+      return { ...base, status: t(i18n)`Paused`, glyph: "paused", detail: collection.mode !== "local"
+        ? t(i18n)`It does not sync, and apps cannot use it, until you resume it.`
+        : collection.notices?.some(isSyncSetupNotice)
+          ? t(i18n)`Resume this collection to check its files before turning on sync.`
+          : t(i18n)`Apps cannot use it until you resume it.` };
     case "opening":
-      return { ...base, status: t(i18n)`Opening…`, detail: pendingText ?? reasonText(collection.reason) };
+      if (collection.reason === "adopting") {
+        return { ...base, mode: undefined, status: t(i18n)({ message: "Turning on sync…", context: "Local connection status" }), glyph: "connecting", detail: [pendingText, reasonText(collection.reason)].filter(Boolean).join(" · ") };
+      }
+      if (collection.sync?.last_error === "waiting_for_key" && !collection.approval_loading) {
+        return { ...base, status: t(i18n)({ message: "Waiting for approval", context: "Local connection status" }), glyph: "attention", attention: true };
+      }
+      return { ...base, status: t(i18n)`Opening…`, glyph: "connecting", detail: pendingText ?? reasonText(collection.reason) };
     case "moving":
-      return { ...base, status: t(i18n)`Changing sync…`, detail: t(i18n)`Apps keep working while the change finishes.` };
-    case "unavailable":
-      return { ...base, status: t(i18n)`Unavailable`, detail: reasonText(collection.reason) };
+      return { ...base, status: t(i18n)`Changing sync…`, glyph: "connecting", detail: t(i18n)`Apps keep working while the change finishes.` };
+    case "unavailable": {
+      const offline = collection.reason === "sync_unreachable";
+      const waiting = WAITING_REASONS.has(collection.reason ?? "");
+      return { ...base, status: t(i18n)`Unavailable`, glyph: offline ? "offline" : waiting ? "idle" : "attention", attention: !offline && !waiting, detail: reasonText(collection.reason) };
+    }
     case "failed": {
       // The daemon owns the recovery instructions, including the manual rejoin
       // boundary. Keep its notice intact through the existing status projection.
-      const recovery = collection.reason === "sync_revoked" || collection.reason === "storage_fault"
+      const recovery = collection.reason === "adopt_failed" || collection.reason === "sync_revoked"
         ? collection.notices?.find((notice) => notice.code === collection.reason)?.message
         : undefined;
-      return { ...base, status: t(i18n)`Stopped`, detail: t(i18n)`${recovery ?? reasonText(collection.reason) ?? missingOpenReason()} Your files are untouched.` };
+      return { ...base, status: t(i18n)`Stopped`, glyph: "attention", attention: true, detail: t(i18n)`${recovery ?? reasonText(collection.reason) ?? missingOpenReason()} Your files are untouched.` };
     }
     default:
       break;
   }
   const sync = collection.sync;
   if (collection.mode === "local" || !sync) {
-    return { ...base, status: t(i18n)({ message: "Ready", context: "Local connection status" }), detail: holds > 0 ? t(i18n)`${plural(holds, { one: "# file is waiting for you", other: "# files are waiting for you" })}` : undefined };
+    return { ...base, ...(holds > 0
+      ? { status: t(i18n)({ message: "Needs review", context: "Local connection status" }), glyph: "attention" as const, attention: true }
+      : { status: t(i18n)({ message: "Ready", context: "Local connection status" }) }), detail: holds > 0 ? t(i18n)`${plural(holds, { one: "# file is waiting for you", other: "# files are waiting for you" })}` : undefined };
   }
   const waiting: string[] = [];
   if (pendingText) waiting.push(pendingText);
   if (holds > 0) waiting.push(t(i18n)`${plural(holds, { one: "# file waiting for you", other: "# files waiting for you" })}`);
   if (sync.unresolved > 0) waiting.push(t(i18n)`${plural(sync.unresolved, { one: "# unresolved conflict", other: "# unresolved conflicts" })}`);
   if (sync.last_error) waiting.push(reasonText(sync.last_error) ?? t(i18n)`Sync needs attention.`);
-  const status = sync.resyncing ? t(i18n)({ message: "Catching up…", context: "Local connection status" })
-    : sync.connection === "online" ? (sync.pending > 0 ? t(i18n)({ message: "Syncing…", context: "Local connection status" }) : t(i18n)({ message: "Up to date", context: "Local connection status" }))
-      : sync.connection === "connecting" ? t(i18n)({ message: "Connecting…", context: "Local connection status" }) : t(i18n)({ message: "Offline", context: "Local connection status" });
-  return { ...base, status, detail: waiting.join(" · ") || undefined };
+  const review = holds > 0 || sync.unresolved > 0;
+  const attention = review || Boolean(sync.last_error);
+  // Work in progress and a lost connection come first; "Up to date" only when nothing is left to do.
+  const [status, glyph]: [string, StatusGlyphState | undefined] = sync.connection === "connecting" ? [t(i18n)({ message: "Connecting…", context: "Local connection status" }), "connecting"]
+    : sync.connection !== "online" ? [t(i18n)({ message: "Offline", context: "Local connection status" }), "offline"]
+      : sync.resyncing ? [t(i18n)({ message: "Catching up…", context: "Local connection status" }), "connecting"]
+        : sync.pending > 0 ? [t(i18n)({ message: "Syncing…", context: "Local connection status" }), "connecting"]
+          : review ? [t(i18n)({ message: "Needs review", context: "Local connection status" }), "attention"]
+            : sync.last_error ? [t(i18n)({ message: "Needs attention", context: "Local connection status" }), "attention"]
+              : [t(i18n)({ message: "Up to date", context: "Local connection status" }), undefined];
+  return { ...base, status, ...(glyph && { glyph }), attention, detail: waiting.join(" · ") || undefined };
 }
 
 interface EntryLike {

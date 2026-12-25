@@ -21,7 +21,6 @@ const buildId = buildIdentity(process.env.MDBASE_EDITOR_BUILD_ID ?? process.env.
 export default defineConfig(({ mode }) => ({
   // Explicit public fixture configuration; remote builds deliberately exclude .env files.
   define: { "import.meta.env.MDBASE_EDITOR_DIRECT_ORIGIN": JSON.stringify(editorDirectOrigin(process.env.MDBASE_EDITOR_DIRECT_ORIGIN) ?? null), ...(mode === "e2e" ? {
-    "import.meta.env.VITE_MDBASE_EDITOR_DEMO": JSON.stringify("1"),
     "import.meta.env.VITE_MDBASE_FEEDBACK_URL": JSON.stringify("http://127.0.0.1:8790/v1/feedback")
   } : {}) },
   base: basePath,
@@ -55,7 +54,7 @@ export default defineConfig(({ mode }) => ({
     // CSP allows fonts only from 'self', so never inline one (KaTeX has fonts under the 4 KB default) as a data: URL.
     assetsInlineLimit: (file) => /\.(woff2?|ttf|otf)$/.test(file) ? false : undefined,
     rolldownOptions: {
-      ...(mode === "e2e" ? { input: ["index.html", "tests/fixtures/editor-regressions.html"] } : {}),
+      ...(mode === "e2e" ? { input: ["index.html", "tests/fixtures/editor-regressions.html", "tests/fixtures/seed.html"] } : {}),
       output: {
         entryFileNames: `assets/[name]-[hash]-${buildId}.js`,
         chunkFileNames: `assets/[name]-[hash]-${buildId}.js`

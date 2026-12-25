@@ -4,6 +4,7 @@ import { useLingui } from "@lingui/react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createMdbase, type Mdbase, type MdbaseApplicationDeclaration, type MdbaseClient } from "@mdbase-dev/sdk";
 import { CollectionGate, CollectionProblem, CollectionSwitcher, defaultCollectionCopy, type CollectionSection, type CollectionSectionItem, type CollectionSectionItemAction, type CollectionView } from "@mdbase-dev/ui/collections";
+import { parseRecordLink } from "../../portal/src/record-link";
 import { OpeningScreen } from "./LoadingScreens";
 import { FeedbackButton } from "@mdbase-dev/ui/feedback";
 import { describeError } from "@mdbase-dev/sdk/describe";
@@ -81,6 +82,9 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   const recheckingReadiness = useReadinessRecheck(sdk, readinessConnection);
   const waiting = snapshot.phase.kind === "problem" && privateWaitReason(snapshot.phase.problem.key);
   const waitingHeading = waiting ? t`Waiting for your computer to serve this collection` : undefined;
+  const gateCopy = waitingHeading ? { problemHeading: waitingHeading, problemHeadingUnnamed: waitingHeading }
+    : snapshot.signIn?.state !== "paired" ? { unsyncedConnect: t({ message: "Sign in to sync", context: "Browser-only work action" }) }
+    : undefined;
   const developerMessage = problem?.developerMessage ?? null;
   useEffect(() => { if (developerMessage) console.warn(t`mdbase editor: ${developerMessage}`); }, [developerMessage]);
   const priv = usePrivateSection(sdk, privates);
@@ -95,7 +99,7 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
     variant="full" allowPrivate={false} className="editor-collection-switcher" sections={sections} onBeforeLeave={onBeforeLeave}
     signedOutExtra={directEntry} />;
   const extraActions = (view: CollectionView) => <>
-    <a className="mdbase-button" href={editorPortalUrl() ?? configuredConnectServerUrl}><Trans>Back to mdbase Connect</Trans></a>
+    <a className="mdbase-collections-link" href={editorPortalUrl() ?? configuredConnectServerUrl}><Trans>Back to mdbase Connect</Trans></a>
     {priv.section && view.kind === "choosing" && <button type="button" className="mdbase-button" onClick={priv.add}><Trans>Add a Private collection</Trans></button>}
     {priv.problem && <p className="editor-private-problem" role="alert">{priv.problem}</p>}
     <FeedbackButton />
@@ -114,7 +118,7 @@ export function SdkEditorRoot({ sdk, renderNative, onFeedbackContext, privateCol
   // those lines above the editor without pushing it past the viewport.
   return <div className="editor-collection-frame">
     <CollectionGate mdbase={sdk} app={editorCollectionApp} allowPrivate={false} allowDelete unsynced extraActions={extraActions} sections={sections}
-      copy={waitingHeading ? { problemHeading: waitingHeading, problemHeadingUnnamed: waitingHeading } : undefined}
+      copy={gateCopy}
       renderAppCollection={() => priv.scope && <NativeScopeView key={priv.scope.connection.generation} application={priv.scope.actions}
         connection={priv.scope.connection} declaration={declaration} switcher={switcher} renderNative={renderNative} onFeedbackContext={onFeedbackContext} />}>
       {(connection) => {
@@ -381,5 +385,35 @@ function NativeScopeView({ application, connection, declaration, switcher, rende
   const opening = <OpeningScreen />;
   if (!view || view.client !== client) return opening;
   if (renderNative) return renderNative(view.scope);
-  return <Suspense fallback={opening}><EditorApp gateway={view.scope.gateway} collectionSwitcher={switcher} onFeedbackContext={onFeedbackContext} /></Suspense>;
+  return <Suspense fallback={opening}><LinkedEditor scope={view.scope} switcher={switcher} onFeedbackContext={onFeedbackContext} /></Suspense>;
+}
+
+/** Resolve through this ready connection only. Use the ID again for the lease,
+ * even if another note takes this path between the lookup and the open. */
+function LinkedEditor({ scope, switcher, onFeedbackContext }: {
+  scope: EditorNativeScope; switcher: EditorCollectionSwitcher; onFeedbackContext: SdkEditorRootProps["onFeedbackContext"];
+}) {
+  const [hash] = useState(location.hash);
+  const requested = new URLSearchParams(hash.slice(1)).has("record");
+  const [note, setNote] = useState<{ path: string; id: string } | null>();
+  useEffect(() => {
+    if (!requested) return;
+    const link = parseRecordLink(hash);
+    const { connection } = scope;
+    if (!link || link.collection !== connection.id) { setNote(null); return; }
+    const controller = new AbortController();
+    connection.records.find(link.id, { signal: controller.signal }).then(record => {
+      if (controller.signal.aborted || !connection.isCurrent()) return;
+      if (record?.id !== link.id) { setNote(null); return; }
+      history.replaceState(history.state, "", location.pathname + location.search);
+      setNote({ path: record.path, id: record.id });
+    }, () => { if (!controller.signal.aborted) setNote(null); });
+    return () => controller.abort();
+  }, [hash, requested, scope]);
+  if (note === null) return <EditorEntryPage title={t`Couldn’t open this record`}>
+    <Trans>Check your connection and collection access. The record may have been deleted.</Trans>{" "}
+    <button className="mdbase-button" onClick={() => location.reload()}><Trans>Try again</Trans></button>
+  </EditorEntryPage>;
+  if (requested && !note) return <OpeningScreen />;
+  return <EditorApp gateway={scope.gateway} collectionSwitcher={switcher} onFeedbackContext={onFeedbackContext} linkedNote={note} />;
 }

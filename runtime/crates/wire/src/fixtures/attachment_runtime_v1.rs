@@ -27,6 +27,7 @@ pub(super) fn runtime_mutation() -> r::Mutation {
     v.room = Some(RoomCheckpoint {
         stream: b16(DEVICE),
         state: b32(0x77),
+        data: None,
     });
     v
 }

@@ -6,7 +6,7 @@ import { clock } from "./review/scenarios.mjs";
 const { AxeBuilder } = createRequire(new URL("../../editor/package.json", import.meta.url))("@axe-core/playwright");
 const endpoint = "**/v1/account/collections";
 const name = "Field notes for next season";
-const retryCopy = "We couldn't confirm whether the collection was created. Retrying won't create a second copy.";
+const retryCopy = "Your collection may already exist. Retry to finish setting up the same collection.";
 
 async function openCreation(page: Page) {
   await page.getByRole("button", { name: "Add collection", exact: true }).click();
@@ -93,6 +93,8 @@ for (const failure of ["server error", "network loss", "timeout"] as const) {
       await expect(retry).toBeFocused();
       await retry.press("Enter");
       await expect(dialog).toBeHidden();
+      await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "Collections", exact: true }).click();
       await expect(page.getByRole("link", { name, exact: true })).toHaveCount(1);
       expect(requests).toHaveLength(2);
       expect(requests[1]).toEqual(requests[0]);
@@ -119,4 +121,36 @@ test("an immutable request conflict directs the user back to their collections",
   await page.getByRole("button", { name: "Add collection", exact: true }).click();
   await dialog.getByRole("button", { name: /^New collection/ }).click();
   await expect(dialog.getByRole("textbox", { name: "Collection name" })).toHaveValue("");
+});
+
+test("Retry in tab A reuses the creation completed by tab B", async ({ page, context }) => {
+  const requests: Array<{ request_id: string }> = [];
+  await context.route(endpoint, async route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length > 1) return route.continue();
+    const committed = await route.fetch();
+    expect(committed.ok()).toBe(true);
+    await route.fulfill({ status: 503, json: { error: { code: "busy" } } });
+  });
+  await openScenario(page, "typical-account");
+  const first = await openCreation(page);
+  await first.getByRole("button", { name: "Create", exact: true }).click();
+  const retry = first.getByRole("button", { name: "Retry creation" });
+  await expect(retry).toBeEnabled();
+
+  const other = await context.newPage();
+  await other.goto("/collections");
+  await other.getByRole("button", { name: "Add collection", exact: true }).click();
+  await other.getByRole("button", { name: "Retry creation" }).click();
+  await expect(other.getByRole("dialog", { name: "Add collection" })).toBeHidden();
+  await expect(other.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  await other.getByRole("link", { name: "Collections", exact: true }).click();
+  await expect(other.getByRole("link", { name, exact: true })).toHaveCount(1);
+
+  await retry.click();
+  await expect(first).toBeHidden();
+  expect(requests.map(request => request.request_id)).toEqual(Array(3).fill(requests[0].request_id));
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Collections", exact: true }).click();
+  await expect(page.getByRole("link", { name, exact: true })).toHaveCount(1);
 });

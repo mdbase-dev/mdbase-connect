@@ -85,7 +85,7 @@ test("only the distinct initialization route drives the log confirmation barrier
   let outcome = 0;
   const calls = [];
   const engine = {
-    refresh() {}, requestHead() {},
+    tick() {}, refresh() {}, requestHead() {},
     initializeCollection(request, timezone, start) {
       assert.equal(request, requestId);
       assert.equal(timezone, "UTC");
@@ -150,7 +150,7 @@ test("failed cold reopen cannot push an existing alarm into the future", async (
 test("socket-free hosted and escrow alarms reopen, refresh and reschedule", async () => {
   for (const escrow of [false, true]) {
     const { o, data, alarm } = object(escrow); data.set("service-collection", collection);
-    const calls = []; const engine = { tick(_now, afterOpen) { assert.equal(afterOpen, true); calls.push("tick"); }, refresh() { calls.push("refresh"); }, nextWakeup() { return null; }, installStatus() { return null; }, snapshotDeclined() { return false; } };
+    const calls = []; const engine = { appliedHead: () => "0", tick(_now, afterOpen) { assert.equal(afterOpen, true); calls.push("tick"); }, refresh() { calls.push("refresh"); }, nextWakeup() { return null; }, installStatus() { return null; }, snapshotDeclined() { return false; } };
     o.ready = async (id) => { assert.equal(id, collection); calls.push("reopen"); o.collection = id; o.engine = engine; return engine; };
     o.sync = async () => { calls.push("sync"); await o.ctx.storage.setAlarm(Date.now() + 30_000); };
     await o.alarm();
@@ -189,7 +189,7 @@ test("stale engine cannot reschedule after awaiting the persisted alarm", async 
 });
 test("existing escrow collection key still reopens", async () => {
   const { o, data } = object(true); data.set("escrow-collection", collection);
-  o.ready = async (id) => { assert.equal(id, collection); o.collection = id; o.engine = { tick() {}, refresh() {} }; };
+  o.ready = async (id) => { assert.equal(id, collection); o.collection = id; o.engine = { appliedHead: () => "0", tick() {}, refresh() {} }; };
   o.sync = async () => {};
   await o.alarm();
 });

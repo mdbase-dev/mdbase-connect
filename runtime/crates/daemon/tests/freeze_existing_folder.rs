@@ -278,3 +278,461 @@ async fn freeze_drains_captured_changes_before_building_the_sync_base() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_folder_with_more_than_64_definitions_loads_all_and_freezes() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("many-defs-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_contracts")).unwrap();
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::create_dir_all(folder.join("notes")).unwrap();
+    std::fs::write(
+        folder.join("mdbase.yaml"),
+        "spec_version: 0.3.0\nsettings:\n  types_folder: _types\n  record_extensions:\n    - md\n    - base\n",
+    )
+    .unwrap();
+    for i in 0..40 {
+        std::fs::write(
+            folder.join(format!("_contracts/example.c{i:02}.md")),
+            format!(
+                "---\nkind: mdbase.contract\nid: example.c{i:02}\nversion: 1.0.0\ncontract_type: record\nrecord_schema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..31 {
+        std::fs::write(
+            folder.join(format!("_types/t{i:02}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:02}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..4 {
+        std::fs::write(
+            folder.join(format!("_types/old-{i}.md.bak")),
+            "backup copy\n",
+        )
+        .unwrap();
+    }
+    for i in 0..2000 {
+        let ext = if i % 10 == 0 { "base" } else { "md" };
+        std::fs::write(folder.join(format!("notes/note-{i:04}.{ext}")), "hello\n").unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let (_, notices) = tokio::time::timeout(std::time::Duration::from_secs(10), rt.telemetry())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !notices.iter().any(|n| n.code == "resource_ingest_deferred"),
+        "76 definition files must not defer: {notices:?}"
+    );
+    let frozen = tokio::time::timeout(std::time::Duration::from_secs(30), rt.freeze())
+        .await
+        .unwrap()
+        .expect("fresh folder with >64 definition files must freeze for sync enable");
+    assert_eq!(frozen.inventory.1.len(), 76);
+    assert_eq!(frozen.inventory.0.len(), 2000);
+    assert_eq!((frozen.holds, frozen.unresolved), (0, 0));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freeze_over_resource_inventory_limit_reports_explicit_inventory_limit() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("over-inv-defs-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
+    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let (_, notices) = tokio::time::timeout(std::time::Duration::from_secs(15), rt.telemetry())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        notices.iter().any(|n| {
+            n.code == "resource_ingest_deferred"
+                && n.message == mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT
+        }),
+        "live status notice must name the 1,024-file inventory limit: {notices:?}"
+    );
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+        .await
+        .unwrap()
+        .expect_err("over-limit definition inventory must refuse freeze")
+        .expect("over-limit refusal must retain failure diagnostic");
+    assert_eq!(
+        failure.cause,
+        Some(mdbn_daemon::sync_failure::Cause::ResourceIngestInventoryLimit)
+    );
+    assert_eq!(
+        failure.stage,
+        mdbn_daemon::sync_failure::Stage::ResourceIngestion
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+static LARGE_CATALOG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_registration_with_1024_definitions_and_notes_bootstraps_and_reaches_ready() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fresh-1024-defs-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    std::fs::create_dir_all(folder.join("notes")).unwrap();
+    for i in 0..mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    for i in 0..200 {
+        std::fs::write(
+            folder.join(format!("notes/n{i:03}.md")),
+            format!("---\ntype: t{i:04}\ntitle: Note {i}\n---\nbody\n"),
+        )
+        .unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder,
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        let (counters, notices) =
+            tokio::time::timeout(std::time::Duration::from_secs(60), rt.telemetry())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            !notices.iter().any(|n| n.code == "resource_ingest_deferred"),
+            "1,024-definition folder must bootstrap without resource deferral: {notices:?}"
+        );
+        let records = counters
+            .confirmed_record_digest
+            .as_ref()
+            .map(|d| d.records)
+            .unwrap_or(0);
+        if counters.pending == 0 {
+            assert_eq!(
+                records, 200,
+                "telemetry reported pending == 0 before all 200 notes indexed: {counters:?}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "1,024-definition folder did not finish indexing promptly: records={records}, pending={}",
+            counters.pending
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let frozen = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+        .await
+        .unwrap()
+        .expect("1,024-definition folder must freeze cleanly");
+    assert_eq!(
+        frozen.inventory.1.len(),
+        mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
+    );
+    assert_eq!(frozen.inventory.0.len(), 200);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_reduction_from_over_inventory_limit_recovers_catalog_and_all_notes_promptly() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
+    for remove_head in [false, true] {
+        let label = if remove_head { "head" } else { "tail" };
+        let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("recover-over-inv-{label}-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let folder = root.join("source");
+        std::fs::create_dir_all(folder.join("_types")).unwrap();
+        let notes_dir = if remove_head { "Anotes" } else { "notes" };
+        std::fs::create_dir_all(folder.join(notes_dir)).unwrap();
+        std::fs::write(folder.join("mdbase.yaml"), "spec_version: 0.3.0\n").unwrap();
+        for i in 0..1_100 {
+            std::fs::write(
+                folder.join(format!("_types/t{i:04}.md")),
+                format!(
+                    "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+                ),
+            )
+            .unwrap();
+        }
+        for i in 0..200 {
+            let type_idx = if remove_head { 900 + i } else { i };
+            std::fs::write(
+                folder.join(format!("{notes_dir}/n{i:03}.md")),
+                format!("---\ntype: t{type_idx:04}\ntitle: Note {i}\n---\nbody\n"),
+            )
+            .unwrap();
+        }
+        let rt = Runtime::open(
+            RuntimeConfig {
+                collection: [1; 16],
+                replica_id: [2; 16],
+                device_id: [3; 16],
+                root: folder.clone(),
+                private_dir: root.join("state"),
+                adopt: None,
+                id_hints: vec![],
+                computer_name: None,
+                sync: None,
+            },
+            DeviceSecrets {
+                sign_sk: [4; 32],
+                kem_sk: [5; 32],
+            },
+            Box::new(NoAuthority),
+            Default::default(),
+        )
+        .unwrap();
+        let (counters, notices) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), rt.telemetry())
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(
+            notices.iter().any(|n| {
+                n.code == "resource_ingest_deferred"
+                    && n.message == mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT
+            }),
+            "expected initial inventory-limit deferral notice ({label}): {notices:?}"
+        );
+        assert_eq!(
+            counters.confirmed_record_digest.as_ref().map(|d| d.records),
+            Some(0)
+        );
+
+        let removed_range = if remove_head { 0..120 } else { 980..1_100 };
+        for i in removed_range {
+            std::fs::remove_file(folder.join(format!("_types/t{i:04}.md"))).unwrap();
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        let mut cleared_at = None;
+        loop {
+            let (counters, notices) =
+                tokio::time::timeout(std::time::Duration::from_secs(60), rt.telemetry())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let deferred = notices.iter().any(|n| n.code == "resource_ingest_deferred");
+            let records = counters
+                .confirmed_record_digest
+                .as_ref()
+                .map(|d| d.records)
+                .unwrap_or(0);
+            if !deferred {
+                let started = *cleared_at.get_or_insert_with(tokio::time::Instant::now);
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(15),
+                    "deferred notes failed to drain promptly ({label}): records={records}, pending={}",
+                    counters.pending
+                );
+            }
+            if !deferred && counters.pending == 0 {
+                assert_eq!(
+                    records, 200,
+                    "telemetry reported pending == 0 before all 200 notes indexed ({label}): {counters:?}"
+                );
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for live reduction recovery ({label}): records={records}, pending={}, notices={notices:?}",
+                counters.pending
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        let frozen = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+            .await
+            .unwrap()
+            .expect("recovered folder must freeze cleanly");
+        assert_eq!(frozen.inventory.1.len(), 981);
+        assert_eq!(frozen.inventory.0.len(), 200);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_over_inventory_limit_resource_clears_deferral_notice() {
+    let _guard = LARGE_CATALOG_TEST.lock().await;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("clear-over-inv-notice-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let folder = root.join("source");
+    std::fs::create_dir_all(folder.join("_types")).unwrap();
+    for i in 0..900 {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    let rt = Runtime::open(
+        RuntimeConfig {
+            collection: [1; 16],
+            replica_id: [2; 16],
+            device_id: [3; 16],
+            root: folder.clone(),
+            private_dir: root.join("state"),
+            adopt: None,
+            id_hints: vec![],
+            computer_name: None,
+            sync: None,
+        },
+        DeviceSecrets {
+            sign_sk: [4; 32],
+            kem_sk: [5; 32],
+        },
+        Box::new(NoAuthority),
+        Default::default(),
+    )
+    .unwrap();
+    // Grow cleanly to 1,024 resources (the exact inventory limit).
+    for i in 900..1_024 {
+        std::fs::write(
+            folder.join(format!("_types/t{i:04}.md")),
+            format!(
+                "---\nkind: mdbase.type\nname: t{i:04}\nschema:\n  dialect: json-schema-2020-12\n  value: {{type: object}}\n---\n"
+            ),
+        )
+        .unwrap();
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(inv) = rt.inventory().await
+            && inv.1.len() == 1_024
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Add the 1,025th type: inventory-limit deferral notice must appear.
+    let extra = folder.join("_types/t1024.md");
+    std::fs::write(
+        &extra,
+        "---\nkind: mdbase.type\nname: t1024\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n",
+    )
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (_, notices) = rt.telemetry().await.unwrap();
+        if notices.iter().any(|n| {
+            n.code == "resource_ingest_deferred"
+                && n.message == mdbn_replica::RESOURCE_INGEST_INVENTORY_LIMIT
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected inventory-limit deferral after adding 1,025th type: {notices:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Remove the 1,025th type: the deferral notice must clear automatically.
+    std::fs::remove_file(&extra).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (_, notices) = rt.telemetry().await.unwrap();
+        if !notices.iter().any(|n| n.code == "resource_ingest_deferred") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stale inventory-limit notice did not clear after removing 1,025th type: {notices:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let frozen = tokio::time::timeout(std::time::Duration::from_secs(15), rt.freeze())
+        .await
+        .unwrap()
+        .expect("1,024-type folder must freeze cleanly after removing 1,025th type");
+    assert_eq!(frozen.inventory.1.len(), 1_024);
+    std::fs::remove_dir_all(root).unwrap();
+}

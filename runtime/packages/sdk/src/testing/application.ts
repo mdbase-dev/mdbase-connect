@@ -215,7 +215,7 @@ export function createApplicationFixture(options: ApplicationFixtureOptions): Ap
     async requestAccess(access: MdbaseAccessRequest, {reason, signal}: MdbaseAccessRequestOptions) {
       if (closed || closeJob) throw new Error("Application fixture is closed or closing");
       calls.push(Object.freeze({action: "requestAccess" as const, files: Object.freeze([...access.files]), reason, ...(signal ? {signal} : {})}));
-      if (signal?.aborted) return Object.freeze({status: "cancelled" as const});
+      if (signal?.aborted) return Object.freeze({status: "cancelled" as const, reason: "aborted" as const});
       return accessResult ?? Object.freeze({status: "granted" as const, actions: Object.freeze([...access.files])});
     },
     assess: async (request?: MdbaseApplicationRequestOptions) => (await run("assess", request)).readiness,

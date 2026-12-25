@@ -57,6 +57,7 @@ fn submission(ops: Vec<Op>) -> SubmitParams {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     }
 }
 #[test]

@@ -55,14 +55,20 @@ function route(prefix:string,verb:string,args:unknown[]):{path:string;method:str
 }
 
 /** Internal trusted-host composition. The host selects the ORIGINAL receipt;
- * public grant IDs supplied by a caller never select this receiver's authority. */
+ * public grant IDs supplied by a caller never select this receiver's authority.
+ * `route`: an installation's timer consent (`installation`, its dedicated
+ * credential) or the app's own grant (`grant`, its access token; Private
+ * collections), where `grantId` only labels the channel journal. */
 export function attachAppTimerReceiver(port:MessagePort, options:{
-  scope:Readonly<AppReplicaScope>;generation:string;grantId:string;cpOrigin:string;
+  scope:Readonly<AppReplicaScope>;generation:string;grantId:string;cpOrigin:string;route?:"installation"|"grant";
   signal:AbortSignal;isCurrent():boolean;bearer():Promise<string>;fetch:typeof fetch;
   journal?:{read():AppInstallationTimerChannel|null;write(value:AppInstallationTimerChannel|null):Promise<void>};
 }):{close():Promise<void>} {
-  const scopeKey=key(options.scope),generation=options.generation;
-  const prefix=`/v1/next/collections/${options.scope.collection}/background-grants/${options.grantId}/timers`;
+  const scopeKey=key(options.scope),generation=options.generation,grant=options.route==="grant";
+  const prefix=grant?`/v1/next/collections/${options.scope.collection}/timers`
+    :`/v1/next/collections/${options.scope.collection}/background-grants/${options.grantId}/timers`;
+  const channelBase=grant?"/v1/notifications/channels":prefix.slice(0,-"/timers".length)+"/notifications/channels";
+  const credential=grant?/^mdb_[A-Za-z0-9_-]{43}$/:/^(idev_|ct_)[A-Za-z0-9_-]{43}$/;
   let closed=false,last=0,slot:{id:number;ctrl:AbortController;work:Promise<void>}|null=null,closing:Promise<void>|null=null;
   const check=()=>{if(closed || options.signal.aborted || !options.isCurrent()) throw error("unauthenticated","timer_fenced");};
   const close=()=>{
@@ -85,7 +91,6 @@ export function attachAppTimerReceiver(port:MessagePort, options:{
       const cancelBody=()=>{void reader?.cancel().catch(()=>{});};ctrl.signal.addEventListener("abort",cancelBody,{once:true});
       try {
         check();ctrl.signal.throwIfAborted();
-        const channelBase=prefix.slice(0,-"/timers".length)+"/notifications/channels";
         let request:{path:string;method:string;body?:unknown;write:boolean},pending:AppInstallationTimerChannel|undefined,previousChannel:AppInstallationTimerChannel|null=null;
         if(verb==="vapid" && args.length===0) {
           if(!options.journal)throw error("upgrade_required","native_timer_channel_journal_unavailable");
@@ -127,7 +132,7 @@ export function attachAppTimerReceiver(port:MessagePort, options:{
         const body=request.body===undefined?undefined:JSON.stringify(request.body);
         if(body && new TextEncoder().encode(body).length>MAX) throw error("invalid_request","timer_input");
         const bearer=await options.bearer();check();ctrl.signal.throwIfAborted();
-        if(typeof bearer!=="string" || !/^(idev_|ct_)[A-Za-z0-9_-]{43}$/.test(bearer)) throw error("unauthenticated","timer_credential");
+        if(typeof bearer!=="string" || !credential.test(bearer)) throw error("unauthenticated","timer_credential");
         if(pending){await options.journal!.write(pending);check();ctrl.signal.throwIfAborted();}
         dispatched=write;
         const fetch=options.fetch;

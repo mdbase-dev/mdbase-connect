@@ -16,7 +16,7 @@ import { registrationRefusal, registrationRefusalMessage } from "./application/r
 import { ACCOUNT_COLLECTION_QUOTA_MESSAGE } from "./collection-quota-copy.generated.js";
 import { isCollectionUnavailableReason, type CollectionUnavailableReason } from "./collection-availability.js";
 import { fieldOf } from "./plain.js";
-import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
+import { DEFAULT_UPDATE_URL, MAX_SERVER_RETRY_MS, MIN_SERVER_RETRY_MS, type AppServerProblem, sanitizeAppServerProblem, trustedUpdateUrl } from "./app-host/cp-problem.js";
 
 export type MdbaseErrorAction =
   | "retry" | "wait" | "reload" | "sign_in" | "approve" | "choose_collection" | "set_up"
@@ -74,7 +74,7 @@ const LABELS: Record<MdbaseErrorAction, string | null> = {
 export const PROBLEM_CODES = [
   // Collection availability.
   "device_offline", "device_not_serving", "desktop_update_required", "old_connector_running", "sync_required", "no_device_registered",
-  "access_removed", "read_only", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
+  "access_removed", "read_only", "edit_access_required", "capability_missing", "collection_deleted", "collection_unavailable", "moved_to_next_runtime", "device_approval_required",
   // Server outcomes.
   "collection_migrating", "collection_not_yet_migrated", "account_suspended", "update_required", "account_collection_quota_exceeded",
   // MdbaseError codes (the 15).
@@ -109,6 +109,10 @@ export const PROBLEM_CODES = [
   "invalid_recovery_key", "unlock_strict", "unlock_unavailable", "unlock_failed", "private_device_limit", "private_device_not_allowed",
 ] as const;
 export type ProblemCode = typeof PROBLEM_CODES[number];
+
+const COLLECTION_PLANS: Readonly<Record<string, string>> = {
+  beta_v1: "Beta", open_beta_v1: "Open Beta", free_v1: "Free", plus_v1: "Plus", trial_v1: "Trial",
+};
 
 const GENERIC: Entry = ["Something went wrong", "An unexpected problem occurred. Reload the app, and contact support if it keeps happening.", "reload", "error"];
 const BUSY: Entry = ["Another step hasn't finished", "The app couldn't finish this step yet. Try again, or reload if it keeps happening.", "retry", "warning", true];
@@ -190,6 +194,7 @@ const COPY = {
   incompatible: ["This collection isn't compatible", "This collection uses a format this version of the app doesn't support. Update the app.", "update_app", "error"],
   approval_required: APPROVE,
   capability_missing: APPROVE,
+  edit_access_required: ["Edit access needed", "This app needs edit access. You have the Viewer role. Ask the collection's owner for the Editor role, or choose another collection.", "choose_collection", "warning", false, "Choose another collection"],
   contract_mismatch: ["Your collection's format differs", "This collection's record types don't match what this app expects. Set it up again or update the app.", "set_up", "warning"],
   contract_missing: ["Set up this collection", "This collection is missing record types this app needs. Set it up to continue.", "set_up", "info"],
   implementation_missing: ["Set up this collection", "A record type in this collection doesn't provide the fields this app needs. Set it up to continue.", "set_up", "info"],
@@ -290,16 +295,17 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   application_connection_unavailable: "unavailable", readiness_unavailable: "unavailable",
   grant_activation_timeout: "unavailable",
   request_deadline: "outcome_unknown",
+  renamed: "conflict",
   // Relay pipe closes (pipeCloseError), published as a Private snapshot's problem. A
   // close without a known reason names no cause: an intermediary can strip the close
   // status of a real refusal (it arrives as 1005).
   relay_closed: "unavailable", pipe_closed: "unavailable",
   // A replica that does not serve the method yet (presence on the hosted replica).
   not_implemented: "unavailable",
-  authorization_unavailable: "unavailable", grant_lease_expired: "unavailable",
+  authorization_unavailable: "unavailable", grant_lease_expired: "unavailable", token_expired: "unavailable",
   grant_inactive: "forbidden", external_source_forbidden: "forbidden", connector_busy: "rate_limited",
   application_connection_people_unavailable: "people_access", people_unavailable: "people_access",
-  people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
+  people_busy: "busy", people_response: "people_access", people_binding: "people_access", people_budget: "people_access", people_incomplete: "people_access",
   application_selection_empty: "application_selection_invalid", application_selection_duplicate: "application_selection_invalid",
   application_selection_metadata: "application_selection_invalid",
   application_lab_trust_unavailable: "assets", application_production_trust_unavailable: "assets",
@@ -317,7 +323,7 @@ const READINESS: Readonly<Record<string, ProblemCode>> = Object.assign(Object.cr
 });
 
 /** Not problems: the SDK handled them, or the person chose them. describeError returns null. */
-export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted"] as const;
+export const NON_PROBLEM_CODES = ["application_registration_id_superseded", "application_closing", "cancelled", "aborted", "private_relay", "until_connected"] as const;
 const NON_PROBLEMS: ReadonlySet<string> = new Set<string>(NON_PROBLEM_CODES);
 
 /** Published inventory of codec/protocol internals, test fakes and developer
@@ -333,6 +339,10 @@ export const INTERNAL_PROBLEM_CODES = [
   "body", "cursor_stale", "data_contract_ambiguous", "data_contract_field_conflict", "data_contract_field_unmapped", "data_contract_not_found",
   "data_contract_not_implemented", "data_contract_promote_typed", "digest_mismatch", "external_op", "invalid_type_definition", "path_taken",
   "revision", "size_mismatch", "transfer_expired", "type_conflict",
+  // Live rooms: what a replica refuses a room or a checkpoint for, why a room
+  // ended, and a flush that could not wait for the room's last save
+  // (`unavailable` carries the copy).
+  "body_base_unavailable", "removed", "room_checkpoint", "room_checkpoint_unsettled", "room_records", "room_sessions",
   // Developer misuse (invalid_request / invalid_record carry the copy).
   "account_secret_length", "access_invalid", "access_no_collection", "application_sign_in_opener", "change_entity_unsupported",
   "click_target_cross_origin", "context_required", "context_type_mismatch", "cursor_expired", "file_upload_identity_mismatch",
@@ -340,7 +350,7 @@ export const INTERNAL_PROBLEM_CODES = [
   "invalid_timeout", "invalid_timer_response", "invalid_typing_response", "invalid_validation_result", "invalid_view",
   "key_id_changed", "query_cursor_required", "read_many_bounds", "read_many_identity_mismatch", "read_many_selection", "record_identity_mismatch",
   "record_lease_policy", "record_links_bounds", "record_links_missing", "record_links_response", "record_links_unsupported",
-  "record_recovery_mismatch", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
+  "record_recovery_mismatch", "record_room", "record_session_budget", "record_validation_stale", "record_witness_required", "strength",
   "strict_mode", "typing_bounds", "unsupported_push_version", "validation_bounds", "validation_selection",
   "unsynced_transfer_needs_collection", "unsynced_transfer_plan_stale", "unlock_not_locked", "unlock_secret_invalid",
   // The build does not match the app's registration: apps describe this in
@@ -414,7 +424,7 @@ export function problemCodeOf(code: string): ProblemCode | null {
   return null;
 }
 
-interface Found { codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
+interface Found { quota?: AppServerProblem["details"]; codes: string[]; retryAfterMs: number | null; updateUrl: string | null; refusal?: ReturnType<typeof registrationRefusal>; hasServer?: boolean }
 
 function availabilityReason(o: Record<string, unknown>): CollectionUnavailableReason | null {
   const availability = fieldOf(o.details, "availability");
@@ -435,7 +445,7 @@ function problemOf(input: unknown, cpOrigin: string | null): Found | null {
     // Server detail counts only if it re-validates as a sanitized SDK problem.
     const detail = obj(o.problemDetail), server = sanitizeAppServerProblem(o.server ?? detail?.server, cpOrigin);
     const serverCodes = [server?.reason ?? null, server?.code ?? null].filter((c): c is string => c !== null);
-    const extra = {retryAfterMs: server?.retryAfterMs ?? retry(o.retryAfterMs), updateUrl: trustedUpdateUrl(server?.updateUrl, cpOrigin), hasServer: o.server != null || detail?.server != null};
+    const extra = {quota: server?.details, retryAfterMs: server?.retryAfterMs ?? retry(o.retryAfterMs), updateUrl: trustedUpdateUrl(server?.updateUrl, cpOrigin), hasServer: o.server != null || detail?.server != null};
     // Snapshot or facet: { problem: string | {code}, readiness?, assessment?, status? }.
     if ("problem" in o || "readiness" in o || "assessment" in o) {
       const own = str(o.problem) ?? str(obj(o.problem)?.code);
@@ -490,7 +500,10 @@ export function describeError(input: unknown, options: DescribeErrorOptions = {}
   try { const messages = options.messages; translated = messages && Object.hasOwn(messages, key) ? obj(messages[key]) as MdbaseProblemMessages : undefined; } catch { translated = undefined; }
   const text = (v: unknown, fallback: string) => typeof v === "string" && v.trim() ? v : fallback;
   const accountLabel = typeof options.recoveryAccountLabel === "string" && options.recoveryAccountLabel.trim().length > 0 && options.recoveryAccountLabel.length <= 320 && !Array.from(options.recoveryAccountLabel).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ? options.recoveryAccountLabel : null;
-  const accountMessage = key === "recovery_account_mismatch" && accountLabel ? `This collection belongs to ${accountLabel}. Sign in as ${accountLabel} to continue.` : message;
+  const quota = key === "account_collection_quota_exceeded" ? found.quota : undefined;
+  const plan = quota?.plan && Object.hasOwn(COLLECTION_PLANS, quota.plan) ? COLLECTION_PLANS[quota.plan] : null;
+  const quotaMessage = quota ? `You are using ${quota.used} synced ${quota.used === 1 ? "collection" : "collections"}. The limit for ${plan ? "the " + plan + " plan" : "your account"} is ${quota.limit}. Open an existing collection or delete one you own if Delete is available.` : message;
+  const accountMessage = key === "recovery_account_mismatch" && accountLabel ? `This collection belongs to ${accountLabel}. Sign in as ${accountLabel} to continue.` : quotaMessage;
   const actionLabel = key === "recovery_account_mismatch" && accountLabel ? `Sign in as ${accountLabel}` : label ?? LABELS[action];
   return Object.freeze({
     key, title: text(translated?.title, title), message: text(translated?.message, accountMessage), action,

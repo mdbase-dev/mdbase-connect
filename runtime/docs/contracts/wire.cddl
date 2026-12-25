@@ -260,8 +260,9 @@ op-clock = {
 
 ; from docs/contracts/intent.md
 room-checkpoint = {
-  0: bstr .size 16,    ; stream: the ephemeral stream ID of the room (log-service-api.md §8)
-  1: hash,             ; state: digest of the room state the checkpoint captures (profile-defined)
+  0: bstr .size 16,    ; stream: the ephemeral stream ID of the room (log-service-api.md §8); 16 zero bytes on a replica with no epoch key
+  1: hash,             ; state: SHA-256 of `data`
+  ? 2: bstr,           ; data: the room profile's bytes (room-profile.md §5), at most 1 MiB
 }
 
 ; from docs/contracts/log-entry.md
@@ -1076,6 +1077,7 @@ submit-params = {
   ? 8: &( pending: 0, confirmed: 1, published: 2 ),   ; wait: return now (default), after confirmation, or after local file publication
   ? 9: level,            ; validation: single-record check level for this write (default: the collection's settings.validation)
   ? 10: source,          ; source: api (default) or external (host-mirrored disk files; requires submit-external-source-v1)
+  ? 11: bstr,            ; room: checkpoint data of a live room (§15; requires room-v1)
 }
 submit-result = [+ receipt]     ; one per mutation (several when allow_partial)
 
@@ -1269,4 +1271,28 @@ presence-entry = {
   ? 1: uuid,                 ; grant, when the session is a granted client
   ? 2: tstr,                 ; app ID
   3: value,                  ; state
+}
+
+; from docs/contracts/replica-client-api.md
+; ---- rooms (replica-client-api.md §15) ----
+room-join-result = {
+  0: bstr,               ; this session's member ID
+  1: bool,               ; writer: whether this session may write the record
+  2: room-head,
+  3: [* room-member],    ; the other members reachable now
+  4: bool,               ; link: whether the room's stream is joined
+}
+room-head = {
+  0: seq,                ; the last log position that changed the record (record-state confirmed_seq)
+  1: hash,               ; the record's confirmed revision
+  2: tstr,               ; its confirmed body
+}
+room-member = {
+  0: bstr,               ; member ID
+  1: bool,               ; writer
+}
+room-msg = {
+  0: 1,                  ; format version; a receiver ignores any other
+  1: bool,               ; writer: whether the sending session may write the record
+  2: bstr,               ; frame
 }

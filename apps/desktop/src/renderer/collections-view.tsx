@@ -7,7 +7,8 @@ import { Dialog } from "@mdbase-dev/ui/dialog";
 import { Menu } from "@mdbase-dev/ui/menu";
 import { ConfirmDialog } from "@mdbase-dev/ui/confirm-dialog";
 import { CollectionModeControl, type CollectionModeStatus } from "@mdbase-dev/ui/collection-mode";
-import { groupedApprovalCode, presentCollection } from "./daemon-view.mjs";
+import { StatusGlyph } from "@mdbase/connect-ui/status-glyph";
+import { groupedApprovalCode, isSyncSetupNotice, presentCollection } from "./daemon-view.mjs";
 import { ConfirmAction } from "@mdbase/connect-ui/confirm-action";
 import { Empty, ListFilter, PageControls, SectionHeading } from "./ui-components";
 import { message, relativeTime, syncEnableMessage } from "./view-model";
@@ -17,6 +18,10 @@ type Act = (action: () => Promise<unknown>) => Promise<void>;
 const MODE_CHECK_COOLDOWN_MS = 15_000;
 const COLLECTIONS_PER_PAGE = 40;
 const HOLDS_PER_PAGE = 60;
+/** Notices shown elsewhere on the card or in Apps, or already said by the status. */
+const COVERED_NOTICES = new Set(["file_held", "collection_deleted", "sync_revoked", "folder_missing", "app_access_added", "app_access_pending"]);
+/** Daemon diagnostics that name CLI commands; the card says the same in its own words. */
+const DIAGNOSTIC_NOTICES = new Set(["sync_integrity", "storage_fault"]);
 
 function readModeStatus(value: unknown): CollectionModeStatus | null {
   if (!value || typeof value !== "object") return null;
@@ -30,11 +35,15 @@ function readModeStatus(value: unknown): CollectionModeStatus | null {
   return v as CollectionModeStatus;
 }
 
-export function CollectionsView({ collections, devices, computerName, busy, onAdd, onCreate, onAct, onNotice, onRefresh }: {
+export function CollectionsView({ collections, devices, computerName, running, busy, arrival, onAdd, onCreate, onAct, onNotice, onRefresh }: {
   collections: DaemonCollection[];
   devices: PendingDevice[];
   computerName: string;
+  /** The daemon answers, so what it last reported is current. */
+  running: boolean;
   busy: boolean;
+  /** The collection the user chose on Home: its page opens and its row comes into view. */
+  arrival: string | null;
   onAdd(): void;
   onCreate(): void;
   onAct: Act;
@@ -43,7 +52,7 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
 }) {
   const localeRevision = useLocaleRevision();
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(() => arrival ? Math.max(0, Math.floor(byName(collections).findIndex(({ id }) => id === arrival) / COLLECTIONS_PER_PAGE)) : 0);
   const list = useRef<HTMLDivElement>(null);
   const [syncTarget, setSyncTarget] = useState<DaemonCollection | null>(null);
   const [lastSyncTarget, setLastSyncTarget] = useState<DaemonCollection | null>(null);
@@ -54,10 +63,7 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
     if (collection) setLastSyncTarget(collection);
   }, []);
   const syncCollection = lastSyncTarget && (collections.find(collection => collection.id === lastSyncTarget.id) ?? lastSyncTarget);
-  const sorted = useMemo(() => {
-    const compare = new Intl.Collator(i18n.locale).compare;
-    return [...collections].sort((a, b) => compare(a.name, b.name));
-  }, [collections, localeRevision]);
+  const sorted = useMemo(() => byName(collections), [collections, localeRevision]);
   // Snapshot reconciliation keeps unchanged rows alive across daemon polls.
   const searchKeyByRow = useMemo(() => new WeakMap<DaemonCollection, string>(), [localeRevision]);
   const searchable = useMemo(() => sorted.map(collection => {
@@ -77,6 +83,15 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
   const start = currentPage * COLLECTIONS_PER_PAGE;
   useEffect(() => { if (page !== currentPage) setPage(currentPage); }, [currentPage, page]);
   const deviceNames = useMemo(() => Object.fromEntries(devices.filter((device) => device.name).map((device) => [device.device, device.name!])), [devices]);
+  useEffect(() => {
+    if (!arrival) return;
+    const row = [...list.current?.querySelectorAll<HTMLElement>(".collection-card") ?? []].find(({ dataset }) => dataset.command === `collection:${arrival}`);
+    if (!row) return;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "center" });
+    const lit = { background: "var(--hover)", boxShadow: "0 0 0 8px var(--hover)" };
+    row.animate([lit, { ...lit, offset: 0.4 }, { background: "transparent", boxShadow: "0 0 0 8px transparent" }], { duration: 1_600, easing: "ease-out" });
+  }, [arrival]);
   function changePage(next: number) {
     flushSync(() => setPage(next));
     list.current?.querySelector<HTMLElement>(".collection-card")?.focus();
@@ -85,8 +100,8 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
     <div className="workspace-stack">
       <section>
         <SectionHeading title={t(i18n)({ message: "On this computer", context: "Local collection management" })} note={t(i18n)({ message: "Each folder stays where it is. Sync is optional." })}>
-          <button className="mdbase-button" disabled={busy} onClick={onAdd}><Trans>Add existing</Trans></button>
-          <button className="mdbase-button is-primary" disabled={busy} onClick={onCreate}><Trans>Create</Trans></button>
+          <button className="mdbase-button" disabled={busy || !running} onClick={onAdd}><Trans>Add existing</Trans></button>
+          <button className="mdbase-button is-primary" disabled={busy || !running} onClick={onCreate}><Trans>Create</Trans></button>
         </SectionHeading>
         {(collections.length >= 10 || query) && <ListFilter label={t(i18n)`Filter collections`} value={query} onChange={(value) => { setQuery(value); setPage(0); }} />}
         {collections.length === 0
@@ -94,7 +109,7 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
           : matching.length === 0
             ? <p role="status"><Trans>No collections match your filter.</Trans></p>
             : <div ref={list} className="collection-list">{matching.slice(start, start + COLLECTIONS_PER_PAGE).map((collection) => (
-              <CollectionCard key={collection.id} collection={collection} deviceNames={deviceNames} computerName={computerName} busy={busy} onAct={onAct} onNotice={onNotice} onRefresh={onRefresh} onTurnOnSync={openSync} />
+              <CollectionCard key={collection.id} collection={collection} deviceNames={deviceNames} computerName={computerName} running={running} busy={busy || !running} onAct={onAct} onNotice={onNotice} onRefresh={onRefresh} onTurnOnSync={openSync} />
             ))}</div>}
         {pages > 1 && <PageControls label={t(i18n)`Collection pages`} current={currentPage} pages={pages} onChange={changePage} />}
       </section>
@@ -108,16 +123,24 @@ export function CollectionsView({ collections, devices, computerName, busy, onAd
           return;
         }
         openSync(null);
-        onNotice(mode === "private" ? t(i18n)`${syncCollection.name} now syncs privately.` : t(i18n)`${syncCollection.name} now syncs.`);
+        onNotice(mode === "private"
+          ? t(i18n)`Private sync is on for ${syncCollection.name}. Files already in the folder upload in the background.`
+          : t(i18n)`Sync is on for ${syncCollection.name}. Files already in the folder upload in the background.`);
       })} />}
     </div>
   );
 }
 
-const CollectionCard = memo(function CollectionCard({ collection, deviceNames, computerName, busy, onAct, onNotice, onRefresh, onTurnOnSync }: {
+export function byName(collections: DaemonCollection[]): DaemonCollection[] {
+  const compare = new Intl.Collator(i18n.locale).compare;
+  return [...collections].sort((a, b) => compare(a.name, b.name));
+}
+
+const CollectionCard = memo(function CollectionCard({ collection, deviceNames, computerName, running, busy, onAct, onNotice, onRefresh, onTurnOnSync }: {
   collection: DaemonCollection;
   deviceNames: Readonly<Record<string, string>>;
   computerName: string;
+  running: boolean;
   busy: boolean;
   onAct: Act;
   onNotice(value: string): void;
@@ -125,11 +148,22 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
   onTurnOnSync(collection: DaemonCollection): void;
 }) {
   useLocaleRevision();
-  const view = presentCollection(collection);
+  const view = presentCollection(collection, running);
+  const notices = running ? collection.notices : [];
   const isSynced = ["synced", "synced_e2e"].includes(collection.mode);
   // A refused upload names the file; the quota belongs to the collection owner's plan.
-  const storageFull = collection.notices.some((notice) => notice.code === "quota_exceeded" && notice.path);
-  const previousSyncNotices = collection.notices.filter((notice) => notice.code === "resource_ingest_deferred" || notice.code === "resource_ingest_paths_omitted");
+  const storageFull = notices.some((notice) => notice.code === "quota_exceeded" && notice.path);
+  const previousSyncNotices = notices.filter(isSyncSetupNotice);
+  const technicalNotices = notices.filter((notice) => DIAGNOSTIC_NOTICES.has(notice.code)).concat(previousSyncNotices);
+  const plainNotices = notices.filter((notice) => !COVERED_NOTICES.has(notice.code) && !technicalNotices.includes(notice)
+    && !(collection.state === "failed" && collection.reason === "adopt_failed" && notice.code === "adopt_failed"));
+  // Pausing drains the collection and resuming reopens it; both can take a while.
+  const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
+  const setEnabled = async (enabled: boolean) => {
+    setSwitching(enabled ? "resuming" : "pausing");
+    await onAct(() => window.mdbaseConnect.setCollectionEnabled(collection.id, enabled));
+    setSwitching(null);
+  };
   const [holdsOpen, setHoldsOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -194,13 +228,14 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
           <code title={collection.root}>{collection.root}</code>
         </div>
       </div>
-      <div className="collection-card-status"><span>{view.status}</span><small title={view.mode}>{view.mode}</small></div>
+      <div className="collection-card-status"><span role={switching ? "status" : undefined}>{switching ? <StatusGlyph state="connecting" /> : view.glyph && <StatusGlyph state={view.glyph} />}{switching === "pausing" ? t(i18n)({ message: "Pausing…", context: "Local collection management" }) : switching === "resuming" ? t(i18n)({ message: "Resuming…", context: "Local collection management" }) : view.status}</span>{view.mode && <small title={view.mode}>{view.mode}</small>}</div>
       <button ref={menuTrigger} className="mdbase-button is-tertiary collection-menu-trigger" aria-label={t(i18n)`Actions for ${collection.name}`} aria-haspopup="menu" aria-expanded={menuOpen === true} aria-controls={menuOpen ? menuId : undefined} disabled={busy} onClick={() => setMenuOpen((open) => !open)}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="13" cy="8" r="1" /></svg>
       </button>
       {view.detail && <p className="collection-status-detail">{view.detail}</p>}
-      {view.canResume && <button className="mdbase-button collection-resume" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.setCollectionEnabled(collection.id, true))}>{t(i18n)({ message: "Resume", context: "Local collection management" })}</button>}
-      {isSynced && !modeOpen && pendingMode && <div className="collection-mode-pending">
+      {view.canResume && <button className="mdbase-button collection-resume" disabled={busy} onClick={() => void setEnabled(true)}>{t(i18n)({ message: "Resume", context: "Local collection management" })}</button>}
+      {view.holds > 0 && !holdsOpen && <button className="mdbase-button collection-resume" onClick={() => setHoldsOpen(true)}>{t(i18n)`Review ${plural(view.holds, { one: "# file", other: "# files" })}`}</button>}
+      {running && isSynced && !modeOpen && pendingMode && <div className="collection-mode-pending">
         <p className="collection-status-detail" role="status">
           {modeNeedsDevice
             ? t(i18n)({ message: "A storage mode switch is waiting for confirmation on this computer.", context: "Local collection management" })
@@ -216,15 +251,20 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
       </div>}
       {storageFull && <p className="collection-status-detail">{t(i18n)({ message: "Storage for this collection is full, so some files haven't synced. Free up space to sync them. If it's your collection and you're on the Free plan, you can upgrade to Plus for more storage.", context: "Local collection management" })}</p>}
       {storageFull && <button className="mdbase-button collection-account" onClick={() => void onAct(() => window.mdbaseConnect.openAccount())}><Trans>Manage in mdbase</Trans></button>}
-      {collection.approval_code ? <div className="approval-check" aria-live="polite">
+      {running && (collection.approval_code ? <div className="approval-check" aria-live="polite">
         <span><Trans>Check this code matches on your other computer:</Trans></span>
         <strong className="approval-code">{groupedApprovalCode(collection.approval_code)}</strong>
-      </div> : collection.mode === "synced_e2e" && collection.state === "opening" && collection.sync?.last_error === "waiting_for_key" && <p role="status">{t(i18n)`Preparing comparison code…`}</p>}
-      {collection.notices.filter((notice) => !["file_held", "collection_deleted", "sync_revoked", "resource_ingest_deferred", "resource_ingest_paths_omitted"].includes(notice.code)).map((notice, index) => <small key={`${notice.code}:${notice.path ?? index}`} className="collection-notice">{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</small>)}
-      {previousSyncNotices.length > 0 && <details className="mdbase-disclosure collection-history">
+      </div> : collection.mode === "synced_e2e" && collection.state === "opening" && collection.sync?.last_error === "waiting_for_key" && !notices.some((notice) => notice.code === "approval_request_missing") && (
+        collection.approval_paused ? <div className="approval-check">
+          <span role="status"><Trans>Automatic requests stop after 30 minutes. Ask again when your other computer is ready.</Trans></span>
+          <button type="button" className="mdbase-button" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.askAgain(collection.id))}><Trans>Ask again</Trans></button>
+        </div> : <p role="status">{collection.approval_loading ? t(i18n)`Checking approval status…` : t(i18n)`Preparing comparison code…`}</p>
+      ))}
+      {plainNotices.map((notice, index) => <small key={`${notice.code}:${notice.path ?? index}`} className="collection-notice">{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</small>)}
+      {technicalNotices.length > 0 && <details className="mdbase-disclosure collection-history">
         <summary><Trans>Technical details</Trans></summary>
-        <p><Trans>From the last sync attempt, not a current file check.</Trans></p>
-        <ul>{previousSyncNotices.map((notice, index) => <li key={`${notice.code}:${notice.path ?? index}`}>{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</li>)}</ul>
+        {previousSyncNotices.length > 0 && <p><Trans>From the last sync attempt, not a current file check.</Trans></p>}
+        <ul>{technicalNotices.map((notice, index) => <li key={`${notice.code}:${notice.path ?? index}`}>{notice.path && <><code>{notice.path}</code>{": "}</>}{notice.message}</li>)}</ul>
       </details>}
       {menuOpen !== undefined && <Menu open={menuOpen} triggerRef={menuTrigger} onClose={closeMenu} id={menuId} label={collection.name}>
         <button role="menuitem" className="mdbase-menu-item" disabled={busy} onClick={() => { closeMenu(true); void onAct(() => window.mdbaseConnect.openCollectionFolder(collection.id)); }}><Trans>Open folder</Trans></button>
@@ -234,7 +274,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         {isSynced && modeStatus?.execution_available === true && <button role="menuitem" className="mdbase-menu-item" onClick={() => { closeMenu(true); setModeOpen((open) => !open); }}>{t(i18n)({ message: "Storage mode", context: "Local collection management" })}</button>}
         {view.holds > 0 && <button role="menuitem" className="mdbase-menu-item" onClick={() => { closeMenu(true); setHoldsOpen((open) => !open); }}>{holdsOpen ? t(i18n)`Hide ${plural(view.holds, { one: "# file", other: "# files" })}` : t(i18n)`Review ${plural(view.holds, { one: "# file", other: "# files" })}`}</button>}
         {view.canEnableSync && <button role="menuitem" className="mdbase-menu-item" disabled={busy} onClick={() => { closeMenu(true); onTurnOnSync(collection); }}><Trans>Turn on sync</Trans></button>}
-        {!view.paused && <button role="menuitem" className="mdbase-menu-item" disabled={busy || collection.state === "opening"} onClick={() => { closeMenu(true); void onAct(() => window.mdbaseConnect.setCollectionEnabled(collection.id, false)); }}>{t(i18n)({ message: "Pause", context: "Local collection management" })}</button>}
+        {!view.paused && <button role="menuitem" className="mdbase-menu-item" disabled={busy || collection.state === "opening"} onClick={() => { closeMenu(true); void setEnabled(false); }}>{t(i18n)({ message: "Pause", context: "Local collection management" })}</button>}
         <button role="menuitem" className="mdbase-menu-item collection-remove" disabled={busy} onClick={() => { closeMenu(false); setRemoveOpen(true); }}><Trans context="Remove a local collection connection">Remove</Trans></button>
       </Menu>}
       {removeOpen !== undefined && <ConfirmDialog open={removeOpen} returnFocusRef={menuTrigger} busy={busy} title={t(i18n)`Remove ${collection.name} from mdbase? Apps stop using it. The folder and its files stay where they are.`} confirmLabel={t(i18n)({ message: "Remove", context: "Remove a local collection connection" })} pendingLabel={t(i18n)`Removing…`} onClose={() => setRemoveOpen(false)} onConfirm={async () => {

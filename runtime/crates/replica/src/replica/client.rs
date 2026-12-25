@@ -6,7 +6,7 @@ mod contract_records;
 mod describe;
 pub(crate) mod pending;
 mod per_record;
-mod projected_query;
+pub(super) mod projected_query;
 mod resolve_links;
 mod resources;
 mod type_packs;
@@ -69,6 +69,15 @@ impl<S: Store> Replica<S> {
     fn presence_served(&self) -> ApiResult<()> {
         if self.is_hosted() {
             return not_yet("presence");
+        }
+        Ok(())
+    }
+
+    /// As for presence: a room needs the stream the hosted replica lacks
+    /// (`replica-client-api.md` §15).
+    fn room_served(&self) -> ApiResult<()> {
+        if self.is_hosted() {
+            return not_yet("rooms");
         }
         Ok(())
     }
@@ -592,12 +601,13 @@ impl<S: Store> Replica<S> {
                 .retain(|(session, p)| *session != id || matches!(p, Push::Closed(_)));
             self.pushes.push((id, Push::Closed(problem)));
             self.client_files_close(id);
-            self.sessions.remove(&id);
+            self.editor_session_ended(id);
             self.bases_discovery.remove(id);
             self.query_cursors.close(id);
             self.submitted_by.retain(|_, s| *s != id);
             self.drop_session_live(id);
             self.presence_drop_session(id);
+            self.room_drop_session(id);
         }
     }
 
@@ -678,24 +688,36 @@ impl<S: Store> Replica<S> {
         }
     }
 
-    pub(crate) fn run_query(&self, query: &Value, include: &Include) -> ApiResult<QueryResult> {
-        self.run_query_mode(query, include, true)
+    pub(super) fn query_env(
+        &self,
+        session: SessionId,
+        now: i64,
+        zone: Option<&str>,
+        catalog: &mdbn_core::types::Catalog,
+    ) -> ApiResult<QueryEnv> {
+        let session_zone = self.session(session)?.tz.as_deref();
+        QueryEnv::capture(now, zone, catalog, session_zone, || {
+            self.host.zones.default_zone()
+        })
+        .map_err(|e| ErrorCode::InvalidRequest.err_with_reason(&e.code, e.message))
     }
 
-    /// Fresh ordinary query whose generic index attempt already declined BEFORE
-    /// hydration. Do not attempt the same selection again or count it twice.
-    pub(crate) fn run_query_per_record(
+    pub(super) fn run_query(
         &self,
+        session: SessionId,
         query: &Value,
         include: &Include,
+        now: i64,
     ) -> ApiResult<QueryResult> {
-        self.run_query_mode(query, include, false)
+        self.run_query_mode(session, query, include, now, true)
     }
 
-    fn run_query_mode(
+    pub(super) fn run_query_mode(
         &self,
+        session: SessionId,
         query: &Value,
         include: &Include,
+        now: i64,
         try_index: bool,
     ) -> ApiResult<QueryResult> {
         let cq = convert::value(query).map_err(|e| ErrorCode::InvalidRequest.err(e.to_string()))?;
@@ -708,6 +730,7 @@ impl<S: Store> Replica<S> {
             layer: &self.layer,
         };
         let catalog = lv.catalog();
+        let env = self.query_env(session, now, q.timezone.as_deref(), &catalog)?;
         let plan = mdbn_core::query::compile(&q, &catalog).map_err(|e| {
             ErrorCode::InvalidRequest.err_with_reason("invalid_query", format!("{e:?}"))
         })?;
@@ -717,16 +740,6 @@ impl<S: Store> Replica<S> {
                 "grouping and summaries require a bounded whole-query executor",
             ));
         }
-        let now = self.now();
-        let env = QueryEnv {
-            now_ms: now,
-            tz: self.host.zones.default_zone(),
-            today: self
-                .host
-                .zones
-                .local_date(now, &self.host.zones.default_zone())
-                .unwrap_or_else(|| super::utc_date(now)),
-        };
         // Link predicates need the same bounded original-state host as link
         // projections; the ordinary residual evaluator has no cross-record host.
         if !q.select.is_empty()
@@ -802,7 +815,7 @@ impl<S: Store> Replica<S> {
 
 /// Indexed `file.mtime` ordering (and `file.mtime` exposure in queries).
 /// Granted only when this replica's store supports indexed query paging
-/// (`Store::query_index_supported`); hosted `LogCache` and `MemStore` do not.
+/// (`Store::query_index_supported`).
 const CONTRACT_QUERY_ORDER_MTIME_FEATURE: &str = "contract-query-order-mtime-v1";
 
 /// `submit` key 10 (`source = external`) for mirroring observed on-disk files
@@ -945,6 +958,16 @@ impl<S: Store> ClientApi for Replica<S> {
             return Err(ErrorCode::InvalidRequest
                 .err_with_reason("invalid_timezone", format!("unknown time zone {tz}")));
         }
+        let serves_fence = matches!(auth, SessionAuth::Host)
+            && !self.local_only()
+            && !self.is_hosted()
+            && self.store.has_files()
+            && self.store.publishes_immediately();
+        let fence = serves_fence
+            && params
+                .features
+                .as_ref()
+                .is_some_and(|wanted| wanted.iter().any(|f| f == "fence"));
         let id = SessionId(self.next_session);
         self.next_session += 1;
         self.sessions.insert(
@@ -952,6 +975,8 @@ impl<S: Store> ClientApi for Replica<S> {
             Session {
                 auth,
                 tz: params.timezone.clone(),
+                editors: fence.then(Default::default),
+                former_room_paths: Default::default(),
                 status_sub: false,
                 holds_sub: false,
                 conflicts_sub: false,
@@ -1006,8 +1031,10 @@ impl<S: Store> ClientApi for Replica<S> {
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                         } else {
-                            GRANTABLE_FEATURES.contains(&f.as_str())
+                            (serves_fence && (f == "fence" || f == super::room::FILE_FEATURE))
+                                || GRANTABLE_FEATURES.contains(&f.as_str())
                                 || (f == super::presence::FEATURE && !self.is_hosted())
+                                || (f == super::room::FEATURE && !self.is_hosted())
                                 || (mtime_order_supported
                                     && f == CONTRACT_QUERY_ORDER_MTIME_FEATURE)
                                 || (external_source_supported
@@ -1027,13 +1054,14 @@ impl<S: Store> ClientApi for Replica<S> {
         self.local_web_close(session);
         self.hosted_drop_session(session);
         self.client_files_close(session);
-        self.sessions.remove(&session);
+        self.editor_session_ended(session);
         self.declared_setup_rpc_prune();
         self.bases_discovery.remove(session);
         self.query_cursors.close(session);
         self.submitted_by.retain(|_, s| *s != session);
         self.drop_session_live(session);
         self.presence_drop_session(session);
+        self.room_drop_session(session);
         self.cancel_stale_approvals();
     }
 
@@ -1369,43 +1397,66 @@ impl<S: Store> ClientApi for Replica<S> {
 
     fn list_files(&mut self, session: SessionId, params: ListFiles) -> ApiResult<FileList> {
         self.require(session, crate::policy::capability::READ)?;
-        let mut files = Vec::new();
+        if params.limit == Some(0) {
+            return Err(ErrorCode::InvalidRequest.err("file page limit must be positive"));
+        }
+        let folder = params
+            .folder
+            .as_ref()
+            .map(|f| format!("{}/", mdbn_core::paths::path_key(f.trim_end_matches('/'))));
+        let position = self.begin_files_page(session, folder.as_deref(), &params)?;
+        let limit = params.limit.map(|n| n as usize);
+        // The store scans in ID order. Retain only the earliest matching paths
+        // after the cursor, even if the collection is much larger than a page.
+        let mut files = std::collections::BTreeMap::new();
         let mut after = None;
         loop {
             let page = self
                 .store
                 .files(Page { after, limit: 1024 })
                 .map_err(store_err)?;
-            let Some(l) = page.last() else {
-                break;
-            };
-            after = Some(l.id);
+            let Some(last) = page.last() else { break };
+            after = Some(last.id);
             for f in page {
-                if !self.file_visible(session, &f.path) {
-                    continue;
-                }
-                if let Some(folder) = &params.folder {
-                    let fk = mdbn_core::paths::path_key(folder.trim_end_matches('/'));
-                    if !f.path_key.starts_with(&format!("{fk}/")) {
-                        continue;
-                    }
-                }
-                if let Some(m) = &params.media
-                    && !m.contains(&f.media)
+                if position.after.as_ref().is_some_and(|path| f.path <= *path)
+                    || folder
+                        .as_ref()
+                        .is_some_and(|prefix| !f.path_key.starts_with(prefix))
+                    || params
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| !media.contains(&f.media))
+                    || !self.file_visible(session, &f.path)
                 {
                     continue;
                 }
-                files.push(self.file_view(&f));
+                if Some(files.len()) == limit {
+                    if files
+                        .last_key_value()
+                        .is_some_and(|(last, _)| f.path >= *last)
+                    {
+                        continue;
+                    }
+                    files.pop_last();
+                }
+                files.insert(f.path.clone(), f);
             }
         }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        if let Some(l) = params.limit {
-            files.truncate(l as usize);
-        }
+        let next = if Some(files.len()) == limit {
+            files.last_key_value().map(|(path, _)| path.clone())
+        } else {
+            None
+        };
+        let cursor = self.finish_local_path_page(
+            session,
+            super::query_cursor::PathList::Files,
+            position,
+            next,
+        )?;
         Ok(FileList {
-            files,
-            cursor: None,
-            complete: true,
+            files: files.into_values().map(|f| self.file_view(&f)).collect(),
+            complete: cursor.is_none(),
+            cursor,
         })
     }
 
@@ -1544,17 +1595,217 @@ impl<S: Store> ClientApi for Replica<S> {
         self.presence_unsubscribe_now(session, record)
     }
 
-    fn fence_report(&mut self, _session: SessionId, _editors: Vec<FenceEditor>) -> ApiResult<()> {
-        not_yet("fence")
+    fn room_join(
+        &mut self,
+        session: SessionId,
+        record: Uuid,
+    ) -> ApiResult<mdbn_wire::client::RoomJoinResult> {
+        self.room_served()?;
+        self.room_join_now(session, record)
+    }
+
+    fn room_send(&mut self, session: SessionId, record: Uuid, frame: Vec<u8>) -> ApiResult<()> {
+        self.room_served()?;
+        self.room_send_now(session, record, frame)
+    }
+
+    fn room_leave(&mut self, session: SessionId, record: Uuid) -> ApiResult<()> {
+        self.room_served()?;
+        self.room_leave_now(session, record)
+    }
+
+    fn fence_report(&mut self, session: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
+        self.host_only(session)?;
+        if self.session(session)?.editors.is_none() {
+            return Err(ErrorCode::Unavailable.err("editor fence was not negotiated"));
+        }
+        let catalog = self.layer.catalog().unwrap_or_else(|| self.catalog.clone());
+        let mut paths = std::collections::BTreeMap::new();
+        let mut reported = Vec::new();
+        let mut bindings = std::collections::BTreeMap::new();
+        let mut prepared = std::collections::BTreeMap::new();
+        let mut tx = crate::store::Tx::default();
+        let settings = self.store.settings().map_err(store_err)?;
+        let previous = &self.sessions[&session].former_room_paths;
+        let mut former = std::collections::BTreeMap::new();
+        let names: std::collections::BTreeSet<_> =
+            editors.iter().map(|e| e.path.as_str()).collect();
+        for report in &editors {
+            mdbn_core::paths::check_path(&report.path)
+                .map_err(|_| ErrorCode::InvalidRequest.err("invalid editor path"))?;
+            let mut editor = report.clone();
+            let reported_key = mdbn_core::paths::path_key(&report.path);
+            if let Some(id) = previous.get(&report.path)
+                && let Some(row) = self.room_row_for_record(*id)
+                && row.path != report.path
+                && self.owner(&row.path) == Some(session)
+                && !names.contains(row.path.as_str())
+                && (mdbn_core::paths::path_key(&row.path) == reported_key
+                    || (self
+                        .read_holder_at(&report.path)
+                        .map_err(store_err)?
+                        .is_none()
+                        && self
+                            .store
+                            .record_at(&reported_key)
+                            .map_err(store_err)?
+                            .is_none()))
+            {
+                former.extend(
+                    previous
+                        .iter()
+                        .filter(|(_, record)| *record == id)
+                        .map(|(path, id)| (path.clone(), *id)),
+                );
+                editor.path.clone_from(&row.path);
+            }
+            let key = mdbn_core::paths::path_key(&editor.path);
+            if !catalog.is_record_path(&editor.path)
+                || !self
+                    .store
+                    .mirrors_path(&editor.path, &settings)
+                    .map_err(store_err)?
+                || self.store.file_at(&key).map_err(store_err)?.is_some()
+            {
+                continue;
+            }
+            if self.sessions.iter().any(|(id, s)| {
+                *id != session && s.editors.as_ref().is_some_and(|p| p.contains_key(&key))
+            }) {
+                return Err(ErrorCode::Conflict.err_with_reason(
+                    "editor_path_claimed",
+                    "another editor session holds this path",
+                ));
+            }
+            // Resolve the publication key before accepting any part of the report.
+            let record = self.read_holder_at(&editor.path).map_err(store_err)?;
+            let member = record.filter(|id| self.room_member(*id, session));
+            if let Some(id) = member
+                && self
+                    .read_view_doc(&super::disk::DiskKey::Record(id))
+                    .map_err(store_err)?
+                    .is_some_and(|(resolved, _)| resolved != editor.path)
+            {
+                return Err(
+                    ErrorCode::InvalidRequest.err("editor path spelling differs from the record")
+                );
+            }
+            let claim = super::editor_fence::EditorClaim {
+                path: editor.path.clone(),
+                clean_buffer: (!editor.dirty).then_some(editor.buffer),
+            };
+            let fresh = if let Some(id) = member
+                && self
+                    .room_claim_conflict(&editor.path, id)
+                    .map_err(store_err)?
+                    .is_none()
+            {
+                let row = self
+                    .prepare_room_binding(&editor.path, id)
+                    .map_err(store_err)?;
+                if row.is_some() {
+                    bindings.insert(key.clone(), id);
+                }
+                row
+            } else {
+                None
+            };
+            if let Some(row) = fresh {
+                prepared.insert(key.clone(), row);
+            }
+            reported.push((editor.path.clone(), record));
+            paths.insert(key, claim);
+        }
+        let old = self.sessions[&session]
+            .editors
+            .as_ref()
+            .expect("negotiated editor session");
+        let ended: Vec<_> = old
+            .keys()
+            .filter(|key| !paths.contains_key(*key))
+            .cloned()
+            .collect();
+        // A report can name the destination before its watcher move. Leave
+        // the missing source to the existing reclaim deadline until pairing.
+        if reported.iter().any(|(_, id)| id.is_none()) {
+            for key in &ended {
+                if let Some(row) = self.room_file_row(key)
+                    && let Some(room) = &row.room_file
+                    && self.room_member(room.record, session)
+                    && matches!(
+                        self.store.editor_file_base(&row.path).map_err(store_err)?,
+                        crate::store::FileBase::Absent
+                    )
+                {
+                    former.insert(row.path.clone(), room.record);
+                }
+            }
+            for (key, id) in previous {
+                if self.reclaiming_room_file(key) && self.room_member(*id, session) {
+                    former.insert(key.clone(), *id);
+                }
+            }
+        }
+        for (key, claim) in &paths {
+            if let Some(mut row) = prepared
+                .remove(key)
+                .map(std::borrow::Cow::Owned)
+                .or_else(|| self.editor_row(&claim.path).map(std::borrow::Cow::Borrowed))
+            {
+                self.confirm_clean_file(&mut row, claim, None)
+                    .map_err(store_err)?;
+                if let std::borrow::Cow::Owned(row) = row {
+                    tx.editor_writes_put.push(row);
+                }
+            }
+        }
+        if !tx.editor_writes_put.is_empty() {
+            self.commit_editor(tx).map_err(store_err)?;
+        }
+        let state = self.sessions.get_mut(&session).expect("validated session");
+        state.editors = Some(paths);
+        state.former_room_paths = former;
+        for key in ended {
+            if self.room_file_row(&key).is_some_and(|row| {
+                self.sessions[&session]
+                    .former_room_paths
+                    .contains_key(&row.path)
+            }) {
+                self.editor_claim_ended(&key);
+            } else if let Some(path) = self.room_file_row(&key).map(|r| r.path.clone()) {
+                self.resume_room_file(&path).map_err(store_err)?;
+            } else {
+                self.editor_claim_ended(&key);
+            }
+        }
+        for (path, record) in reported {
+            self.editor_claim_reported(&path, record);
+            if let Some(id) = bindings.get(&mdbn_core::paths::path_key(&path)) {
+                self.activate_room_file(&path, *id).map_err(store_err)?;
+            } else if self.room_file_row(&path).is_some() {
+                self.observe_claimed_file(&path).map_err(store_err)?;
+            }
+        }
+        // As with a committed mutation, subsequent file delivery has its own
+        // outcome. A store error during delivery cannot retroactively reject a report.
+        if let Err(error) = self.materialize() {
+            self.incident(
+                mdbn_wire::client::IncidentKind::Integrity,
+                Some(mdbn_wire::common::Value::Text(format!(
+                    "editor delivery: {error}"
+                ))),
+            );
+        }
+        Ok(())
     }
 
     fn fence_result(
         &mut self,
-        _session: SessionId,
-        _id: CallbackId,
-        _result: FenceResult,
+        session: SessionId,
+        id: CallbackId,
+        result: FenceResult,
     ) -> ApiResult<()> {
-        not_yet("fence")
+        self.answer_editor(session, id, result)
     }
 
     fn take_pushes(&mut self) -> Vec<(SessionId, Push)> {
@@ -1565,10 +1816,12 @@ impl<S: Store> ClientApi for Replica<S> {
             self.close_revoked_sessions();
         }
         if self.apply_fault.is_some() || self.is_apply_recovering() {
+            self.room_hold();
             self.pushes.retain(|(_, p)| matches!(p, Push::Closed(_)));
         } else {
             self.flush_status();
             self.flush_live_reset();
+            self.room_flush();
         }
         let file = self.client_file_push();
         let mut pushes = std::mem::take(&mut self.pushes);

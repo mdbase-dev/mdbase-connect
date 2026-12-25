@@ -297,6 +297,9 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         self.inner.defer_disk_observations(tokens)
     }
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        self.inner.defer_resource_observations(tokens)
+    }
     fn resource_observation_refused(
         &mut self,
         tokens: &[ObservationId],
@@ -392,6 +395,29 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(mutation)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        self.inner.observe_editor_file(path)
+    }
+    fn observe_room_file(&mut self, path: &str) -> RoomRead<Vec<Observation>> {
+        self.inner.observe_room_file(path)
+    }
+    fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
+        self.inner.credit_room_draft(token, id)
+    }
+    fn editor_file_base(&self, path: &str) -> StoreResult<FileBase> {
+        self.inner.editor_file_base(path)
+    }
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        self.inner.mirrors_path(path, settings)
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, mdbn_replica::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.inner.holds()
     }
@@ -425,11 +451,20 @@ impl<S: Store> Store for KeychainKeyring<S> {
     fn has_files(&self) -> bool {
         self.inner.has_files()
     }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        self.inner.publishes_immediately()
+    }
+
     fn files_read_only(&self) -> bool {
         self.inner.files_read_only()
     }
+
     fn stages(&self) -> bool {
         self.inner.stages()
+    }
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
     }
     fn disk_revision(&self, path: &str) -> StoreResult<Option<Hash>> {
         self.inner.disk_revision(path)

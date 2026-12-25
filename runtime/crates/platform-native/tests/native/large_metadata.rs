@@ -1,6 +1,6 @@
 //! Issue #1497: a declared text field whose value is longer than an index key
 //! (8 KiB). The browser replica is `MemoryConstrained` over SQLite, so any query
-//! the field index cannot answer is a per-record scan with a 1 MiB source
+//! the field index cannot answer must evaluate source records within a 1 MiB
 //! budget. One such value used to leave the whole index unready, and then even
 //! the SDK's verified-read gate, `query({limit: 1})`, was refused `too_large`
 //! once the collection's sources passed that budget.
@@ -235,18 +235,29 @@ fn ten_kb_descriptions_leave_only_that_field_out_of_the_index() {
     .unwrap();
     assert_eq!(titled.records.len(), 1);
     assert_eq!(titled.records[0].path, "sources/042.md");
-    // The left-out field reads every source, which this collection is too
-    // large for: the refusal names `too_large`.
-    let refused = query(
-        &mut replica,
-        session,
-        vec![
-            ("where", Value::Text("description != null".into())),
-            ("limit", Value::Int(1)),
-        ],
-    )
-    .unwrap_err();
+    // The path index can page candidates for the filter on the omitted field.
+    let predicate = ("where", Value::Text("description != null".into()));
+    let mut limited = vec![predicate.clone(), ("limit", Value::Int(1))];
+    let first = query(&mut replica, session, limited.clone()).unwrap();
+    assert_eq!(
+        replica.query_stats().last_decline,
+        Some("field_not_indexed")
+    );
+    assert_eq!(first.records.len(), 1);
+    assert_eq!(first.records[0].path, "sources/000.md");
+    assert_eq!(first.has_more, Some(true));
+    limited.push(("cursor", Value::Text(first.cursor.unwrap())));
+    let next = query(&mut replica, session, limited).unwrap();
+    assert_eq!(next.records.len(), 1);
+    assert_eq!(next.records[0].path, "sources/001.md");
+
+    // The same filter without a limit still exceeds the whole-query budget.
+    let refused = query(&mut replica, session, vec![predicate]).unwrap_err();
     assert_eq!(refused.problem().code, "too_large");
+    assert_eq!(
+        refused.problem().reason.as_deref(),
+        Some("query_budget_exceeded")
+    );
 }
 
 #[test]
@@ -370,6 +381,7 @@ fn submit(replica: &mut App, session: r::api::SessionId, mutation: u8, op: w::in
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

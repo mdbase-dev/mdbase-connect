@@ -240,7 +240,7 @@ impl<S: Store> Replica<S> {
             return;
         }
         self.flush_query_index();
-        let result = match self.run_query(&s.query, &s.include) {
+        let result = match self.run_query(s.session, &s.query, &s.include, self.now()) {
             Ok(r) => r,
             Err(_) => {
                 self.pushes.push((
@@ -362,7 +362,7 @@ impl<S: Store> Replica<S> {
         }
         // Validate first, so a bad query is an error, not a reset.
         self.flush_query_index();
-        self.run_query(&query, &include)?;
+        self.run_query(session, &query, &include, self.now())?;
         self.live.next_sub += 1;
         let id = self.live.next_sub;
         self.live.subs.insert(

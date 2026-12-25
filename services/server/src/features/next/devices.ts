@@ -311,6 +311,7 @@ export class NextRelayDevices {
   private readonly sockets = new WeakMap<WebSocket, {
     nonce: Buffer;
     pipes: boolean;
+    binding: boolean;
     deviceId?: string;
     oldConnectorRunning: boolean;
     servingCollections?: ReadonlySet<string>;
@@ -352,6 +353,7 @@ export class NextRelayDevices {
     const nonce = randomBytes(32);
     this.sockets.set(socket, {
       nonce,
+      binding: false,
       pipes: this.pipes !== undefined && capabilities.includes(NOISE_PIPE_CAPABILITY),
       oldConnectorRunning,
       ...(servingCollections !== undefined ? { servingCollections: new Set(servingCollections) } : {}),
@@ -368,20 +370,30 @@ export class NextRelayDevices {
     };
     const deviceId = typeof message.device_id === "string" ? message.device_id : "";
     const sig = bytes(message.sig, 64);
-    if (!state || state.deviceId || !sig) return reply({ type: "device_bind_failed", reason: state?.deviceId ? "already_bound" : "invalid" });
-    const device = await this.db.query<{ sign_pk: Buffer }>(
-      `SELECT d.sign_pk FROM next_devices d JOIN connectors c ON c.id = d.connector_id
-       WHERE d.id = $1 AND d.connector_id = $2 AND c.revoked_at IS NULL`,
-      [deviceId, connectorId]
-    ).catch(() => ({ rows: [] as Array<{ sign_pk: Buffer }> }));
-    const row = device.rows[0];
-    if (!row || !verifies(row.sign_pk, deviceBindDigest(connectorId, sessionId, state.nonce), sig)) {
-      return reply({ type: "device_bind_failed", reason: "unknown_device_or_signature" });
+    if (state?.binding || state?.deviceId) return reply({ type: "device_bind_failed", reason: "already_bound" });
+    if (!state || !sig) return reply({ type: "device_bind_failed", reason: "invalid" });
+    // Message handlers overlap. Reserve the socket before lookup, but expose a
+    // bound device only after verification and subscription both succeed.
+    state.binding = true;
+    try {
+      const device = await this.db.query<{ sign_pk: Buffer }>(
+        `SELECT d.sign_pk FROM next_devices d JOIN connectors c ON c.id = d.connector_id
+         WHERE d.id = $1 AND d.connector_id = $2 AND c.revoked_at IS NULL`,
+        [deviceId, connectorId]
+      ).catch(() => ({ rows: [] as Array<{ sign_pk: Buffer }> }));
+      const row = device.rows[0];
+      if (!row || !verifies(row.sign_pk, deviceBindDigest(connectorId, sessionId, state.nonce), sig)) {
+        return reply({ type: "device_bind_failed", reason: "unknown_device_or_signature" });
+      }
+      await advertiseModeCapability(this.db, deviceId, state.capabilities);
+      if (socket.readyState !== 1) return;
+      if (state.pipes) await this.pipes!.attach(socket, connectorId, sessionId, deviceId);
+      if (socket.readyState !== 1) return;
+      state.deviceId = deviceId;
+      reply({ type: "device_bound", device_id: deviceId, noise_pipes: state.pipes });
+    } finally {
+      state.binding = false;
     }
-    await advertiseModeCapability(this.db, deviceId, state.capabilities);
-    state.deviceId = deviceId;
-    if (state.pipes) await this.pipes!.attach(socket, connectorId, sessionId, deviceId);
-    reply({ type: "device_bound", device_id: deviceId, noise_pipes: state.pipes });
   }
 
   /** Internal owner query; never pushes policy, opens a pipe, or sends a daemon frame. */
@@ -409,7 +421,7 @@ export class NextRelayDevices {
   }
 
   boundDevice(socket: WebSocket): string | undefined {
-    return this.sockets.get(socket)?.deviceId;
+    return socket.readyState === 1 ? this.sockets.get(socket)?.deviceId : undefined;
   }
 }
 

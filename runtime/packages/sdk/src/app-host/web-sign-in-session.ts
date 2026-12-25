@@ -1278,7 +1278,7 @@ export class AppWebSignInSession<Connection> {
       try { view = flow?.view() ?? null; } catch { view = null; }
       try { connectorId = flow?.confirmedSelection().connectorId ?? null; } catch { connectorId = null; }
       try { webPush = flow?.hasWebPushChannel() === true; } catch { webPush = false; }
-      const collectionIds = [...new Set([...(view?.collectionIds ?? []), ...this.base.collections.map(c => c.collectionId)])];
+      const collectionIds = [...new Set([...(view?.collectionIds ?? []), ...(view?.nativeGrants ?? []).map(grant => grant.collection_id), ...this.base.collections.map(c => c.collectionId)])];
       this.closeApprovalWindow(); this.fileAccess = null; this.consentPending = false;
       try { await this.closeSlots(); } catch (error) { this.failSignOut(); throw error; }
       this.check();

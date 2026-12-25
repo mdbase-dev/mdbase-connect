@@ -1,4 +1,7 @@
-import { EditorGatewayError } from "./gateway";
+import { NOTE_SESSION_TIMEOUT_MS } from "./note";
+import { connectionNotice } from "@mdbase-dev/ui/connection-notice";
+import type { NoteLocation } from "./model";
+import { EditorGatewayError, UnconfirmedFileUpload } from "./gateway";
 import { t } from "@lingui/core/macro";
 import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import {
@@ -16,10 +19,12 @@ import {
   type wire
 } from "@mdbase-dev/sdk";
 import type { CollectionDescription, DataContractSelector, JsonObject, MdbaseDiagnostic, MdbaseFileSource, PendingMutationSummary, TypePackAssessment, TypePackProvision } from "./connect-types";
-import type { MdbaseRecordChange } from "./record-session";
+import type { MdbaseRecordChange } from "./connect-types";
 import { NativeNoteObservation } from "./native-note-observation";
-import { downloadNativeFile, type NativeFileSelection } from "./native-file-download";
+import { downloadNativeFile, streamNativeFile, type NativeFileSelection } from "./native-file-download";
 import { fileAssetKey } from "./file-reference-resolution";
+import { connectServerUrl } from "./connect-endpoint";
+import { legacyNoteDraft, purgePrivateDrafts } from "./legacy-note-draft";
 import { NextEditorRecords } from "./next-editor-records";
 import { bodySearchWhere, tagSearchWhere } from "./body-search";
 import type {
@@ -30,14 +35,16 @@ import type {
   CollectionSessionSnapshot,
   ConnectionSummary,
   CreateNoteInput,
-  DeletePreflight,
   EditorCollectionDescription,
   FileListRequest,
   FileReadRequest,
   FileUploadRequest,
   Backlink,
+  ImportedNoteDraft,
   LinkTarget,
   MutationOperationOptions,
+  DeletedNote,
+  DocumentReplacement,
   NoteDocument,
   NoteHistoryReader,
   NoteObservation,
@@ -66,9 +73,11 @@ const INSTALLED_BY = "dev.mdbase.editor";
 /** Reviewed plans kept for apply, newest last. */
 const PLAN_MEMORY = 8;
 const RECEIPT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_STALL_MS = 45_000;
 /** The replica holds a history read for up to 5 minutes while it indexes the log on first use. */
 const HISTORY_TIMEOUT_MS = 330_000;
 /** Referring records per backlinks page; record views carry no body. */
+const FILE_PAGE_SIZE = 500;
 const BACKLINKS_PAGE = 500;
 /** The replica caps a query page at 1,000 rows and may return a smaller page to fit its byte budget. */
 const SEARCH_PAGE = 1_000;
@@ -97,7 +106,8 @@ export class NativeEditorGateway implements CollectionGateway {
   private disposed = false;
   private membershipDowngrade = false;
   private readonly stops: Array<() => void> = [];
-  private readonly fileLifetime = new AbortController();
+  private readonly scopeLifetime = new AbortController();
+  private readonly accountNames = new Map<string, string>();
   private readonly plans = new Map<string, TypePackPlan>();
 
   /** `declaration` is the bundled app declaration; with it the summary reports
@@ -115,13 +125,17 @@ export class NativeEditorGateway implements CollectionGateway {
         this.check();
         if (this.role() === "viewer" || !fileGrant(this.client.hello)?.actions.includes("add")) return "declined";
         const result = await request({ files: ["add"] }, {
-          reason: t`Editor adds the files you choose to this collection.`, signal: this.fileLifetime.signal
+          reason: t`Editor adds the files you choose to this collection.`, signal: this.scopeLifetime.signal
         });
         this.check();
-        return result.status === "granted" && !result.actions.includes("add") ? "declined" : result.status;
+        if (result.status === "granted") return result.actions.includes("add") ? "granted" : "declined";
+        if (result.status === "declined" || result.status === "cancelled") return result.status;
+        // The request ended without an answer: the caller reports that it failed.
+        throw new Error("The attachment access request was not answered.");
       };
     }
     if (connection.id !== this.client.collection) throw new Error(t`The editor requires its original SDK collection client.`);
+    if (this.isPrivate()) purgePrivateDrafts(connectServerUrl(), connection.id);
     this.records = new NextEditorRecords(this.client, () => this.current());
     let membership = this.membershipRole();
     this.membershipDowngrade = membership === "viewer";
@@ -151,6 +165,8 @@ export class NativeEditorGateway implements CollectionGateway {
     if (people) this.peopleDirectory = async (options: { signal?: AbortSignal } = {}) => {
       const directory = await people.directory({ members: "omit", signal: this.signal(options.signal) });
       this.check();
+      for (const person of [directory.account, ...(directory.members ?? [])])
+        if (person.accountId) this.accountNames.set(person.accountId, person.name);
       return directory;
     };
   }
@@ -164,7 +180,7 @@ export class NativeEditorGateway implements CollectionGateway {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fileLifetime.abort("The editor collection scope was retired");
+    this.scopeLifetime.abort("The editor collection scope was retired");
     for (const stop of this.stops) stop();
     this.records.dispose();
     const snapshot = this.sessionSnapshot();
@@ -191,19 +207,20 @@ export class NativeEditorGateway implements CollectionGateway {
     return this.summary();
   }
 
-  /** The SDK's own sync state: its write ledger keeps changes on this device
-   * while the collection can't be reached; the application's sync summary (or,
-   * for a Private collection, the client's link) reports being offline. The
-   * app's unsynced collection (work before connecting) never syncs: a local
-   * confirmation is final, and it is saved only in this browser. */
   syncState(): EditorSyncState {
     if (!this.current()) return "synced";
-    const phase = this.application.getSnapshot?.().phase;
+    const snapshot = this.application.getSnapshot?.();
+    const phase = snapshot?.phase;
     if (phase?.kind === "unsynced" && phase.collectionId === this.connection.id) return "unsynced";
-    const { saveState } = this.client.ledger.getSnapshot();
-    if (saveState === "rejected" || saveState === "saved_on_device") return saveState;
-    const sync = phase?.kind === "ready" && phase.collectionId === this.connection.id ? this.application.getSnapshot?.().sync : null;
-    return sync?.connection === "offline" || sync?.health === "unreachable" || this.client.status.connection === "offline" || this.client.link !== "open" ? "offline" : "synced";
+    if (phase?.kind === "ready" && phase.collectionId === this.connection.id && snapshot?.sync)
+      return connectionNotice(snapshot.sync) ?? "synced";
+
+    // A separately opened Private client has no application sync snapshot.
+    const writes = this.client.ledger.getSnapshot();
+    if (writes.rejected.some(write => write.problem?.code === "outcome_unknown")) return "outcome_unknown";
+    if (writes.saveState === "rejected") return "sync_delayed";
+    if (this.client.status.connection === "offline" || this.client.link !== "open") return "offline";
+    return writes.saveState === "saved_on_device" ? "saved_on_device" : "synced";
   }
 
   onSyncState(listener: () => void): () => void {
@@ -373,6 +390,7 @@ export class NativeEditorGateway implements CollectionGateway {
         do {
           const page = await this.client.backlinks({ path }, { limit: BACKLINKS_PAGE, signal, ...(cursor ? { cursor } : {}) });
           this.check();
+          if (!page.complete) throw new Error(t`The collection did not return a complete list of notes.`);
           for (const backlink of page.backlinks) {
             const fields = backlink.links.flatMap((link) => link.field ? [link.field] : []);
             paths.push({ path: backlink.record.path, fields: [...new Set(fields)] });
@@ -421,6 +439,7 @@ export class NativeEditorGateway implements CollectionGateway {
     for (let start = 0; start < links.length; start += RESOLVE_LINKS_BATCH) {
       const page = await this.client.resolveLinks(from, links.slice(start, start + RESOLVE_LINKS_BATCH), { signal });
       this.check();
+      if (!page.complete) throw new Error(t`Search is incomplete.`);
       for (const resolution of page.resolutions) {
         switch (resolution.kind) {
           case "record": targets.push({ kind: "note", path: resolution.path! }); break;
@@ -440,7 +459,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return result.records[0]?.path;
   }
 
-  read(path: string): Promise<NoteDocument> { return this.records.read(path); }
+  read(path: string, id?: string): Promise<NoteDocument> { return this.records.read(path, id); }
 
   async listFiles({ signal, onProgress }: FileListRequest = {}): Promise<CollectionFile[]> {
     const current = this.signal(signal);
@@ -448,27 +467,68 @@ export class NativeEditorGateway implements CollectionGateway {
     const ids = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
-    do {
-      const page = await this.connection.files.listPage({ limit: 500, signal: current, ...(cursor ? { cursor } : {}) });
+    for (;;) {
+      const page = await this.connection.files.listPage({ limit: FILE_PAGE_SIZE, signal: current, ...(cursor ? { cursor } : {}) });
       this.check();
       for (const file of page.files) {
         if (ids.has(file.id)) throw new Error(t`The collection listed a file twice.`);
         ids.add(file.id);
         files.push(collectionFile(file));
       }
+      if (page.complete) {
+        if (page.files.length === FILE_PAGE_SIZE && !page.cursor) {
+          console.warn("The runtime returned a full final file page. The file inventory may be incomplete.");
+        }
+        break;
+      }
       cursor = page.cursor;
-      if (cursor) {
-        if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
-        cursors.add(cursor);
-        onProgress?.({ files: [...files], complete: false });
-      } else if (!page.complete) throw new Error(t`The collection did not return every file.`);
-    } while (cursor);
+      if (!cursor) throw new Error(t`The collection did not return every file.`);
+      if (cursors.has(cursor)) throw new Error(t`The collection repeated a file page.`);
+      cursors.add(cursor);
+      onProgress?.({ files: [...files], complete: false });
+    }
     onProgress?.({ files: [...files], complete: true });
     return files;
   }
 
   async readFile(file: CollectionFile, { signal, onProgress }: FileReadRequest = {}): Promise<Blob> {
-    const current = AbortSignal.any([this.signal(signal), this.fileLifetime.signal]);
+    const bytes = await this.withFileSelection(file, this.signal(signal), onProgress, downloadNativeFile);
+    return new Blob([bytes as BlobPart]);
+  }
+
+  /** Files beyond the preview limit can take minutes, so the download has no
+   * overall deadline. It fails only when the source sends nothing for 45 s;
+   * time spent in `write` does not count. */
+  async downloadFile(file: CollectionFile, write: (chunk: Uint8Array) => Promise<void>, { signal, onProgress }: FileReadRequest): Promise<void> {
+    this.check();
+    signal?.throwIfAborted();
+    const stalled = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
+    };
+    resetDeadline();
+    try {
+      await this.withFileSelection(file, signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal, onProgress,
+        (...args) => streamNativeFile(...args, async chunk => {
+          clearTimeout(timer);
+          await write(chunk);
+          resetDeadline();
+        }));
+    } catch (error) {
+      if (stalled.signal.aborted && !signal?.aborted)
+        throw new EditorGatewayError({ code: "unavailable", recovery: "none", message: t`The download stopped receiving data. Try again.` });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async withFileSelection<T>(file: CollectionFile, signal: AbortSignal, onProgress: FileReadRequest["onProgress"],
+    read: (...args: Parameters<typeof downloadNativeFile>) => Promise<T>
+  ): Promise<T> {
+    const current = AbortSignal.any([signal, this.scopeLifetime.signal]);
     if (file.confirmedSeq === undefined)
       throw new Error(t`This file has no native confirmation metadata. Reload its preview.`);
     const key = fileAssetKey(file);
@@ -484,7 +544,7 @@ export class NativeEditorGateway implements CollectionGateway {
     };
     check();
     try {
-      const bytes = await downloadNativeFile({
+      const result = await read({
         downloadStream: (ref, options) => this.connection.files.downloadStream(ref, {
           ...options,
           ...(onProgress ? { onProgress: (progress: wire.TransferProgress) => {
@@ -493,7 +553,7 @@ export class NativeEditorGateway implements CollectionGateway {
         })
       }, selected, { signal: current, isCurrent });
       check();
-      return new Blob([bytes as BlobPart]);
+      return result;
     } catch (error) {
       check();
       throw error;
@@ -523,18 +583,15 @@ export class NativeEditorGateway implements CollectionGateway {
     resetDeadline();
     let lastProgress: wire.TransferProgress | undefined;
     let waiting = true;
-    let rejectAbort!: (error: MdbaseError) => void;
-    const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
-    void aborted.catch(() => {});
-    const onAbort = () => rejectAbort(new EditorGatewayError({
-      code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.`
-    }, { mutationId, cause: current.reason }));
+    let onAbort!: () => void;
+    const aborted = new Promise<void>(resolve => { onAbort = resolve; });
     current.addEventListener("abort", onAbort, { once: true });
-    // The SDK can still be cleaning up a submitted transfer after its signal
-    // aborts. Bound the UI's wait and preserve the original mutation identity.
-    const settle = <T>(operation: Promise<T>) => Promise.race([operation, aborted]);
     try {
-      const write = await settle(this.connection.files.upload(path, bytes, {
+      const size = "size" in bytes ? bytes.size : bytes.byteLength;
+      const confirming = () => onProgress?.({ phase: "confirming", transferredBytes: size, totalBytes: size });
+      // Empty files have no chunk acknowledgement. Their first write waits on the commit.
+      if (size === 0) confirming();
+      const confirmation = this.connection.files.upload(path, bytes, {
         signal, mutationId,
         ...(transferId ? { transferId } : {}),
         onProgress: progress => {
@@ -545,26 +602,31 @@ export class NativeEditorGateway implements CollectionGateway {
           }
           onProgress?.({ phase: "uploading", transferredBytes: progress.done, totalBytes: progress.total });
         }
-      }));
-      try {
-        this.check();
-        const receipt = await settle(this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: current }));
-        this.check();
-        if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
-          || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
-          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
-        const file = await settle(this.connection.files.get(write.fileId, { signal: current }));
-        this.check();
-        if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
-          throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
-        return collectionFile(file);
-      } catch (error) {
-        // Receipt/readback/currentness failures retain the original mutation ID.
-        const Problem = error instanceof MdbaseError && !(error instanceof EditorGatewayError) ? MdbaseError : EditorGatewayError;
-        throw new Problem(error instanceof MdbaseError ? error.toProblem()
-          : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
-        { mutationId: write.mutationId, cause: error });
-      }
+      }).then(async write => {
+        try {
+          this.check();
+          if (waiting) confirming();
+          const checkSignal = this.signal(signal);
+          const receipt = await this.client.awaitReceipt(write.mutationId, { timeoutMs: RECEIPT_TIMEOUT_MS, signal: checkSignal });
+          this.check();
+          if (receipt.mutation !== write.mutationId || receipt.state !== "confirmed" || receipt.status !== "applied"
+            || (receipt.conflicts?.length ?? 0) !== 0 || receipt.published === "publishing" || receipt.published === "not_published")
+            throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`This file upload is not confirmed. Resolve its original operation before trying again.` });
+          const file = await this.connection.files.get(write.fileId, { signal: checkSignal });
+          this.check();
+          if (file.id !== write.fileId || file.confirmedSeq !== receipt.seq || file.hold || file.state === "pending_upload")
+            throw new EditorGatewayError({ code: "outcome_unknown", recovery: "resolve_outcome", message: t`The current file does not confirm this upload. Resolve its original operation before trying again.` });
+          return collectionFile(file);
+        } catch (error) {
+          // Receipt/readback/currentness failures retain the original mutation ID.
+          const Problem = error instanceof MdbaseError && !(error instanceof EditorGatewayError) ? MdbaseError : EditorGatewayError;
+          throw new Problem(error instanceof MdbaseError ? error.toProblem()
+            : { code: "outcome_unknown", recovery: "resolve_outcome", message: t`The file upload outcome is unknown.` },
+          { mutationId: write.mutationId, cause: error });
+        }
+      });
+      const deadline = aborted.then(() => { throw new UnconfirmedFileUpload(mutationId, current.reason, confirmation); });
+      return await Promise.race([confirmation, deadline]);
     } finally {
       waiting = false;
       clearTimeout(timer!);
@@ -572,35 +634,57 @@ export class NativeEditorGateway implements CollectionGateway {
     }
   }
 
-  async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
-  async restore(document: NoteDocument, id?: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document, id); }
-  async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
-  async updateProperties(path: string, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
-  async updateDocument(path: string, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
+  async openNote(path: string, id?: string, draft?: ImportedNoteDraft) {
+    this.check();
+    const server = connectServerUrl();
+    const isPrivate = this.isPrivate();
+    const legacy = isPrivate || draft ? undefined : legacyNoteDraft(server, this.connection.id, path);
+    const importDraft = draft ?? (legacy?.draft && !legacy.matches(await this.read(path)) ? legacy.draft : undefined);
+    const room = this.operations().includes("update") && this.client.hello.features.includes("room-v1") && this.syncState() !== "offline"
+      ? await import("./note-room") : undefined;
+    const lease = await this.client.records.open(id ?? { path }, {
+      room: room?.liveRooms, autosave: { idleMs: 650 }, requireLive: true, timeoutMs: NOTE_SESSION_TIMEOUT_MS,
+      signal: this.scopeLifetime.signal,
+      ...(isPrivate ? {} : { checkpoint: { scope: `mdbase-editor:${server}`, importDraft } })
+    });
+    try {
+      this.check();
+      legacy?.finish(lease.session.getSnapshot(), !!importDraft);
+      if (!room) return lease;
+      const roomEditor = new room.NoteRoom(lease, this.client, id => this.accountNames.get(id));
+      const stop = roomEditor.watchSaves(NOTE_SESSION_TIMEOUT_MS);
+      const released = new AbortController();
+      const signal = AbortSignal.any([this.scopeLifetime.signal, released.signal]);
+      signal.addEventListener("abort", stop, { once: true });
+      return { session: lease.session, roomEditor, signal, release() { released.abort(); lease.release(); } };
+    } catch (error) { lease.release(); throw error; }
+  }
 
-  async preflightRename(from: string, to: string, revision: string): Promise<RenamePreflight> {
-    const result = await this.records.preflightRename(from, to, revision);
+  async create(input: CreateNoteInput): Promise<NoteDocument> { await this.checkWritable(); return this.records.create(input); }
+  async duplicate(document: NoteDocument, destination: string, id: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.duplicate(document, destination, id); }
+  async restore(document: DeletedNote): Promise<NoteDocument> { await this.checkWritable(); return this.records.restore(document); }
+  async update(base: NoteDocument, change: MdbaseRecordChange): Promise<NoteDocument> { await this.checkWritable(); return this.records.update(base, change); }
+  async updateProperties(path: NoteLocation, patch: JsonObject, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateProperties(path, patch, revision); }
+  async updateDocument(path: NoteLocation, document: string, revision: string): Promise<NoteDocument> { await this.checkWritable(); return this.records.updateDocument(path, document, revision); }
+  async updateDocuments(changes: DocumentReplacement[]): Promise<NoteDocument[]> { await this.checkWritable(); return this.records.updateDocuments(changes); }
+
+  async preflightRename(from: NoteLocation, to: string): Promise<RenamePreflight> {
+    const result = await this.records.preflightRename(from, to);
     const affectedPaths = uniquePaths(result.rewrites);
     const brokenPaths = uniquePaths(result.broken);
     return {
       affectedPaths,
       warnings: brokenPaths.map((path) => t`A link in ${path} will stay broken.`),
-      operation: { from, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
+      operation: { from: from.path, to, dryRun: true, wouldRename: true, referencesAffected: result.rewrites.map((rewrite) => ({ path: rewrite.path, ...(rewrite.field ? { field: rewrite.field } : {}) })) }
     };
   }
 
-  async rename(from: string, to: string, revision: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
+  async rename(from: NoteLocation, to: string, updateRefs = true, options: MutationOperationOptions = {}): Promise<NoteDocument> {
     await this.checkWritable();
-    return this.records.rename(from, to, revision, updateRefs, options.signal);
+    return this.records.rename(from, to, updateRefs, options.signal);
   }
 
-  async preflightDelete(path: string, revision: string): Promise<DeletePreflight> {
-    const result = await this.records.preflightDelete(path, revision);
-    const brokenLinkPaths = uniquePaths(result.broken);
-    return { brokenLinkPaths, operation: { path, deleted: false, dryRun: true, wouldDelete: true, brokenLinks: brokenLinkPaths.map((broken) => ({ path: broken })) } };
-  }
-
-  async delete(path: string, revision: string, options: MutationOperationOptions = {}): Promise<void> {
+  async delete(path: NoteLocation, revision: string, options: MutationOperationOptions = {}): Promise<string> {
     await this.checkWritable();
     return this.records.delete(path, revision, options.signal);
   }
@@ -609,7 +693,7 @@ export class NativeEditorGateway implements CollectionGateway {
     return this.records.pendingMutations().map((pending) => ({
       requestId: pending.mutationId,
       operation: pending.operation,
-      fingerprint: pending.recordId,
+      fingerprint: pending.recordIds.join(","),
       status: "outcome_unknown",
       createdAt: pending.createdAt
     }));
@@ -720,9 +804,8 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private summary(): ConnectionSummary {
     const missing = this.missingCapabilities();
-    const entry = this.entry();
     return { collectionId: this.connection.id, role: this.role(), displayName: this.connection.displayName, operations: this.operations(), fileActions: this.fileActions(),
-      ...(entry?.kind === "private" || entry?.mode === "private" ? { private: true as const } : {}),
+      ...(this.isPrivate() ? { private: true as const } : {}),
       ...(missing.length ? { missingCapabilities: missing } : {}) };
   }
 
@@ -755,6 +838,11 @@ export class NativeEditorGateway implements CollectionGateway {
 
   private membershipRole() {
     return this.entry()?.role;
+  }
+
+  private isPrivate() {
+    const entry = this.entry();
+    return entry?.kind === "private" || entry?.mode === "private";
   }
 
   private entry() {

@@ -1121,6 +1121,7 @@ async fn submit(
         } else {
             WaitFor::Published
         }),
+        room: None,
     };
     let receipts: Vec<Receipt> = decode(&t.call(Method::Submit, params.to_cbor()).await?)?;
     let receipt = receipts

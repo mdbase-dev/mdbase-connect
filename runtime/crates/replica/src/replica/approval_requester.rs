@@ -471,6 +471,26 @@ impl<S: Store> Replica<S> {
         journal: &mut dyn ApprovalSecretJournal,
         renew: bool,
     ) -> ApiResult<Option<B32>> {
+        self.requester_commitment(session, journal, Some(renew))
+    }
+
+    /// Restore any in-flight exchange without replacing a spent commitment
+    /// while automatic requests are paused.
+    pub fn restore_device_approval(
+        &mut self,
+        session: SessionId,
+        journal: &mut dyn ApprovalSecretJournal,
+    ) -> ApiResult<()> {
+        self.requester_commitment(session, journal, None)
+            .map(|_| ())
+    }
+
+    fn requester_commitment(
+        &mut self,
+        session: SessionId,
+        journal: &mut dyn ApprovalSecretJournal,
+        renew: Option<bool>,
+    ) -> ApiResult<Option<B32>> {
         let context = self.requester_context(session)?;
         let Some(mut record) = self.requester_load(journal, &context)? else {
             return Ok(None);
@@ -509,6 +529,7 @@ impl<S: Store> Replica<S> {
         if live {
             return Ok(None);
         }
+        let Some(renew) = renew else { return Ok(None) };
         if record.peer.is_some() || renew {
             // The old code is gone at once. Its approver's grant stays usable
             // only until the fresh commitment reaches the log: an Allow the

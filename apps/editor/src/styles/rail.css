@@ -325,7 +325,7 @@
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-caption);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--faint); }
 .status-dot.connected { background: var(--success); }

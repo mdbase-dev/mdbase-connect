@@ -74,8 +74,9 @@ fn frame(plain: &[u8], compress: bool) -> Result<Zeroizing<Vec<u8>>, CryptoError
     Ok(out)
 }
 
-/// Parse a padded frame back into the plaintext.
-fn unframe(padded: &[u8], max_plain: usize) -> Result<Vec<u8>, CryptoError> {
+/// Parse a padded frame back into the plaintext. Without `inflate`, only a
+/// stored (uncompressed) frame opens.
+fn unframe(padded: &[u8], max_plain: usize, inflate: bool) -> Result<Vec<u8>, CryptoError> {
     if padded.len() < FRAME_HEADER {
         return Err(CryptoError::Open);
     }
@@ -95,7 +96,7 @@ fn unframe(padded: &[u8], max_plain: usize) -> Result<Vec<u8>, CryptoError> {
     }
     match alg {
         ALG_NONE if len == raw => Ok(data.to_vec()),
-        ALG_DEFLATE => {
+        ALG_DEFLATE if inflate => {
             let out = miniz_oxide::inflate::decompress_to_vec_with_limit(data, raw)
                 .map_err(|_| CryptoError::Open)?;
             if out.len() == raw {
@@ -166,6 +167,37 @@ pub(crate) fn open_with_salt_bounded(
     body: &[u8],
     max_plain: usize,
 ) -> Result<Vec<u8>, CryptoError> {
+    unframe(
+        &open_padded(key, salt, aad, body, max_plain)?,
+        max_plain,
+        true,
+    )
+}
+
+/// [`open_with_salt_bounded`] for a body sealed without compression: a
+/// DEFLATE frame is refused rather than inflated.
+pub(crate) fn open_with_salt_stored(
+    key: &[u8; 32],
+    salt: &[u8; 16],
+    aad: &[u8],
+    body: &[u8],
+    max_plain: usize,
+) -> Result<Vec<u8>, CryptoError> {
+    unframe(
+        &open_padded(key, salt, aad, body, max_plain)?,
+        max_plain,
+        false,
+    )
+}
+
+/// Decrypt every segment of `body` into the padded frame.
+fn open_padded(
+    key: &[u8; 32],
+    salt: &[u8; 16],
+    aad: &[u8],
+    body: &[u8],
+    max_plain: usize,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if max_plain > MAX_PLAIN {
         return Err(CryptoError::TooLarge);
     }
@@ -194,7 +226,7 @@ pub(crate) fn open_with_salt_bounded(
         );
         padded.extend_from_slice(&pt);
     }
-    unframe(&padded, max_plain)
+    Ok(padded)
 }
 
 /// Seal a payload into an item: draws a fresh salt from `entropy`, sets

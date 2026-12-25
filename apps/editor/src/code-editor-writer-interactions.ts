@@ -5,10 +5,10 @@ import type { LinkTargets } from "./collection-links";
 import { internalLink } from "./links";
 import { markdownReferenceAt } from "./markdown-references";
 import type { CollectionFile, LinkTarget } from "./model";
-import type { NotePreviewAnchor, NotePreviewSource } from "./NotePreview";
+import type { NotePreviewAnchor, NotePreviewController } from "./NotePreview";
 
 /** Where a followed note link opens: in a new tab, in the next pane, or (unset) in place. */
-export interface LinkOpening { where?: "tab" | "beside" }
+export interface LinkOpening { where?: "tab" | "beside"; anchor?: string }
 
 export function writerInteractions(
   linkTargets: () => LinkTargets | undefined,
@@ -16,18 +16,18 @@ export function writerInteractions(
   onOpenLink: () => ((path: string, options?: LinkOpening) => void) | undefined,
   onOpenFileLink: () => ((file: CollectionFile) => void) | undefined,
   onCreateLink: () => ((target: string, label: string | undefined, format: "wikilink" | "markdown") => void) | undefined,
-  onPreviewLink: () => ((path: string, anchor: NotePreviewAnchor, source: NotePreviewSource) => void) | undefined,
-  onDismissLinkPreview: () => (() => void) | undefined
+  onPreviewLink: () => NotePreviewController["request"] | undefined,
+  onDismissLinkPreview: () => NotePreviewController["dismiss"] | undefined
 ): Extension {
-  let hoveredPath: string | undefined;
+  let previewedRaw: string | undefined;
   // The link under the pointer, as written; a lookup that returns after the
   // pointer has moved on shows nothing.
   let hoveredRaw: string | undefined;
-  const dismissPreview = (view: EditorView) => {
-    if (!hoveredPath) return;
-    hoveredPath = undefined;
+  const dismissPreview = (view: EditorView, reason?: "leave") => {
+    if (!previewedRaw) return;
+    previewedRaw = undefined;
     view.dom.classList.remove("cm-hovering-link");
-    onDismissLinkPreview()?.();
+    onDismissLinkPreview()?.(reason);
   };
   /** Follows the link clicked at `position`: a note opens in place, or `where` asks. */
   const follow = (event: MouseEvent, view: EditorView, position: number, where?: LinkOpening["where"]): boolean => {
@@ -42,9 +42,10 @@ export function writerInteractions(
     if (!link.target || !internalLink(link.target) || !targets) return false;
     const raw = view.state.sliceDoc(link.from, link.to);
     event.preventDefault();
+    hoveredRaw = undefined;
     dismissPreview(view);
     const open = (target: LinkTarget) => {
-      if (target.kind === "note") onOpenLink()?.(target.path, { where });
+      if (target.kind === "note") onOpenLink()?.(target.path, { where, anchor: link.anchor });
       else if (target.kind === "file") {
         const file = files().find(candidate => candidate.path === target.path);
         if (file) onOpenFileLink()?.(file);
@@ -91,27 +92,25 @@ export function writerInteractions(
       const targets = linkTargets();
       hoveredRaw = link && targets ? link.raw : undefined;
       if (!link || !targets) {
-        dismissPreview(view);
+        dismissPreview(view, "leave");
         return false;
       }
       const show = (target: LinkTarget | undefined) => {
         if (hoveredRaw !== link.raw) return;
         if (target?.kind !== "note") {
-          dismissPreview(view);
+          dismissPreview(view, "leave");
           return;
         }
-        if (hoveredPath === target.path) return;
-        if (hoveredPath) onDismissLinkPreview()?.();
-        hoveredPath = target.path;
+        if (previewedRaw === link.raw) return;
+        previewedRaw = link.raw;
         view.dom.classList.add("cm-hovering-link");
         const coordinates = view.coordsAtPos(position ?? 0);
         const anchor: NotePreviewAnchor = {
           left: event.clientX,
-          right: event.clientX,
           top: coordinates?.top ?? event.clientY,
           bottom: coordinates?.bottom ?? event.clientY
         };
-        onPreviewLink()?.(target.path, anchor, "editor");
+        onPreviewLink()?.(target.path, anchor, link.fragment);
       };
       const known = targets.get(link.raw);
       if (known) show(known);
@@ -120,7 +119,7 @@ export function writerInteractions(
     },
     mouseleave(_event, view) {
       hoveredRaw = undefined;
-      dismissPreview(view);
+      dismissPreview(view, "leave");
       return false;
     }
   });
@@ -128,7 +127,7 @@ export function writerInteractions(
 
 /** The internal link at `position`, as written in the note: what the hover
  * preview asks the collection about. */
-export function internalLinkAt(doc: string, position: number): { raw: string } | undefined {
+export function internalLinkAt(doc: string, position: number): { raw: string; fragment?: string } | undefined {
   const link = markdownReferenceAt(doc, position, "link");
-  return link && internalLink(link.target) ? { raw: doc.slice(link.from, link.to) } : undefined;
+  return link && internalLink(link.target) ? { raw: doc.slice(link.from, link.to), fragment: link.anchor } : undefined;
 }

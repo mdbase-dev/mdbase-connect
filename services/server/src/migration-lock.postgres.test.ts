@@ -25,7 +25,12 @@ it.skipIf(!testUrl || !approved)("reports only the matching bigint lock on CLI t
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
+    const progress = result.stdout.trim().split("\n").map(line => JSON.parse(line));
+    expect(progress.filter(line => line.migration_step === "migration_lock")).toEqual([
+      { migration_step: "migration_lock", status: "started" },
+      { migration_step: "migration_lock", status: "failed", elapsed_ms: expect.any(Number) }
+    ]);
+    expect(progress.some(line => line.migration_step === "migration_ledger")).toBe(false);
     const lines = result.stderr.trimEnd().split("\n");
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toEqual({

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { AppHttpLogTransport, type AppLogHttpAuthority, type AppLogHttpProof } from "../src/app-host/http-log.js";
+import * as cbor from "../src/cbor.js";
 import { decode, encode, toHex, type CborValue } from "../src/cbor.js";
 import { uuidToBytes } from "../src/codec.js";
 import { AppLogPump, type AppLogCall, type AppLogRuntime } from "../src/app-host/log-pump.js";
@@ -29,6 +30,21 @@ function get() { return request("get_object", new Map<number, CborValue>([[0, uu
 const base64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 describe("actual HTTP framing/authentication port", () => {
+  it("decodes each snapshot object reply once", async () => {
+    const object = new Uint8Array(256 * 1024).fill(42);
+    const payload = new Map<number, CborValue>([[0, object], [2, object.length], [3, sha256(object)]]);
+    const frame = response(1, payload);
+    const f = fixture(() => binary(frame));
+    const decode = vi.spyOn(cbor, "decode");
+    try {
+      const received = await f.send(get());
+      expect(sha256(received)).toEqual(sha256(frame));
+      expect(decode.mock.calls.filter(([bytes]) => bytes.length === frame.length)).toHaveLength(1);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
   it.each(["br"])("admits decoded nonce/RPC %s with wire-length hints, retaining exact call echo", async encoding => {
     const f = fixture((_url, init) => {
       const bytes = response(body(init).get(1)!, null), headers: Record<string,string> = {};

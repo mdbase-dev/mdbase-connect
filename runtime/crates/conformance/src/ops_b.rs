@@ -674,10 +674,15 @@ pub fn query(group: Group<'_>, input: &Value) -> Result<Value, Unsupported> {
             return Ok(query_error(e, group.expect));
         }
     };
-    let env = QueryEnv {
-        now_ms: FIXTURE_INSTANT,
-        tz: "UTC".into(),
-        today: "2026-01-01".into(),
+    let env = match QueryEnv::capture(
+        FIXTURE_INSTANT,
+        parsed.timezone.as_deref(),
+        &state.catalog(),
+        None,
+        || "UTC".into(),
+    ) {
+        Ok(env) => env,
+        Err(e) => return Ok(query_error(e, group.expect)),
     };
     let page = match q::execute(&plan, &state, &env) {
         Ok(page) => page,

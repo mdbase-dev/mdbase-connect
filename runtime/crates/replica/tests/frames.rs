@@ -242,6 +242,7 @@ struct Mock {
     pushes: Vec<(SessionId, Push)>,
     receipts: Vec<Receipt>,
     submit_receipts: Option<Vec<Receipt>>,
+    fence_callback: Option<(SessionId, CallbackId)>,
     fence_results: Vec<(CallbackId, FenceResult)>,
     closed: Vec<SessionId>,
     next_session: u64,
@@ -254,6 +255,7 @@ struct Mock {
     file_error: Option<ErrorCode>,
     validation_rows: Option<Vec<RecordValidation>>,
     validation_calls: Vec<Validate>,
+    room_calls: Vec<(&'static str, Uuid, Vec<u8>)>,
 }
 
 fn nyi<T>() -> ApiResult<T> {
@@ -604,9 +606,35 @@ impl ClientApi for Mock {
     fn unsubscribe_presence(&mut self, _: SessionId, _: Uuid) -> ApiResult<()> {
         Ok(())
     }
+    fn room_join(&mut self, _: SessionId, record: Uuid) -> ApiResult<RoomJoinResult> {
+        self.room_calls.push(("join", record, Vec::new()));
+        Ok(RoomJoinResult {
+            member: mdbn_wire::common::Bytes(vec![1; 32]),
+            writer: true,
+            head: RoomHead {
+                seq: 41,
+                revision: B32([2; 32]),
+                body: "Hello\n".into(),
+            },
+            members: vec![RoomMember {
+                id: mdbn_wire::common::Bytes(vec![3; 16]),
+                writer: false,
+            }],
+            link: true,
+        })
+    }
+    fn room_send(&mut self, _: SessionId, record: Uuid, frame: Vec<u8>) -> ApiResult<()> {
+        self.room_calls.push(("send", record, frame));
+        Ok(())
+    }
+    fn room_leave(&mut self, _: SessionId, record: Uuid) -> ApiResult<()> {
+        self.room_calls.push(("leave", record, Vec::new()));
+        Ok(())
+    }
     fn fence_report(&mut self, s: SessionId, editors: Vec<FenceEditor>) -> ApiResult<()> {
         // Ask the client to apply an edit to the first open file.
         if let Some(e) = editors.first() {
+            self.fence_callback = Some((s, CallbackId(77)));
             self.pushes.push((
                 s,
                 Push::FenceApply {
@@ -622,7 +650,11 @@ impl ClientApi for Mock {
         }
         Ok(())
     }
-    fn fence_result(&mut self, _: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+    fn fence_result(&mut self, s: SessionId, id: CallbackId, r: FenceResult) -> ApiResult<()> {
+        if self.fence_callback != Some((s, id)) {
+            return Err(ErrorCode::InvalidRequest.err("unknown callback"));
+        }
+        self.fence_callback = None;
         self.fence_results.push((id, r));
         Ok(())
     }
@@ -1203,6 +1235,7 @@ fn submit_params(m: Uuid, wait: Option<WaitFor>) -> Cbor {
         wait,
         validation: None,
         source: None,
+        room: None,
     }
     .to_cbor()
 }
@@ -1553,40 +1586,72 @@ fn await_times_out_with_the_pending_receipt_and_can_be_cancelled() {
 
 #[test]
 fn fence_apply_round_trips_as_a_replica_request() {
-    let (mut api, mut f, s) = open();
-    let report = smap(vec![(
-        0,
-        Cbor::Array(vec![smap(vec![
-            (0, Cbor::Text("a.md".into())),
-            (1, Cbor::Bool(false)),
-            (2, B32([2; 32]).to_cbor()),
-        ])]),
-    )]);
-    f.on_frame(&mut api, s, &request(1, "fence_report", report));
-    let out = frames_out(&mut f);
-    let req = out
-        .iter()
-        .find_map(|fr| match fr {
-            ClientFrame::Request(r) => Some(r.clone()),
-            _ => None,
+    for (result, problem, expected) in [
+        (
+            Some(smap(vec![
+                (0, Cbor::Uint(2)),
+                (1, Cbor::Text("buf".into())),
+            ])),
+            None,
+            FenceResult::BufferChanged("buf".into()),
+        ),
+        (
+            Some(smap(vec![(0, Cbor::Uint(2))])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            Some(smap(vec![(0, Cbor::Uint(1)), (1, Cbor::Bool(false))])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            Some(smap(vec![
+                (0, Cbor::Uint(1)),
+                (
+                    1,
+                    Cbor::Text("x".repeat(mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES + 1)),
+                ),
+            ])),
+            None,
+            FenceResult::Failed,
+        ),
+        (
+            None,
+            Some(ErrorCode::Unavailable.problem("failed")),
+            FenceResult::Failed,
+        ),
+    ] {
+        let (mut api, mut f, s) = open();
+        let report = smap(vec![(
+            0,
+            Cbor::Array(vec![smap(vec![
+                (0, Cbor::Text("a.md".into())),
+                (1, Cbor::Bool(false)),
+                (2, B32([2; 32]).to_cbor()),
+            ])]),
+        )]);
+        f.on_frame(&mut api, s, &request(1, "fence_report", report));
+        let out = frames_out(&mut f);
+        let req = out
+            .iter()
+            .find_map(|fr| match fr {
+                ClientFrame::Request(r) => Some(r.clone()),
+                _ => None,
+            })
+            .expect("fence_apply request");
+        assert_eq!(req.method, "fence_apply");
+        let answer = ClientFrame::Response(ClientResponse {
+            id: req.id,
+            result,
+            problem,
         })
-        .expect("fence_apply request");
-    assert_eq!(req.method, "fence_apply");
-    let answer = ClientFrame::Response(ClientResponse {
-        id: req.id,
-        result: Some(smap(vec![
-            (0, Cbor::Uint(2)),
-            (1, Cbor::Text("buf".into())),
-        ])),
-        problem: None,
-    })
-    .to_bytes()
-    .unwrap();
-    f.on_frame(&mut api, s, &answer);
-    assert_eq!(
-        api.fence_results,
-        vec![(CallbackId(77), FenceResult::BufferChanged("buf".into()))]
-    );
+        .to_bytes()
+        .unwrap();
+        f.on_frame(&mut api, s, &answer);
+        f.on_frame(&mut api, s, &answer);
+        assert_eq!(api.fence_results, vec![(CallbackId(77), expected)]);
+    }
 }
 
 #[test]
@@ -2031,4 +2096,189 @@ fn resolve_links_frame_decodes_links_and_refuses_bad_params_before_dispatch() {
         assert_eq!(problem.reason.as_deref(), reason);
     }
     assert_eq!(api.resolve_links_calls.len(), 1);
+}
+
+/// The room methods and pushes as `replica-client-api.md` §15 writes them.
+#[test]
+fn room_requests_and_pushes_have_the_contract_shapes() {
+    let (mut api, mut f, s) = open();
+    let record = uuid(5);
+    let rec = || record.to_cbor();
+    f.on_frame(
+        &mut api,
+        s,
+        &request(1, "room_join", smap(vec![(0, rec())])),
+    );
+    f.on_frame(
+        &mut api,
+        s,
+        &request(
+            2,
+            "room_send",
+            smap(vec![(0, rec()), (1, Cbor::Bytes(vec![9, 8, 7]))]),
+        ),
+    );
+    f.on_frame(
+        &mut api,
+        s,
+        &request(
+            3,
+            "room_send",
+            smap(vec![(0, rec()), (1, Cbor::Text("not bytes".into()))]),
+        ),
+    );
+    f.on_frame(
+        &mut api,
+        s,
+        &request(4, "room_leave", smap(vec![(0, rec())])),
+    );
+    assert_eq!(
+        api.room_calls,
+        vec![
+            ("join", record, vec![]),
+            ("send", record, vec![9, 8, 7]),
+            ("leave", record, vec![]),
+        ]
+    );
+    let out = frames_out(&mut f);
+    assert_eq!(out.len(), 4);
+    assert_eq!(
+        response(&out[0]).result,
+        Some(smap(vec![
+            (0, Cbor::Bytes(vec![1; 32])),
+            (1, Cbor::Bool(true)),
+            (
+                2,
+                smap(vec![
+                    (0, Cbor::Uint(41)),
+                    (1, Cbor::Bytes(vec![2; 32])),
+                    (2, Cbor::Text("Hello\n".into())),
+                ])
+            ),
+            (
+                3,
+                Cbor::Array(vec![smap(vec![
+                    (0, Cbor::Bytes(vec![3; 16])),
+                    (1, Cbor::Bool(false)),
+                ])])
+            ),
+            (4, Cbor::Bool(true)),
+        ]))
+    );
+    assert!(response(&out[1]).problem.is_none());
+    assert_eq!(
+        response(&out[2]).problem.as_ref().map(|p| p.code.as_str()),
+        Some("invalid_request"),
+        "a frame is a byte string"
+    );
+    assert!(response(&out[3]).problem.is_none());
+
+    let revision = B32([4; 32]);
+    api.pushes = vec![
+        (
+            s,
+            Push::RoomFrame {
+                record,
+                from: vec![3; 16],
+                writer: true,
+                frame: vec![9, 8, 7],
+            },
+        ),
+        (
+            s,
+            Push::RoomMembers {
+                record,
+                members: vec![RoomMember {
+                    id: mdbn_wire::common::Bytes(vec![3; 16]),
+                    writer: true,
+                }],
+                link: false,
+                writer: true,
+            },
+        ),
+        (
+            s,
+            Push::RoomEntry {
+                record,
+                seq: 42,
+                revision,
+                body: Some("Hi\n".into()),
+                data: Some(vec![6; 4]),
+                reset: false,
+            },
+        ),
+        (
+            s,
+            Push::RoomEntry {
+                record,
+                seq: 40,
+                revision,
+                body: None,
+                data: None,
+                reset: true,
+            },
+        ),
+        (
+            s,
+            Push::RoomEnd {
+                record,
+                reason: "removed",
+            },
+        ),
+    ];
+    f.pump(&mut api);
+    let pushed: Vec<(String, Cbor)> = frames_out(&mut f)
+        .into_iter()
+        .map(|fr| match fr {
+            ClientFrame::Push(p) => (p.kind, p.payload),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let member = smap(vec![(0, Cbor::Bytes(vec![3; 16])), (1, Cbor::Bool(true))]);
+    assert_eq!(
+        pushed,
+        vec![
+            (
+                "room_frame".to_string(),
+                smap(vec![
+                    (0, rec()),
+                    (1, Cbor::Bytes(vec![3; 16])),
+                    (2, Cbor::Bool(true)),
+                    (3, Cbor::Bytes(vec![9, 8, 7])),
+                ])
+            ),
+            (
+                "room_members".to_string(),
+                smap(vec![
+                    (0, rec()),
+                    (1, Cbor::Array(vec![member])),
+                    (2, Cbor::Bool(false)),
+                    (3, Cbor::Bool(true)),
+                ])
+            ),
+            (
+                "room_entry".to_string(),
+                smap(vec![
+                    (0, rec()),
+                    (1, Cbor::Uint(42)),
+                    (2, Cbor::Bytes(vec![4; 32])),
+                    (3, Cbor::Text("Hi\n".into())),
+                    (4, Cbor::Bytes(vec![6; 4])),
+                ])
+            ),
+            (
+                "room_entry".to_string(),
+                smap(vec![
+                    (0, rec()),
+                    (1, Cbor::Uint(40)),
+                    (2, Cbor::Bytes(vec![4; 32])),
+                    (5, Cbor::Bool(true)),
+                ])
+            ),
+            (
+                "room_end".to_string(),
+                smap(vec![(0, rec()), (1, Cbor::Text("removed".into()))])
+            ),
+        ]
+    );
 }

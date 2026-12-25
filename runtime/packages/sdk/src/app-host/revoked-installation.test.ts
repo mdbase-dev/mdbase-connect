@@ -118,6 +118,7 @@ describe("revoked web installation", () => {
         `mdbase.app.noise.v1.${installation}.${connector}.${device}`,
         `mdbase.app.cloud-copy-outcome.v1.${scope}.${collection}.join`,
         `mdbase.app.private-bootstrap.v1.${scope}.${collection}.enrol`,
+        `mdbase.app.record-drafts.v1.${account}.${installation}.${collection}`,
       ];
       for (const name of oldDatabases) {
         await new Promise<void>((resolve, reject) => {

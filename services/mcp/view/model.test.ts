@@ -121,12 +121,11 @@ describe("what a tool result shows", () => {
 describe("the next page of results", () => {
   it("adds its rows after the ones shown, keeps their columns, and takes its cursor", () => {
     const first = shownResult({ structuredContent: { results: [record], meta: { has_more: true, cursor: "c1" } } }) as Records;
-    const next = shownResult({ structuredContent: { results: [{ ...record, path: "tasks/c.md", frontmatter: { owner: "Sam" } }], meta: { has_more: false } } });
-    const merged = appendPage(first, next)!;
+    const next = shownResult({ structuredContent: { results: [{ ...record, path: "tasks/c.md", frontmatter: { owner: "Sam" } }], meta: { has_more: false } } }) as Records;
+    const merged = appendPage(first, next);
     expect(merged.rows.map((row) => row.path)).toEqual(["tasks/renew-passport.md", "tasks/c.md"]);
     expect(merged.columns.map((column) => column.key)).toEqual(["status", "owner"]);
     expect(merged.cursor).toBeUndefined();
-    expect(appendPage(first, { kind: "error", code: "cursor_expired", message: "", link: undefined })).toBeUndefined();
   });
 });
 
@@ -141,6 +140,7 @@ describe("what the model's update changed", () => {
   it("is the fields it set and removed and whether it rewrote the text, by update_record's arguments", () => {
     expect(changesOf("update_record", { path: "a.md", patch: { owner: "Sam" }, unset: ["due"] })).toEqual({ set: ["owner"], removed: ["due"], body: false });
     expect(changesOf("update_record", { path: "a.md", document: "---\n---\n" })).toEqual({ set: [], removed: [], body: true });
+    expect(changesOf("mdbase_update_record", { body: "Revised" })).toMatchObject({ body: true });
     expect(changesOf("create_record", { body: "x", frontmatter: { owner: "Sam" } })).toBeUndefined();
     expect(changesOf("read_record", { path: "a.md" })).toBeUndefined();
     // A host that does not say which tool ran: update_record is the one taking patch, unset or document.

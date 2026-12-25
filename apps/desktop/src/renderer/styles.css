@@ -15,9 +15,10 @@ button { color: inherit; }
 .content { min-width: 0; flex: 1 1 auto; padding: 72px 48px 64px; overflow: auto; background: var(--paper); }
 .content > * { width: min(820px, 100%); margin-inline: auto; }
 .topbar { display: block; }
-.eyebrow { margin: 0 0 8px; color: var(--muted); font-size: var(--font-size-caption); font-weight: 500; }
 h1 { margin: 0; font-size: var(--font-size-heading); font-weight: var(--font-weight-semibold); line-height: 28px; letter-spacing: -0.01em; }
 .lede { max-width: 600px; margin: 4px 0 0; color: var(--muted); font-size: var(--font-size-ui); line-height: 1.5; }
+.app-messages { position: sticky; z-index: 2; top: 0; background: var(--paper); }
+.app-messages .mdbase-message { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .workspace-stack { display: grid; gap: 56px; margin-top: 32px; }
 .device-requests { margin-top: 32px; }
 .pairing-wait small { color: var(--muted); font-size: var(--font-size-caption); }
@@ -104,19 +105,23 @@ fieldset legend { margin-bottom: 6px; }
 .privacy-lock { display: none; }
 
 .pairing-panel { display: grid; grid-template-columns: minmax(230px, 0.8fr) minmax(330px, 1.2fr); align-items: center; gap: 72px; margin-top: 24px; padding: 18px 0; border: 0; background: var(--paper); }
-.pairing-intro .eyebrow { display: none; }
 .pairing-intro h2 { margin: 0; font-size: 20px; font-weight: var(--font-weight-semibold); letter-spacing: -0.025em; }
 .pairing-intro > p:last-child { max-width: 56ch; margin: 9px 0 0; color: var(--muted); font-size: var(--font-size-ui); line-height: 1.55; }
-.pairing-wait { display: grid; grid-template-columns: 7px 1fr auto; align-items: center; gap: 12px; padding: 15px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.pairing-wait div { display: grid; gap: 4px; min-width: 0; }
+.pairing-reason { margin: 0 0 12px; font-size: var(--font-size-ui); }
+.pairing-wait { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: start; gap: 12px; padding: 15px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.pairing-wait > .status-glyph { margin-top: 3px; }
+.pairing-wait > div { display: grid; grid-column: 2; gap: 4px; min-width: 0; }
+.pairing-wait > div:last-child { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: -10px; }
+.pairing-wait code { overflow-wrap: anywhere; }
 .pairing-wait strong { font-size: var(--font-size-ui); font-weight: var(--font-weight-semibold); }
 .modal { width: min(460px, calc(100% - 60px)); padding: 28px; border: 1px solid var(--line-strong); border-radius: 3px; background: var(--paper); color: var(--ink); }
 .modal .mdbase-dialog-body { padding: 0; }
 .modal h2 { margin: 0; font-size: 20px; font-weight: var(--font-weight-semibold); letter-spacing: -0.025em; }
-.modal .mdbase-dialog-body > p:not(.eyebrow) { margin: 8px 0 20px; color: var(--muted); font-size: var(--font-size-ui); line-height: 1.5; }
-.modal label { display: grid; gap: 6px; margin-top: 14px; }
+.modal .mdbase-dialog-body > p { margin: 0; color: var(--muted); font-size: var(--font-size-ui); line-height: 1.5; }
+.modal .mdbase-disclosure > summary { font-size: var(--font-size-ui); }
+.modal label { display: grid; gap: 6px; }
 .folder-picker { --control-font-size: var(--font-size-caption); overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; padding-top: 15px; border-top: 1px solid var(--line); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; padding-top: 15px; border-top: 1px solid var(--line); }
 
 @media (max-width: 1000px) {
   .content { padding-inline: 24px; }
@@ -154,10 +159,16 @@ fieldset legend { margin-bottom: 6px; }
 .collection-card-main > div, .collection-card-status { display: flex; flex-direction: column; gap: 3px; }
 .collection-card-main h3 { overflow: hidden; margin: 0; font-size: var(--font-size-ui); text-overflow: ellipsis; white-space: nowrap; }
 .collection-card-main code { overflow: hidden; color: var(--muted); font-size: var(--font-size-caption); text-overflow: ellipsis; white-space: nowrap; }
+.collection-card-status > span, .home-collections span { position: relative; }
+/* The mark hangs in the gutter, so statuses stay aligned whether or not they have one. */
+.collection-card-status .status-glyph { position: absolute; top: 1px; left: -20px; }
+.home-collections .status-glyph { margin-right: 6px; vertical-align: -2px; }
 .collection-card-status { min-width: 0; font-size: var(--font-size-caption); }
 .collection-card-status small { overflow: hidden; color: var(--muted); font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .collection-card > .collection-notice, .collection-card > .collection-status-detail, .collection-card > .approval-check { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-caption); }
-.collection-holds { display: grid; gap: 8px; padding: 10px 0 0 19px; font-size: var(--font-size-caption); }
+/* Everything under a row starts where the collection's name does. */
+.collection-card > :not(.collection-card-main, .collection-card-status, .collection-menu-trigger, .mdbase-menu, dialog) { margin-inline-start: 28px; }
+.collection-holds { display: grid; gap: 8px; padding: 10px 0 0; font-size: var(--font-size-caption); }
 .collection-holds p { margin: 0; color: var(--muted); }
 .collection-holds ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .collection-holds li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -169,12 +180,12 @@ fieldset legend { margin-bottom: 6px; }
 .activity-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .activity-list li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: var(--font-size-caption); }
 .activity-list time { flex: 0 0 auto; color: var(--muted); font-size: var(--font-size-caption); }
-.collection-details { display: grid; gap: 10px; padding: 10px 0 0 19px; }
-.collection-mode-pending { display: grid; justify-items: start; gap: 8px; padding-inline-start: 28px; }
+.collection-details { display: grid; gap: 10px; padding: 10px 0 0; }
+.collection-mode-pending { display: grid; justify-items: start; gap: 8px; }
 .collection-mode-pending > .collection-status-detail { margin: 0; font-size: var(--font-size-caption); }
-.collection-mode-panel { display: grid; gap: 10px; padding: 12px 0 0 28px; border-top: 1px solid var(--line); }
+.collection-mode-panel { display: grid; gap: 10px; padding: 12px 0 0; border-top: 1px solid var(--line); }
 .collection-card > .sync-files { grid-column: 1 / -1; }
-.sync-files { display: grid; gap: 10px; padding: 10px 0 0 19px; }
+.sync-files { display: grid; gap: 10px; padding: 10px 0 0; }
 .sync-files > p, .sync-files small { margin: 0; color: var(--muted); font-size: var(--font-size-caption); line-height: 1.45; }
 .sync-files fieldset > div { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .sync-files-field { display: grid; gap: 4px; font-size: var(--font-size-caption); }

@@ -3,6 +3,8 @@ import {resolve, join} from "node:path";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import {buildApp} from "./app.js";
 import {createDatabase} from "./db.js";
+import {generateKeyPairSync, sign} from "node:crypto";
+import {certDigest, keyId} from "./features/next/policy-wire.js";
 
 const resources:Array<()=>Promise<void>>=[];
 afterAll(async()=>{while(resources.length)await resources.pop()!();});
@@ -65,5 +67,41 @@ describe("approval HTML opener policy",()=>{
     for(const request of [{url:"/v1/auth/config"},{url:`/pair/${id}`,headers:{accept:"application/json"}}]){
       const reply=await app.inject(request);expect(reply.headers["cross-origin-opener-policy"]).toBe("same-origin");
     }
+  });
+  it("allows WebSocket connections to the configured hosted replica origin in CSP connect-src", async () => {
+    const rootKey = generateKeyPairSync("ed25519");
+    const policyKey = generateKeyPairSync("ed25519");
+    const logKey = generateKeyPairSync("ed25519");
+    const rootPublic = rootKey.publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+    const policyPublic = policyKey.publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+    const policyPrivateKeyPem = policyKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const logKeyPem = logKey.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const notBefore = Date.now() - 60_000;
+    const notAfter = Date.now() + 30 * 86_400_000;
+    const root = keyId(rootPublic);
+    const signature = sign(null, certDigest({ policyPublicKey: policyPublic, notBefore, notAfter, root }), rootKey.privateKey);
+    const db = await createDatabase("memory");
+    resources.push(() => db.end());
+    const { app: hostedApp } = await buildApp({
+      db,
+      publicUrl,
+      nextControlPlane: {
+        rootPublicKey: rootPublic,
+        policyPrivateKeyPem,
+        policyCert: {
+          policy_public_key: Buffer.from(policyPublic).toString("hex"),
+          not_before: notBefore,
+          not_after: notAfter,
+          root_key_id: Buffer.from(root).toString("hex"),
+          signature: Buffer.from(signature).toString("hex")
+        },
+        logService: { url: "https://log.example", tokenIssuerKeyPem: logKeyPem, transportKeyPem: logKeyPem },
+        serviceTokens: {},
+        hostedClientUrl: "https://hosted.example"
+      }
+    });
+    resources.push(() => hostedApp.close());
+    const reply = await hostedApp.inject({ url: "/v1/auth/config" });
+    expect(reply.headers["content-security-policy"]).toContain("connect-src 'self' wss://hosted.example");
   });
 });

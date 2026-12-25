@@ -354,6 +354,7 @@ async fn original_native_capture(lose_capture_ack: bool) {
         include: None,
         validation: None,
         source: None,
+        room: None,
     };
     assert!(
         f.runtime

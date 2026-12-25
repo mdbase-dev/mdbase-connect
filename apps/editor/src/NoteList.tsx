@@ -11,6 +11,7 @@ import type { CollectionTypeDescriptor } from "./connect-types";
 import { CaretDownIcon as CaretDown, CheckCircleIcon, FilePlusIcon as FilePlus, PlusIcon as Plus, SidebarSimpleIcon as PanelLeft, UploadSimpleIcon as UploadSimple } from "./icons";
 import { ContextMenu, type ActionMenuItem } from "./ContextMenu";
 import { FOLDER_PATH_MIME } from "./folder-change";
+import type { NotePreviewController } from "./NotePreview";
 import { NoteSearchField } from "./NoteSearchField";
 import type { CollectionFile, NoteSummary } from "./model";
 import { folder, noteExcerpt, formatTimestamp, noteTitle, noteTypeIcon, typeDisplayName } from "./note";
@@ -21,7 +22,7 @@ import { searchTextRanges, type NoteSearchContext, type NoteSearchResult } from 
 import { SearchMatchText } from "./SearchMatchText";
 import { TypeIcon } from "./TypeIcon";
 import { SkeletonLines } from "./WorkspaceChrome";
-import { browserListItems, noteAndFileCount, collectionFileFormat, collectionFileTitle, formatFileSize, type CollectionBrowserEntry } from "./collection-browser";
+import { browserListItems, relevanceOrder, noteAndFileCount, collectionFileFormat, collectionFileTitle, formatFileSize, type CollectionBrowserEntry } from "./collection-browser";
 
 // The glyph font is large; rows reserve the icon's space and draw it once the font module arrives.
 
@@ -29,7 +30,7 @@ const listNavigationKeys: Record<string, true> = { ArrowDown: true, ArrowUp: tru
 
 import { matchesCommandShortcut } from "./editor-commands";
 
-export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, uploadProgress, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
+export function NoteList({ entries, selection, onSelection, selecting = false, onStartSelecting, selectionBar, pinnedPaths = [], noteCount, fileCount, types, selectedPath, selectedFilePath, pendingPath, pendingFilePath, statuses, arrivingPath, search, searchQuery, searchContexts, sort, getSortFields, scopeLabel, collectionName, loading, structureLoading, structureError, filesLoading, fileError, searchPending, searchError, contentError, total, leadingActions, trailingActions, onSearch, onSort, onClearScope, onRetryStructure, onRetrySearch, onRetryContent, onRetryFiles, onSelect, onSelectFile, onOpenInNewTab, filter, tags = [], filterTypes = [], onFilter, noteActions, onRename, onDelete, hoverPreview, onPeek, peek, peekTitle, onClosePeek, onCreate, onCreateOfType, onUploadFiles, uploadLabel, onDropFiles, uploadingFiles = false, drafts = [], onOpenDraft, onCollections, compact = false, onCompact }: {
   entries: CollectionBrowserEntry[];
   selection?: NoteSelection;
   onSelection?: (selection: NoteSelection) => void;
@@ -85,6 +86,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   noteActions?: (path: string) => ActionMenuItem[];
   onRename?: (path: string) => void;
   onDelete?: (path: string) => void;
+  hoverPreview?: Pick<NotePreviewController, "request" | "dismiss">;
   onPeek?: (path: string) => void;
   peek?: ReactNode;
   peekTitle?: string;
@@ -98,7 +100,6 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   /** Upload external files dropped directly onto the notes and files list. */
   onDropFiles?: (files: File[]) => void;
   uploadingFiles?: boolean;
-  uploadProgress?: ReactNode;
   /** New notes that are not in the collection yet: untouched, waiting on a required field, or being written. */
   drafts?: { id: string; title: string; status: string; selected: boolean }[];
   onOpenDraft?: (id: string) => void;
@@ -144,7 +145,8 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
   const revealedEntry = useRef<string | undefined>(undefined);
   const searching = Boolean(searchQuery.trim());
   const pins = useMemo(() => new Set(!searching && !filter ? pinnedPaths : []), [filter, pinnedPaths, searching, i18n.locale]);
-  const listItems = useMemo(() => browserListItems(entries, sort, types, undefined, searching, pins), [entries, searching, sort, types, pins, i18n.locale]);
+  const ranked = relevanceOrder(searchQuery, sort);
+  const listItems = useMemo(() => browserListItems(entries, sort, types, undefined, ranked, pins), [entries, ranked, sort, types, pins, i18n.locale]);
   const headerIndexes = useMemo(() => listItems.flatMap((item, index) => item.kind === "header" ? [index] : []), [listItems]);
   // The group the viewport is inside stays rendered and sticks to the top of the list.
   const stickyHeader = useRef<number | undefined>(undefined);
@@ -308,7 +310,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
 
   const touch = coarsePointer();
   return <section className="note-list-pane" aria-label={t`Notes and files`}>
-    <header className="list-header"><button className="mobile-collections icon-button" aria-label={t`Collections`} onClick={onCollections}><PanelLeft aria-hidden="true" /></button>{leadingActions}<div><h1>{collectionName}</h1><p aria-live="polite">{browserCountLabel(noteCount, fileCount, entries.length, loading, structureLoading, filesLoading, searchPending, total, Boolean(search.trim()), sort, Boolean(structureError || (search.trim() && searchError)))}{structureError ? <button className="list-retry" title={structureError} onClick={onRetryStructure}><Trans>Retry notes</Trans></button> : contentError && <button className="list-retry" title={contentError} onClick={onRetryContent}><Trans>Retry notes</Trans></button>}{search.trim() && searchError && (onRetrySearch ? <button className="list-retry" title={searchError} onClick={onRetrySearch}><Trans>Retry search</Trans></button> : <> · <Trans>Search limit reached. Try a different term.</Trans></>)}{fileError && <button className="list-retry" title={fileError} onClick={onRetryFiles}><Trans>Retry files</Trans></button>}</p></div>{trailingActions}{onCreate ? <div className="new-note-group"><button className="new-note" aria-label={t`New note`} title={t`New note`} aria-keyshortcuts="C Control+Shift+N Meta+Shift+N" onClick={onCreate}><Plus aria-hidden="true" /><span><Trans context="button that creates a note">New</Trans></span></button>{onUploadFiles ? <><button {...newMenu.triggerProps} className="new-note-type" aria-label={t`New menu`} title={t`New menu`}><CaretDown aria-hidden="true" /></button><Menu open={newMenu.open} id={newMenu.id} label={t`New`} triggerRef={newMenu.trigger} onClose={newMenu.close}>{onCreateOfType && <button role="menuitem" className="mdbase-menu-item" onClick={() => { newMenu.close(true); onCreateOfType(); }}><FilePlus aria-hidden="true" /><Trans>New note of type…</Trans></button>}<button role="menuitem" className="mdbase-menu-item" disabled={uploadingFiles} onClick={() => { newMenu.close(true); onUploadFiles(); }}><UploadSimple aria-hidden="true" />{uploadingFiles ? t`Uploading files…` : uploadLabel ?? t`Upload files…`}</button></Menu></> : onCreateOfType && <button className="new-note-type" aria-label={t`New note of type…`} title={t`New note of type…`} aria-keyshortcuts="Shift+C" aria-haspopup="dialog" onClick={onCreateOfType}><CaretDown aria-hidden="true" /></button>}</div> : onUploadFiles && <div className="new-note-group"><button className="new-note" aria-label={uploadLabel ?? t`Upload files`} title={uploadLabel ?? t`Upload files`} disabled={uploadingFiles} onClick={onUploadFiles}><UploadSimple aria-hidden="true" /><span>{uploadLabel ?? t`Upload`}</span></button></div>}</header>
+    <header className="list-header"><button className="mobile-collections icon-button" aria-label={t`Collections`} onClick={onCollections}><PanelLeft aria-hidden="true" /></button>{leadingActions}<div><h1>{collectionName}</h1><p aria-live="polite">{browserCountLabel(noteCount, fileCount, entries.length, loading, structureLoading, filesLoading, searchPending, total, Boolean(search.trim()), ranked, sort, Boolean(structureError || (search.trim() && searchError)))}{structureError ? <button className="list-retry" title={structureError} onClick={onRetryStructure}><Trans>Retry notes</Trans></button> : contentError && <button className="list-retry" title={contentError} onClick={onRetryContent}><Trans>Retry notes</Trans></button>}{search.trim() && searchError && (onRetrySearch ? <button className="list-retry" title={searchError} onClick={onRetrySearch}><Trans>Retry search</Trans></button> : <> · <Trans>Search limit reached. Try a different term.</Trans></>)}{fileError && <button className="list-retry" title={fileError} onClick={onRetryFiles}><Trans>Retry files</Trans></button>}</p></div>{trailingActions}{onCreate ? <div className="new-note-group"><button className="new-note" aria-label={t`New note`} title={t`New note`} aria-keyshortcuts="C Control+Shift+N Meta+Shift+N" onClick={onCreate}><Plus aria-hidden="true" /><span><Trans context="button that creates a note">New</Trans></span></button>{onUploadFiles ? <><button {...newMenu.triggerProps} className="new-note-type" aria-label={t`New menu`} title={t`New menu`}><CaretDown aria-hidden="true" /></button><Menu open={newMenu.open} id={newMenu.id} label={t`New`} triggerRef={newMenu.trigger} onClose={newMenu.close}>{onCreateOfType && <button role="menuitem" className="mdbase-menu-item" onClick={() => { newMenu.close(true); onCreateOfType(); }}><FilePlus aria-hidden="true" /><Trans>New note of type…</Trans></button>}<button role="menuitem" className="mdbase-menu-item" disabled={uploadingFiles} onClick={() => { newMenu.close(true); onUploadFiles(); }}><UploadSimple aria-hidden="true" />{uploadingFiles ? t`Uploading files…` : uploadLabel ?? t`Upload files…`}</button></Menu></> : onCreateOfType && <button className="new-note-type" aria-label={t`New note of type…`} title={t`New note of type…`} aria-keyshortcuts="Shift+C" aria-haspopup="dialog" onClick={onCreateOfType}><CaretDown aria-hidden="true" /></button>}</div> : onUploadFiles && <div className="new-note-group"><button className="new-note" aria-label={uploadLabel ?? t`Upload files`} title={uploadLabel ?? t`Upload files`} disabled={uploadingFiles} onClick={onUploadFiles}><UploadSimple aria-hidden="true" /><span>{uploadLabel ?? t`Upload`}</span></button></div>}</header>
     <div className="note-list-controls">
       <NoteSearchField search={search} filter={filter} tags={tags} types={filterTypes} onSearch={onSearch} onFilter={onFilter ?? onClearScope} onResults={(first) => {
         if (first && entries[0]) {
@@ -328,7 +330,7 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
       }} />
       <NoteListViewOptions sort={sort} getFields={getSortFields} scopeLabel={filter ? undefined : scopeLabel} compact={compact} onSort={onSort} onClearScope={onClearScope} onCompact={onCompact} />
     </div>
-    <div className="note-selection-slot">{selectionBar}{uploadProgress}</div>
+    <div className="note-selection-slot">{selectionBar}</div>
     <div className="note-drafts" role="group" aria-label={t`Notes not saved yet`} hidden={!drafts.length}>{drafts.map((draft) => <button key={draft.id}
       className={`note-draft${draft.selected ? " selected" : ""}`} aria-current={draft.selected ? "true" : undefined} onClick={() => onOpenDraft?.(draft.id)}>
       <span className={`note-title${draft.title ? "" : " note-title-empty"}`}>{draft.title || t`Untitled`}</span>
@@ -356,7 +358,14 @@ export function NoteList({ entries, selection, onSelection, selecting = false, o
         const match = context?.kind !== "title" && context?.text ? context : undefined;
         const excerpt = compact || match ? "" : noteExcerpt(note, types);
         const title = noteTitle(note, types);
-        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={excerpt ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`} draggable={!status?.disabled && !touch} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
+        return <ContextMenu key={note.path} className="note-row-context" showTrigger={false} label={t`${title} note actions`} getItems={() => rowActions(note.path)} style={{ transform: `translateY(${virtualRow.start}px)`, height: virtualRow.size }}><button id={`note-entry-${virtualRow.index}`} tabIndex={-1} role="option" aria-selected={selectedPaths.has(note.path)} aria-busy={status?.busy || undefined} aria-disabled={status?.disabled || undefined} aria-describedby={excerpt ? `note-excerpt-${virtualRow.index}` : undefined} className={`note-row${note.path === arrivingPath ? " note-row-arrival" : ""}${selectedPaths.has(note.path) ? " selected" : ""}${note.path === focusedPath ? " list-focused" : ""}${status ? ` ${status.tone}` : ""}`}
+          onMouseEnter={(event) => {
+            if (!hoverPreview || peek || status?.disabled || event.buttons !== 0) return;
+            const { top, bottom, right } = event.currentTarget.getBoundingClientRect();
+            hoverPreview.request(note.path, { top, bottom, right });
+          }}
+          onMouseLeave={() => hoverPreview?.dismiss("leave")}
+          draggable={!status?.disabled && !touch} onDragStart={(event) => { event.dataTransfer.setData(NOTE_PATHS_MIME, JSON.stringify(selectedPaths.has(note.path) ? currentSelection.paths : [note.path])); event.dataTransfer.effectAllowed = "move"; }} onClick={(event) => {
             if (status?.disabled) return;
             if (selecting) onSelection?.(selectNote(currentSelection, note.path, selectablePaths(), "toggle"));
             else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && onOpenInNewTab && currentSelection.paths.length <= 1) {
@@ -405,15 +414,13 @@ const NoteRowContent = memo(function NoteRowContent({ note, title, types, compac
       {noteFolder && <span className="note-folder">{noteFolder}</span>}
       {match ? <span className={`note-excerpt note-search-context ${match.kind}`}><SearchMatchText text={match.text} ranges={match.ranges} /></span>
         : excerpt ? <span id={`note-excerpt-${index}`} aria-hidden="true" className="note-excerpt"><SearchMatchText text={excerpt} ranges={searchQuery ? searchTextRanges(excerpt, searchQuery) : []} /></span>
-        : note.body !== undefined
-          ? <span className="note-excerpt note-excerpt-empty" aria-hidden="true"><Trans>No additional text</Trans></span>
-          : <span className="note-excerpt note-excerpt-placeholder" aria-hidden="true" />}
+        : note.body !== undefined && <span className="note-excerpt note-excerpt-empty" aria-hidden="true"><Trans>No additional text</Trans></span>}
       {typed && <span className="note-type-badge" title={t`Type: ${note.types.join(", ")}`}>{icon && <span className="note-type-icon" aria-hidden="true"><TypeIcon name={icon} /></span>}{note.types.map(typeDisplayName).join(" · ")}</span>}
     </span>)}
   </>;
 });
 
-function browserCountLabel(noteCount: number, fileCount: number, resultCount: number, loading: boolean, structureLoading: boolean, filesLoading: boolean, searchPending: boolean, total: number | undefined, searching: boolean, sort: NoteSort, incomplete: boolean): string {
+function browserCountLabel(noteCount: number, fileCount: number, resultCount: number, loading: boolean, structureLoading: boolean, filesLoading: boolean, searchPending: boolean, total: number | undefined, searching: boolean, ranked: boolean, sort: NoteSort, incomplete: boolean): string {
   if (incomplete) return searching ? t`${resultCount.toLocaleString(displayLocale())} found so far · incomplete` : t`${noteCount.toLocaleString(displayLocale())} notes loaded · incomplete`;
   if ((loading || filesLoading || searchPending) && searching) return resultCount ? t`${resultCount.toLocaleString(displayLocale())} found so far` : t`Searching`;
   if ((structureLoading || filesLoading) && noteCount === 0 && fileCount === 0) return t`Reading notes and files`;
@@ -422,8 +429,13 @@ function browserCountLabel(noteCount: number, fileCount: number, resultCount: nu
     const files = plural(fileCount, { one: "# file", other: "# files" });
     return fileCount ? t`${notes} · ${files}` : notes;
   }
-  if (searching) return t`${resultCount.toLocaleString(displayLocale())} found · relevance`;
-  return noteAndFileCount(noteCount, fileCount, noteSortSummary(sort));
+  if (ranked) return t`${resultCount.toLocaleString(displayLocale())} found · relevance`;
+  const summary = noteSortSummary(sort);
+  if (searching) {
+    const found = t`${resultCount.toLocaleString(displayLocale())} found`;
+    return summary ? `${found} · ${summary}` : found;
+  }
+  return noteAndFileCount(noteCount, fileCount, summary);
 }
 
 function fileFolder(file: CollectionFile): string {

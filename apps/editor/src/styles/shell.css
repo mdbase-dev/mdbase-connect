@@ -3,6 +3,24 @@
   --pane-bar: 52px;
 }
 
+.editor-workspace-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.editor-workspace-frame > .app-shell {
+  flex: 1;
+  min-height: 0;
+}
+
+.editor-workspace-frame > .mdbase-upload-progress {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+
 .app-shell {
   --collection-track: 176px;
   --list-track: 304px;

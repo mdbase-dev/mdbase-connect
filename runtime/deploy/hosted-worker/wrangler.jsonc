@@ -1,6 +1,6 @@
 {
-  // The hosted replica: one Durable Object per cloud-copy collection.
-  // LAB (mdbase-lab account) only until the custody/admission/Noise gates land.
+  // Hosted replica Worker used in production, with one Durable Object per cloud-copy collection.
+  // This configuration names LAB resources. Production supplies its own bindings and routes.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mdbase-next-hosted-lab",
   "main": "src/worker.ts",

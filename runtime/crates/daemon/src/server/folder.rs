@@ -148,7 +148,7 @@ fn read_config(
     Ok(Some((text, config)))
 }
 
-fn config_map(text: &str) -> Result<mdbn_core::value::Map, mdbn_core::yaml::YamlError> {
+pub(super) fn config_map(text: &str) -> Result<mdbn_core::value::Map, mdbn_core::yaml::YamlError> {
     Ok(match mdbn_core::yaml::parse_value(text)? {
         Some(mdbn_core::value::Value::Map(m)) => m,
         _ => mdbn_core::value::Map::new(),
@@ -192,6 +192,37 @@ pub(super) fn without_legacy_identity(text: &str) -> Option<String> {
     (config_map(&out).ok()? == expected).then_some(out)
 }
 
+/// Remove only the nested collection ID. Compare parsed maps before accepting a
+/// textual edit, so unfamiliar YAML styles fail without losing sibling metadata.
+pub(super) fn without_collection_id(text: &str) -> Option<String> {
+    let mut expected = config_map(text).ok()?;
+    let mdbn_core::value::Value::Map(extension) = expected.get_mut(LEGACY_IDENTITY_KEY)? else {
+        return None;
+    };
+    extension.remove("collection_id")?;
+    if extension.is_empty() {
+        return without_legacy_identity(text);
+    }
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let end = offset + line.len();
+        if line.starts_with([' ', '\t'])
+            && line
+                .trim_start()
+                .split_once(':')
+                .is_some_and(|(key, _)| key.trim_end().trim_matches(['\'', '"']) == "collection_id")
+        {
+            let mut candidate = text.to_owned();
+            candidate.replace_range(offset..end, "");
+            if config_map(&candidate).ok().as_ref() == Some(&expected) {
+                return Some(candidate);
+            }
+        }
+        offset = end;
+    }
+    None
+}
+
 /// Remove the orphaned Connect identity from `root`'s `mdbase.yaml`, as the user
 /// confirmed in `collection.add`.
 pub(super) fn remove_legacy_identity(root: &std::path::Path) -> Result<(), ControlError> {
@@ -207,12 +238,16 @@ pub(super) fn remove_legacy_identity(root: &std::path::Path) -> Result<(), Contr
             ),
         )
     })?;
+    write_config(&path, &out)
+}
+
+pub(super) fn write_config(path: &std::path::Path, out: &str) -> Result<(), ControlError> {
     // The user's file keeps its permissions (`write_atomic` creates it private).
-    let permissions = std::fs::metadata(&path).map(|m| m.permissions());
+    let permissions = std::fs::metadata(path).map(|m| m.permissions());
     permissions
         .and_then(|p| {
-            fsutil::write_atomic(&path, out.as_bytes())?;
-            std::fs::set_permissions(&path, p)
+            fsutil::write_atomic(path, out.as_bytes())?;
+            std::fs::set_permissions(path, p)
         })
         .map_err(|e| ControlError::internal(format!("mdbase.yaml: {e}")))
 }

@@ -9,12 +9,9 @@ packages retain their own versions:
 | `@mdbase-dev/obsidian-runtime` | `0.0.0` | `runtime/packages/obsidian-runtime` |
 | `@mdbase-dev/mdbase` | `0.5.0` (universal WebAssembly helpers only) | `runtime/packages/mdbase` |
 
-The existing `publish-npm.yml` does not publish these packages. The SDK now uses
-the separate source-build `publish-sdk-npm.yml` workflow from the production-verified
-release tag; see [SDK publication](sdk-publication.md). Only production is
-published to npmjs; staging/LAB use attested GitHub prerelease assets, not a
-registry. **Do not use the archive preparation,
-local-bootstrap or dispatch instructions below for any SDK package.**
+The production, staging and release LAB SDK packages share the continuous
+`publish-npm.yml` workflow with UI, translations and protocol. The qualified
+RC and its production promotion use the [SDK publication procedure](continuous-sdk-release.md).
 
 For `@mdbase-dev/mdbase` and `@mdbase-dev/obsidian-runtime` only, use the separate
 `publish-runtime-npm.yml` manual workflow. It publishes one reviewed, committed

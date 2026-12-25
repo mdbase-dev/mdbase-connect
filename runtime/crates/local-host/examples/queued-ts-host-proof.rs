@@ -312,6 +312,7 @@ fn main() {
                 wait: None,
                 validation: None,
                 source: None,
+                room: None,
             },
         )
         .unwrap();

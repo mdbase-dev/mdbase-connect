@@ -5,7 +5,7 @@ import { resolveHostedCollectionAccess, resolveLocalCollectionAccess } from "../
 import { matchesMembershipBinding, membershipBindingForAccess } from "../collections/collection-membership-binding.js";
 import type { DatabasePool } from "../../db.js";
 import { bearerToken, requireInstallationDeviceConnector } from "../../platform/request-authentication.js";
-import { inTransaction, refuse } from "../next/bootstrap-common.js";
+import { refuse } from "../next/bootstrap-common.js";
 import { nativeCollectionMembers, nextDevicePeople } from "../next/people.js";
 import { requireCollectionNotDeleted } from "../next/collection-deletion.js";
 import { resolveNativeCollectionAccess, type NativeSync } from "../authorizations/native-approval-service.js";
@@ -58,7 +58,7 @@ export function registerPeopleRoutes(app: FastifyInstance, options: PeopleRoutes
         const deviceId = query.device_id?.toLowerCase() ?? connector.installation_device_id;
         if (!deviceId) return reply.code(400).send(apiError("invalid_request","An exact registered device ID is required."));
         try {
-          const result = await inTransaction(options.db,client=>nextDevicePeople(client,connector,collectionId.toLowerCase(),deviceId,permission,issuer));
+          const result = await nextDevicePeople(options.db,connector,collectionId.toLowerCase(),deviceId,permission,issuer);
           const settingsUrl = permission === "identity" ? personSettingsUrl(options,collectionId) : null;
           return settingsUrl ? { ...result, person_settings_url: settingsUrl } : result;
         } catch (error) { return refuse(reply,error,"This device cannot read this collection's people."); }

@@ -1,3 +1,5 @@
+import { webSignInProblem } from "../src/app-host/web-sign-in-problem.js";
+import { describeError } from "../src/describe-error.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     AppCpCloudCopyBootstrap,
@@ -244,11 +246,14 @@ describe("first-party cloud-copy CP bootstrap (protocol/native/persistence stand
         f.fetch.mockImplementation(async (url, init) =>
             new URL(String(url)).pathname === "/v1/next/devices/challenge"
                 ? original(url, init)
-                : Response.json({ error: { code: "account_collection_quota_exceeded" } }, { status: 429 }),
+                : Response.json({ error: { code: "account_collection_quota_exceeded", details: { limit: 3, used: 4, plan: "open_beta_v1" } } }, { status: 429 }),
         );
-        await expect(f.create().bootstrap({ signal: f.signal })).rejects.toMatchObject({
-            reason: "account_collection_quota_exceeded", retryable: false,
-        });
+        const attempt = f.create().bootstrap({ signal: f.signal });
+        await expect(attempt).rejects.toMatchObject({reason: "account_collection_quota_exceeded", retryable: false});
+        const error = await attempt.catch(error => error);
+        const {problem, detail} = webSignInProblem(error);
+        expect(describeError(structuredClone({problem, problemDetail: detail}))?.message)
+            .toContain("You are using 4 synced collections. The limit for the Open Beta plan is 3.");
         expect(f.fetch).toHaveBeenCalledTimes(2);
         expect(f.persistence.completed).not.toHaveBeenCalled();
     });

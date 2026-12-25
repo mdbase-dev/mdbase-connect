@@ -82,7 +82,7 @@ fn membership_events_are_queued_whatever_else_is_dropped() {
     let mut queued = 0;
     // Far more than the 256 KiB ephemeral buffer, interleaved with events.
     for i in 0..400i64 {
-        let (_, joined) = hub.join(2, b.id, STREAM, i).unwrap();
+        let (_, joined) = hub.join(2, b.id, STREAM, i * 1000).unwrap();
         let (_, message) = hub
             .send(
                 2,
@@ -115,4 +115,89 @@ fn membership_events_are_queued_whatever_else_is_dropped() {
             .all(|pair| pair == [StreamEventKind::Joined, StreamEventKind::Left]),
         "in order"
     );
+}
+
+fn rate_limited(e: mdbn_log_service::error::ServiceError) -> (String, u64) {
+    assert_eq!(e.code, mdbn_log_service::error::Code::RateLimited);
+    (e.reason.unwrap(), e.retry_after_ms.unwrap())
+}
+
+#[test]
+fn leaving_and_joining_again_does_not_refill_the_send_budget() {
+    let (c, a, b) = fixture();
+    let mut hub = Hub::new(c);
+    hub.join(1, a.id, STREAM, 0).unwrap();
+    hub.join(2, b.id, STREAM, 0).unwrap();
+    let send =
+        |hub: &mut Hub, now: i64| hub.send(2, STREAM, b.ephemeral(c, STREAM, 1, vec![1]), now);
+    for _ in 0..30 {
+        send(&mut hub, 0).unwrap();
+    }
+    let (reason, _) = rate_limited(send(&mut hub, 0).unwrap_err());
+    assert_eq!(reason, "stream_rate");
+    hub.leave(2, &STREAM);
+    hub.join(2, b.id, STREAM, 0).unwrap();
+    let (reason, _) = rate_limited(send(&mut hub, 0).unwrap_err());
+    assert_eq!(
+        reason, "stream_rate",
+        "the connection's budget, not the membership's"
+    );
+    // It refills with time as before.
+    send(&mut hub, 100).unwrap();
+    // A new connection has its own.
+    hub.join(3, b.id, STREAM, 100).unwrap();
+    hub.send(3, STREAM, b.ephemeral(c, STREAM, 1, vec![1]), 100)
+        .unwrap();
+}
+
+#[test]
+fn joins_are_rate_limited_per_connection_after_a_burst_of_every_stream() {
+    let (c, a, b) = fixture();
+    let mut hub = Hub::new(c);
+    hub.join(1, a.id, STREAM, 0).unwrap();
+    // A rekey moves every stream at once.
+    for i in 0..mdbn_log_service::limits::EPH_MAX_STREAMS_PER_CONN {
+        let (_, joined) = hub.join(2, b.id, STREAM, 0).unwrap();
+        assert_eq!(
+            events(&joined),
+            vec![(1, b.id, StreamEventKind::Joined)],
+            "join {i}"
+        );
+        hub.leave(2, &STREAM);
+    }
+    let (reason, retry) = rate_limited(hub.join(2, b.id, STREAM, 0).unwrap_err());
+    assert_eq!((reason.as_str(), retry), ("stream_joins", 250));
+    assert!(hub.streams_of(2).is_empty());
+    // Joining a stream already joined is no join.
+    hub.join(2, b.id, STREAM, 250).unwrap();
+    hub.join(2, b.id, STREAM, 250).unwrap();
+    assert_eq!(hub.streams_of(2), vec![STREAM]);
+    hub.leave(2, &STREAM);
+    assert!(hub.join(2, b.id, STREAM, 250).is_err());
+    // Another connection is not held back.
+    hub.join(3, b.id, STREAM, 250).unwrap();
+}
+
+#[test]
+fn a_connection_too_far_behind_on_membership_events_is_closed() {
+    let (c, a, b) = fixture();
+    let mut hub = Hub::new(c);
+    hub.join(1, a.id, STREAM, 0).unwrap();
+    let mut out = Outbox::default();
+    let mut session = 2;
+    let mut now = 0;
+    while !out.overflowed() {
+        // Many connections joining and leaving, faster than A reads.
+        session += 1;
+        now += 1;
+        let (_, joined) = hub.join(session, b.id, STREAM, now).unwrap();
+        for p in joined.iter().chain(&hub.disconnect(session)) {
+            out.push(p);
+        }
+        assert!(session < 10_000, "never closed");
+    }
+    let queued = out.len();
+    assert!(queued > 1000, "{queued} events before the limit");
+    out.push(&hub.join(session + 1, b.id, STREAM, now).unwrap().1[0]);
+    assert_eq!(out.len(), queued, "nothing more is queued");
 }

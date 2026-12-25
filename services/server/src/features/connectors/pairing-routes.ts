@@ -247,11 +247,12 @@ export function registerConnectorPairingRoutes(
             );
         const session = await requireSessionContext(request, reply, options.db);
         if (!session) return;
-        const {fingerprint,collection_ids,create_collections,selected_collection_id,selected_collection_kind,timer_consent,file_actions,private_device_collection_ids}=z.object({
+        const {fingerprint,collection_ids,create_collections,selected_collection_id,selected_collection_kind,private_file_actions,timer_consent,file_actions,private_device_collection_ids}=z.object({
           fingerprint:z.string().regex(/^[0-9a-f]{4}(?:-[0-9a-f]{4}){3}$/),
           collection_ids:z.array(originalUuid).max(1000).default([]),
           create_collections:z.boolean().default(false),
           selected_collection_id:originalUuid.optional(),
+          private_file_actions:z.array(z.enum(FILE_ACTIONS)).max(6).optional(),
           selected_collection_kind:z.enum(["cloud_copy","private"]).optional(),
           timer_consent:z.boolean().optional(),
           file_actions:z.array(z.enum(FILE_ACTIONS)).min(1).max(6).optional(),
@@ -264,7 +265,7 @@ export function registerConnectorPairingRoutes(
             session.user.id,
             session.sessionId,
             fingerprint,
-            {collection_ids,create_collections,selected_collection_id,selected_collection_kind,timer_consent,file_actions,private_device_collection_ids},
+            {collection_ids,create_collections,selected_collection_id,selected_collection_kind,private_file_actions,timer_consent,file_actions,private_device_collection_ids},
             options.installationEnvironment,
             options.privateDevice,
           );

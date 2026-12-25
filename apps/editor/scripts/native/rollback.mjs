@@ -17,6 +17,8 @@ const shellPaths=['/','/.well-known/mdbase-app.json','/mdbase-shell-sw.js','/mdb
 const references=/(?:[\w@~.-]*\/)*[\w@~.-]+\.(?:m?js|css|json|webmanifest|wasm|woff2?|ttf|otf|png|svg|ico|webp|avif|jpe?g|gif)(?![\w.-])/g;
 const hasReferences=path=>path==='/'||/\.(?:m?js|css|json|webmanifest)$/.test(path);
 const snapshotAssetLimit=1024,snapshotRequestLimit=4096;
+// Sequential probes of the live alias took 41–111 s and then exceeded the 180 s deadline.
+export const crawlConcurrency=8;
 export function referencedPaths(text,path) {
  const paths=new Set();
  for(const [reference] of text.matchAll(references)) {
@@ -72,15 +74,27 @@ export async function capturePrevious(options) {
  const required=new Set([...shellPaths,...indexAssets(index.body)]),queue=[...required],seen=new Set(queue),probes=[];
  const follow=(text,path)=>{for(const next of referencedPaths(text,path))if(!seen.has(next)){seen.add(next);queue.push(next);}};
  follow(index.body,'/');
- while(queue.length) {
-  need(probes.length<=snapshotAssetLimit && seen.size<=snapshotRequestLimit,'previous deployment inventory bound');
-  const path=queue.shift();
-  if(path==='/'){probes.push(index.probe);continue;}
+ const visit=async path=>{
+  if(path==='/'){probes.push(index.probe);return;}
   const result=await fingerprint(alias,path,fetchImpl,deadline,true,!required.has(path));
-  if(!result)continue;
+  if(!result)return;
   probes.push(result.probe);
   if(hasReferences(path))follow(result.body,path);
+ };
+ // Fetch up to crawlConcurrency paths at once; references found by any of them
+ // join the same queue. The first failure ends the crawl and is the one reported.
+ const inFlight=new Set();let failure;
+ while((queue.length || inFlight.size) && !failure) {
+  while(queue.length && inFlight.size<crawlConcurrency) {
+   need(probes.length<=snapshotAssetLimit && seen.size<=snapshotRequestLimit,'previous deployment inventory bound');
+   const task=visit(queue.shift()).catch(error=>{failure??={error};}).finally(()=>inFlight.delete(task));
+   inFlight.add(task);
+  }
+  await Promise.race(inFlight);
  }
+ if(failure)throw failure.error;
+ // Completion order varies; the snapshot does not.
+ probes.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
  need(isDeepStrictEqual(index.probe,await fingerprint(alias,'/',fetchImpl,deadline)),'alias changed during snapshot');
  need((await pagesApi('',options)).canonical_deployment?.id===previous.id,'canonical deployment changed during snapshot');
  return {id:previous.id,url:previous.url,probes};

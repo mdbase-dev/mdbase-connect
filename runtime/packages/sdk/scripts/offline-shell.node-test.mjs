@@ -60,6 +60,7 @@ test("shell worker installs only pinned public files; offline navigation works w
     const fetched = [];
     globalThis.fetch = async (url, options) => {
       fetched.push(url);
+      assert.equal(options.cache, "no-cache");
       assert.equal(options.credentials, "omit");
       assert.equal(options.redirect, "error");
       if (url.endsWith(".html")) throw new TypeError("HTML filename redirects are forbidden");

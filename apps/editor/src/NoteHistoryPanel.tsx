@@ -247,6 +247,7 @@ function VersionView({ history, path, row, me, current, onRestore, onBack, onSta
       onConfirm={async () => { await onRestore(text.document); setConfirming(false); }}
       onClose={() => setConfirming(false)}>
       {summary && (summary.added > 0 || summary.removed > 0) && <div className="restore-change-summary">
+        {summary.estimated && <p><Trans>Estimated maximum changes</Trans></p>}
         <p className="restore-change-counts">
           {summary.added > 0 && <span className="restore-count-added">{plural(summary.added, { one: "+# line added", other: "+# lines added" })}</span>}
           {summary.removed > 0 && <span className="restore-count-removed">{plural(summary.removed, { one: "−# line removed", other: "−# lines removed" })}</span>}

@@ -207,6 +207,11 @@
 .collection-picker-create { justify-self: start; min-height: 44px; }
 .collection-picker-create[aria-pressed="true"] { color: var(--accent); }
 .installation-choice { display: grid; gap: var(--space-2); margin-block: var(--space-4); }
+.installation-choice > label { font-weight: var(--font-weight-semibold); font-size: var(--font-size-ui); }
+.installation-choice > small { color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.45; }
+.first-collection-setup .installation-choice { margin-bottom: var(--space-3); }
+.approval-section > .field-note.first-collection-desktop-note { margin: var(--space-3) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.5; }
+.first-collection-desktop-note a { color: var(--action); }
 .installation-account-label { color: var(--color-text-muted); font-size: var(--font-size-ui); overflow-wrap: anywhere; }
 .installation-advanced, .installation-details { margin-block: var(--space-3); color: var(--color-text-soft); font-size: var(--font-size-ui); }
 :is(.installation-advanced, .installation-details) summary { min-height: 44px; padding-block: var(--space-3); cursor: pointer; }
@@ -301,6 +306,26 @@
   gap: 0.6rem;
   padding: 0.85rem 0.6rem;
   border-bottom: 1px solid var(--line);
+}
+
+.authorization-collection-create.is-primary-step {
+  padding: var(--space-4) 0 0;
+  border-bottom: 0;
+  gap: var(--space-3);
+}
+
+.creation-retry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.creation-retry-row > p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption);
+  line-height: 1.45;
 }
 
 .authorization-collection-create label {

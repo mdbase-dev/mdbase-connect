@@ -21,7 +21,7 @@ const marks = new Set(["HeaderMark", "QuoteMark", "ListMark", "EmphasisMark", "C
 
 /** No editor, application resolvers, HTML interpreter, URLs, or mutation hooks.
  * Only allowlisted structural nodes become DOM; everything else is escaped text.
- * Links/images/wiki references/tasks deliberately retain their inert source form.
+ * The original retains source syntax. Note previews show inert labels and task states.
  */
 function renderExcerpt(source: string, previewTitle?: string): { content: ReactNode; truncated: boolean } {
   // Do not split a UTF16 surrogate pair at the excerpt boundary.
@@ -65,7 +65,14 @@ function renderExcerpt(source: string, previewTitle?: string): { content: ReactN
       const text = cursor.node.getChild("CodeText");
       return <pre key={from}><code>{text ? excerpt.slice(text.from, text.to) : excerpt.slice(from, to)}</code></pre>;
     }
-    const tag = tags[name];
+    if (previewTitle && name === "TaskMarker") {
+      return <input key={from} type="checkbox" disabled checked={excerpt[from + 1] !== " "} />;
+    }
+    if (previewTitle && name === "Link") {
+      const label = cursor.node.getChildren("LinkMark");
+      if (label.length >= 2) return excerpt.slice(label[0].to, label[1].from);
+    }
+    const tag = previewTitle && name === "Task" ? "label" : tags[name];
     if (!tag && name !== "Document") return excerpt.slice(from, to);
     const children: ReactNode[] = [];
     let position = from;
@@ -84,13 +91,13 @@ function renderExcerpt(source: string, previewTitle?: string): { content: ReactN
   return { content: node(0), truncated };
 }
 
-export function ReadOnlyMarkdown({ source, byteLength, previewTitle }: { source: string; byteLength: number; previewTitle?: string }) {
+export function ReadOnlyMarkdown({ source, byteLength, previewTitle }: { source: string; byteLength?: number; previewTitle?: string }) {
   useLingui();
   const { content, truncated } = useMemo(() => renderExcerpt(source, previewTitle), [source, previewTitle, i18n.locale]);
   return <section className="read-only-markdown" role="region" aria-label={t`Read-only Markdown preview`} tabIndex={0}>
     {!previewTitle && <p className="read-only-markdown-notice"><Trans>Read-only Markdown preview</Trans></p>}
-    {byteLength > 1_048_576 && <p className="read-only-markdown-notice"><Trans>Notes larger than 1 MiB are read-only at launch.</Trans></p>}
-    {truncated && <p className="read-only-markdown-notice"><Trans>Preview truncated for display. The whole verified original is available using Open original.</Trans></p>}
-    <div className="read-only-markdown-body">{content}</div>
+    {byteLength !== undefined && byteLength > 1_048_576 && <p className="read-only-markdown-notice"><Trans>Notes larger than 1 MiB are read-only at launch.</Trans></p>}
+    {truncated && !previewTitle && <p className="read-only-markdown-notice"><Trans>Preview truncated for display. The whole verified original is available using Open original.</Trans></p>}
+    <div className="read-only-markdown-body">{content}{truncated && previewTitle && "…"}</div>
   </section>;
 }

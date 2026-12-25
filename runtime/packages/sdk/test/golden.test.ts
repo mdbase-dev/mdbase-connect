@@ -122,6 +122,7 @@ const TYPED: Record<string, Codec<any>> = {
   RecordVersionParams: recordVersionParams,
   RecordVersion: recordVersion,
   ResourceView: w.resourceView,
+  RoomJoinResult: w.roomJoinResult,
   ViewSourceDocument: w.viewSourceDocument,
 };
 

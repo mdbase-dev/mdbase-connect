@@ -3,7 +3,7 @@
 use super::*;
 
 /// The only replica methods a localhost-link session may call (§12.4, allowlist):
-/// data, holds, conflicts, files, presence and the editor fence. Anything
+/// data, holds, conflicts, files, presence, rooms and the editor fence. Anything
 /// else, including device and grant approval, recovery, settings and any method
 /// added later, is confirmed in the daemon's own UI and refused on the link.
 pub const LINK_ALLOWED: &[&str] = &[
@@ -43,6 +43,9 @@ pub const LINK_ALLOWED: &[&str] = &[
     "presence_leave",
     "subscribe_presence",
     "unsubscribe_presence",
+    "room_join",
+    "room_send",
+    "room_leave",
     "fence_report",
 ];
 

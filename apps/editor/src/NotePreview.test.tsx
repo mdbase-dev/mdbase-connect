@@ -2,7 +2,7 @@ import { act, render, renderHook, screen, waitFor } from "./test/locale";
 import type { CollectionTypeDescriptor } from "./connect-types";
 import { describe, expect, it, vi } from "vitest";
 import type { CollectionGateway, NoteSummary } from "./model";
-import { NotePeekBody, notePreviewExcerpt, previewProperties, useNotePreview } from "./NotePreview";
+import { NotePeekBody, NotePreviewCard, previewProperties, useNotePreview } from "./NotePreview";
 
 describe("note previews", () => {
   it("reports a failed peek read and accepts subsequently indexed content", async () => {
@@ -24,24 +24,70 @@ describe("note previews", () => {
     rect.mockRestore();
   });
 
-  it("finds the first useful paragraph and removes Markdown markers", () => {
-    expect(notePreviewExcerpt([
-      "# Ada Lovelace",
-      "",
-      "Worked with **Charles Babbage** on the [[Analytical Engine|engine]].",
-      "",
-      "A later paragraph."
-    ].join("\n"), "Ada Lovelace")).toBe(
-      "Worked with Charles Babbage on the engine."
-    );
+  it("renders the linked section as inert Markdown and switches sections of the same note", async () => {
+    const note = {
+      path: "Ada.md", frontmatter: {}, file: { path: "Ada.md" }, types: ["person"], effectiveFrontmatter: { title: "Ada" },
+      body: "# Ada\n\nIntroduction\n\n## Work\n\n- [x] **Engine**\n- [ ] [[Notes/Math|Math]]\n\n> Quote\n\n## Life\n\nBiography"
+    } as NoteSummary;
+    const { result } = renderHook(() => useNotePreview({} as CollectionGateway, [note], [personType]));
+    const anchor = { left: 200, top: 100, bottom: 120 };
+    act(() => result.current.request(note.path, anchor, "Work"));
+    await waitFor(() => expect(result.current.preview).toBeDefined());
+    const card = render(<NotePreviewCard {...result.current} />);
+    const preview = screen.getByRole("region", { name: "Preview of Ada" });
+    expect(preview.querySelector("h2")).toHaveTextContent("Work");
+    expect(preview.querySelector("li strong")).toHaveTextContent("Engine");
+    expect(preview.querySelector("blockquote")).toHaveTextContent("Quote");
+    expect(preview).toHaveTextContent("Math");
+    expect(preview).not.toHaveTextContent(/Introduction|Biography/);
+    expect(screen.getByRole("checkbox", { name: "Engine" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Math" })).not.toBeChecked();
+    expect(preview.querySelector("a, img, input:enabled")).toBeNull();
+    act(() => result.current.request(note.path, anchor, "Life"));
+    await waitFor(() => expect(result.current.preview?.content).toEqual({ status: "ready", body: "## Life\n\nBiography" }));
+    card.rerender(<NotePreviewCard {...result.current} />);
+    const life = screen.getByRole("region", { name: "Preview of Ada" });
+    expect(life).toHaveTextContent("Biography");
+    expect(life).not.toHaveTextContent("Engine");
   });
 
-  it("ignores fenced code and clips long prose at a word boundary", () => {
-    const body = "```ts\nconst hidden = true;\n```\n\n"
-      + "A deliberately long preview sentence with enough words to require clipping.";
-    expect(notePreviewExcerpt(body, "", 42)).toBe(
-      "A deliberately long preview sentence with…"
-    );
+  it("cancels a passing hover and ignores a late read after the link changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const note = {
+        path: "Ada.md", frontmatter: {}, file: { path: "Ada.md" }, types: ["person"], effectiveFrontmatter: { title: "Ada" }
+      } as NoteSummary;
+      let resolveRead!: (note: NoteSummary) => void;
+      const pending = new Promise<NoteSummary>((resolve) => { resolveRead = resolve; });
+      const read = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({ ...note, body: "Quote ^fact" });
+      const { result } = renderHook(() => useNotePreview({ read } as unknown as CollectionGateway, [note], [personType]));
+      const anchor = { left: 200, top: 100, bottom: 120 };
+      act(() => {
+        result.current.request(note.path, anchor);
+        result.current.dismiss("leave");
+        vi.advanceTimersByTime(500);
+      });
+      expect(read).not.toHaveBeenCalled();
+      act(() => {
+        result.current.request(note.path, anchor, "Life");
+        vi.advanceTimersByTime(500);
+      });
+      expect(result.current.preview?.content.status).toBe("loading");
+      await act(async () => {
+        result.current.request(note.path, anchor, "^fact");
+        await vi.advanceTimersByTimeAsync(500);
+        resolveRead({ ...note, body: "## Life\nBiography" });
+      });
+      expect(result.current.preview?.content).toEqual({ status: "ready", body: "Quote" });
+      act(() => {
+        result.current.request(note.path, anchor, "Gone");
+        vi.advanceTimersByTime(500);
+      });
+      expect(result.current.preview?.content.status).toBe("missing");
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps only compact, useful scalar properties", () => {
@@ -73,8 +119,7 @@ describe("note previews", () => {
 
     act(() => result.current.request(
       note.path,
-      { left: 1, right: 2, top: 3, bottom: 4 },
-      "editor"
+      { left: 1, top: 3, bottom: 4 }
     ));
     await waitFor(() => expect(result.current.preview?.path).toBe(note.path), { timeout: 1_000 });
     act(() => result.current.dismiss());

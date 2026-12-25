@@ -8,6 +8,10 @@ msgstr ""
 "Language: pt\n"
 
 #: view/RecordsTable.tsx
+msgid "{count, plural, one {# group} other {# groups}}"
+msgstr "{count, plural, one {# grupo} other {# grupos}}"
+
+#: view/RecordsTable.tsx
 msgid "{count, plural, one {# record} other {# records}}"
 msgstr "{count, plural, one {# registro} other {# registros}}"
 
@@ -20,7 +24,7 @@ msgctxt "Starts writing the body of a record that has none"
 msgid "Add text"
 msgstr "Adicionar texto"
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgctxt "Opens the approval page for a collection whose access lapsed"
 msgid "Approve again"
 msgstr "Aprovar novamente"
@@ -71,6 +75,14 @@ msgctxt "Makes the new record"
 msgid "Create"
 msgstr "Criar"
 
+#: view/View.tsx
+msgid "Discard changes"
+msgstr "Descartar alterações"
+
+#: view/View.tsx
+msgid "Discard unsaved text"
+msgstr "Descartar o texto não salvo"
+
 #: view/RecordCard.tsx
 msgctxt "Edits a record's body"
 msgid "Edit text"
@@ -119,10 +131,9 @@ msgctxt "Opens the record or collection in the mdbase Editor"
 msgid "Open in Editor"
 msgstr "Abrir no Editor"
 
-#. placeholder {0}: shown.title
 #: view/View.tsx
-msgid "Opening {0}"
-msgstr "Abrindo {0}"
+msgid "Opening {title}"
+msgstr "Abrindo {title}"
 
 #: view/RecordsTable.tsx
 msgctxt "Label of the query results table"
@@ -159,7 +170,7 @@ msgstr "Mostrar mais"
 msgid "The change could not be saved."
 msgstr "Não foi possível salvar a alteração."
 
-#: view/View.tsx
+#: view/Problem.tsx
 msgid "The collection could not answer."
 msgstr "A coleção não conseguiu responder."
 

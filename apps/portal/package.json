@@ -18,10 +18,12 @@
     "@lingui/react": "6.9.0",
     "@mdbase-dev/connect-protocol": "workspace:*",
     "@mdbase-dev/i18n": "workspace:*",
+    "@mdbase-dev/sdk": "file:../editor/vendor/sdk-28df55f5-production-0.9.121.tgz",
     "@mdbase-dev/ui": "workspace:*",
     "@mdbase/connect-management": "workspace:*",
     "@mdbase/connect-ui": "workspace:*",
     "@phosphor-icons/react": "^2.1.10",
+    "fflate": "^0.8.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },
@@ -38,7 +40,7 @@
     "@vitejs/plugin-react": "^6.0.3",
     "jsdom": "^29.1.1",
     "typescript": "^7.0.2",
-    "vite": "^8.1.6",
+    "vite": "^8.3.7",
     "vitest": "^4.1.11"
   }
 }

@@ -387,7 +387,9 @@ async function auditPortalRecovery() {
     assert.match(await page.getByRole("alert").innerText(), /Sign-in was cancelled/, "successful config preserves authentication return errors");
     configFails = true;
     await page.reload();
-    await page.getByRole("alert").waitFor();
+    // The reloaded URL still carries auth_error, so its alert can render before the
+    // failed config request replaces it: wait for the configuration failure itself.
+    await page.getByRole("alert").filter({ hasText: "Something went wrong on mdbase. Try again." }).waitFor();
     assert.equal(await page.getByRole("alert").innerText(), "Something went wrong on mdbase. Try again.", "configuration failure remains visible");
     await page.close();
   }
@@ -681,6 +683,9 @@ async function auditPortalColdStartAuthorization({ atomic = false } = {}) {
   authorization.notifications.criteria = [{ id: "changed", presentation: { title: "Records changed" }, event: { id: "records.changed", version: 1 } }];
   await page.route("**/v1/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/v1/me") {
+      return route.fulfill({ json: { user: { name: "Example User", email: "user@example.com" } } });
+    }
     if (pathname === `/v1/authorization-requests/${requestId}`) {
       await route.fulfill({
         json: {
@@ -716,6 +721,7 @@ async function auditPortalColdStartAuthorization({ atomic = false } = {}) {
   });
   await page.goto(`${servers[0].origin}/authorize/${requestId}`);
   await page.getByRole("heading", { name: "Workout journal", level: 1, exact: true }).waitFor();
+  await page.getByText("Account: user@example.com", { exact: true }).waitFor();
   const applicationIcon = page.locator('.request-identity-mark img[src="https://journal.example/icon.png"]');
   await applicationIcon.waitFor();
   assert.equal(await applicationIcon.getAttribute("referrerpolicy"), "no-referrer", "portal authorization: application icons do not send the approval-page referrer");

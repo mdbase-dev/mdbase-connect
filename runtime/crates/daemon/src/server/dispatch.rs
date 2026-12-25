@@ -106,6 +106,17 @@ impl Daemon {
             // `serve_control` stops the daemon once this reply is queued.
             Method::SHUTDOWN => Ok(json!({})),
             Method::COLLECTION_LIST => to_value(&self.collection_statuses().await),
+            Method::LEGACY_FOLDERS => {
+                self.legacy_folders(crate::paths::legacy_connector_dir(&self.profile).as_deref())
+                    .await
+            }
+            Method::RECOVER_LEGACY_FOLDER => {
+                self.recover_legacy_folder(
+                    crate::paths::legacy_connector_dir(&self.profile).as_deref(),
+                    params(req)?,
+                )
+                .await
+            }
             Method::COLLECTION_ADD => self.add(params(req)?).await,
             Method::COLLECTION_REMOVE => {
                 let p: CollectionRef = params(req)?;
@@ -163,6 +174,7 @@ impl Daemon {
             }
             Method::DEVICE_PENDING => self.device_pending(params(req)?).await,
             Method::DEVICE_APPROVE => self.device_approve(params(req)?).await,
+            Method::DEVICE_ASK_AGAIN => self.device_ask_again(params(req)?).await,
             Method::DEVICE_REJECT => self.device_reject(params(req)?).await,
             Method::RECOVERY_STATUS | Method::RECOVERY_CREATE | Method::RECOVERY_IMPORT => {
                 let p: CollectionRef = params(req)?;

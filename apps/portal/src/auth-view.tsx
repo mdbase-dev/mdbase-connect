@@ -393,7 +393,7 @@ export function ResetPassword({ resetToken }: { resetToken: string }) {
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [completed, setCompleted] = useState(false);
+  const [outcome, setOutcome] = useState<"completed" | "invalid_link" | null>(null);
 
   useEffect(() => {
     void api<AuthConfig>("/v1/auth/config")
@@ -414,15 +414,21 @@ export function ResetPassword({ resetToken }: { resetToken: string }) {
           password
         })
       });
-      setCompleted(true);
+      setOutcome("completed");
     } catch (reason) {
-      setError(message(reason));
+      if (reason instanceof ApiError && reason.code === "invalid_password_reset") {
+        setOutcome("invalid_link");
+      } else {
+        setError(message(reason));
+      }
+    } finally {
       setBusy(false);
     }
   }
 
   if (!config) return <Loading error={error} />;
-  const ready = Boolean(resetToken && config.password_login);
+  const completed = outcome === "completed";
+  const ready = Boolean(resetToken && config.password_login && outcome !== "invalid_link");
   return (
     <MinimalAuthPage>
       <section className="mdbase-page-panel">
@@ -469,6 +475,9 @@ export function ResetPassword({ resetToken }: { resetToken: string }) {
             </button>
           </form>
         )}
+        {!ready && config.password_recovery && <a className="mdbase-button is-primary" href="/forgot-password">
+          {t(i18n)({ message: "Reset your password", context: "Account sign-in" })}
+        </a>}
         {completed
           ? <a className="mdbase-button is-primary" href="/"><Trans>Open your account</Trans></a>
           : <a className="quiet-auth-link" href="/login"><Trans>Return to sign in</Trans></a>}

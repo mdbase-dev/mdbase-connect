@@ -5,6 +5,7 @@ import { displayLocale } from "./i18n/format";
 import type { CollectionFile, NoteSummary } from "./model";
 import { noteTitle } from "./note";
 import { noteFieldValue, type NoteSort, type SortField } from "./note-sort";
+import { parseSearchQuery } from "./search-query";
 import { useMemo } from "react";
 
 type BrowserFilter = { kind: "folder" | "tag" | "type"; value: string };
@@ -21,6 +22,12 @@ export function noteAndFileCount(noteCount: number, fileCount: number, order?: s
   return order ? t`${notes} · ${files} · ${order}` : t`${notes} · ${files}`;
 }
 
+/** Filter-only queries have no relevance scores. A text query ranks by relevance
+ * in the default view and respects a chosen title, path, or field order. */
+export function relevanceOrder(query: string, sort: NoteSort): boolean {
+  return sort.key === "modified" && sort.direction === "desc" && parseSearchQuery(query).words.length > 0;
+}
+
 export function collectionBrowserEntries(
   notes: readonly NoteSummary[],
   files: readonly CollectionFile[],
@@ -35,11 +42,20 @@ export function collectionBrowserEntries(
   // title, field and date parses for a large collection).
   const direction = sort.direction === "desc" ? -1 : 1;
   return [...noteEntries, ...fileEntries]
-    .map((entry) => ({ entry, key: entrySortKey(entry, sort, types) }))
-    .sort((left, right) => (sort.key === "field" || sort.key === "modified"
-      ? compareOptional(left.key, right.key, direction)
-      : collator.compare(left.key as string, right.key as string) * direction)
-      || collator.compare(left.entry.path, right.entry.path))
+    .map((entry) => {
+      const key = entrySortKey(entry, sort, types);
+      return { entry, key, group: sort.key === "title" ? titleGroupLabel(String(key)) : "" };
+    })
+    .sort((left, right) => {
+      if (left.group !== right.group) {
+        const order = collator.compare(left.group, right.group) || (left.group < right.group ? -1 : 1);
+        return order * direction;
+      }
+      const order = sort.key === "field" || sort.key === "modified"
+        ? compareOptional(left.key, right.key, direction)
+        : collator.compare(left.key as string, right.key as string) * direction;
+      return order || collator.compare(left.entry.path, right.entry.path);
+    })
     .map(({ entry }) => entry);
 }
 
@@ -58,7 +74,7 @@ export function useCollectionBrowserEntries(
       && (!needle || file.path.toLocaleLowerCase().includes(needle)));
   }, [files, filter, query, i18n.locale]);
   const entries = useMemo(
-    () => collectionBrowserEntries(notes, visibleFiles, sort, types, Boolean(query.trim())),
+    () => collectionBrowserEntries(notes, visibleFiles, sort, types, relevanceOrder(query, sort)),
     [notes, query, sort, types, visibleFiles, i18n.locale]
   );
   return { visibleFiles, entries };
@@ -158,8 +174,10 @@ function entryPathFolder(path: string): string {
 }
 
 function titleGroupLabel(title: string): string {
-  const letter = title.trim().toLocaleUpperCase().at(0);
-  return letter && /\p{L}/u.test(letter) ? letter : "#";
+  const [letter] = title.trim().normalize("NFC").toLocaleUpperCase();
+  if (!letter || !/\p{L}/u.test(letter)) return "#";
+  const base = letter.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC");
+  return collator.compare(letter, base) === 0 ? base : letter;
 }
 
 const DAY_MS = 86_400_000;

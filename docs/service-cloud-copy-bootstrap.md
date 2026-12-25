@@ -65,7 +65,9 @@ collection's idempotent retry does not register again or require a second slot.
 
 At the limit, creation returns HTTP 429 with legacy's
 `account_collection_quota_exceeded` code and an account collection-limit
-message. It deliberately does not reuse `quota_exceeded`, which clients read as
+message. Its error details give the effective collection limit (`limit`), occupied
+slots (`used`) and the profile supplying that limit (`plan`, null for a shared
+limit across multiple plans). The SDK describes the counts to the person. It deliberately does not reuse `quota_exceeded`, which clients read as
 "out of storage". No entitlement fails closed through the
 existing `hosted_entitlement_required` error. Previously over-limit accounts keep
 all existing collections visible and accessible; only new registration is refused.

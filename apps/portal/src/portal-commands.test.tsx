@@ -121,4 +121,52 @@ describe("Portal keyboard scope", () => {
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
     leaving.remove();
   });
+
+  it("registers Export as zip commands for owned native and local collections, and omits them for members", () => {
+    let commandIds: string[] = [];
+    function CollectionCommandsHost() {
+      const activation = usePortalCommandActivation();
+      const keyboard = usePortalCommands({
+        data: undefined,
+        collections: [
+          {
+            id: "col-cloud",
+            name: "Cloud Notes",
+            detail: "Cloud copy configured",
+            kind: "native",
+            source: { id: "col-cloud", display_name: "Cloud Notes", sync: "cloud_copy", access: { relationship: "owner", role: "owner", can_manage_members: true } }
+          },
+          {
+            id: "col-member",
+            name: "Shared Notes",
+            detail: "Cloud copy configured",
+            kind: "native",
+            source: { id: "col-member", display_name: "Shared Notes", sync: "cloud_copy", access: { relationship: "member", role: "editor", can_manage_members: false } }
+          },
+          {
+            id: "col-local",
+            name: "Local Notes",
+            detail: "Work Laptop",
+            kind: "local"
+          }
+        ],
+        applications: [],
+        sessions: undefined,
+        computerCollectionCounts: new Map(),
+        selectedCollectionId: "col-cloud",
+        navigate,
+        viewLabel: view => view,
+        enabled: true,
+        openEditor: undefined,
+        reviewRequest: undefined,
+        ...activation
+      });
+      commandIds = keyboard.commands.map(command => command.id);
+      return <main className="connect-main" />;
+    }
+    render(<CollectionCommandsHost />);
+    expect(commandIds).toContain("export:col-cloud");
+    expect(commandIds).toContain("export:col-local");
+    expect(commandIds).not.toContain("export:col-member");
+  });
 });

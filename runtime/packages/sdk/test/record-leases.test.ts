@@ -1,4 +1,5 @@
 // Real SDK over MemoryReplica: protocol/lease grammar, not native/LAB qualification.
+import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MdbaseError, mdbaseError, type MdbaseClient, type RecordLease } from "../src/index.js";
 import { connect } from "../src/thin-client.js";
@@ -175,6 +176,93 @@ describe("shared native record leases", () => {
         expect(await lease.session.flush()).toMatchObject({ ok: false });
         expect(lease.session.getSnapshot()).toMatchObject({ body: "Offline body", recovery: null });
         expect(update).toHaveBeenCalledTimes(1);
+        lease.release();
+    });
+    it("keeps writing a draft of the body when someone changes a field", async () => {
+        const f = await fixture();
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const session = lease.session;
+        session.setBody("Mine\n");
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Original", status: "theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot().record.frontmatter).toMatchObject({ status: "theirs" }));
+        expect(session.getSnapshot()).toMatchObject({ state: "unsaved", body: "Mine\n", remote: null });
+        expect(await session.flush()).toMatchObject({ ok: true });
+        const saved = await f.client.get(f.record.id, { include: { body: true } });
+        expect(saved.body).toBe("Mine\n");
+        expect(saved.frontmatter).toEqual({ title: "Original", status: "theirs" });
+        lease.release();
+    });
+    it("asks when someone changes the part of the record a draft changes", async () => {
+        const f = await fixture();
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const session = lease.session;
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { frontmatter: { title: "Theirs" } } }));
+        session.resolve({ keep: "theirs" });
+        // A draft of a field is made against the record as it was: it asks
+        // about another field, and about the body.
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Theirs", status: "theirs" } });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { frontmatter: { status: "theirs" } } }));
+        session.resolve({ keep: "theirs" });
+        session.patchFrontmatter({ title: "Mine" });
+        f.replica.editElsewhere(f.record.id, { body: "Their text\n" });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", remote: { body: "Their text\n" }, frontmatter: { title: "Mine" } }));
+        session.resolve({ keep: "theirs" });
+        session.setBody("Mine\n");
+        f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+        await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ state: "conflict", body: "Mine\n", remote: { body: "Theirs\n" } }));
+        lease.release();
+    });
+    it.each(["response", "receipt"])("writes again, once, when another part of the record changes as the write is made (%s)", async at => {
+        const f = await fixture(at === "receipt");
+        const lease = await f.client.records.open(f.record.id, { autosave: false });
+        const update = vi.spyOn(f.client, "update");
+        const elsewhere = () => f.replica.editElsewhere(f.record.id, { frontmatter: { title: "Original", status: "theirs" } });
+        if (at === "response") {
+            // The record moves between the session's read and its write.
+            const read = vi.spyOn(f.client, "get");
+            read.mockImplementationOnce(async (...args) => {
+                const current = await f.client.get(...args);
+                elsewhere();
+                return current;
+            });
+        } else {
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.reject(mutation);
+                elsewhere();
+                return f.client.receipt(mutation);
+            });
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.confirmAll();
+                return f.client.receipt(mutation);
+            });
+        }
+        lease.session.setBody("Mine\n");
+        expect(await lease.session.flush()).toMatchObject({ ok: true });
+        expect(update).toHaveBeenCalledTimes(2);
+        const saved = await f.client.get(f.record.id, { include: { body: true } });
+        expect(saved.body).toBe("Mine\n");
+        expect(saved.frontmatter).toEqual({ title: "Original", status: "theirs" });
+        // A change to the body itself is still asked about.
+        lease.session.setBody("Mine again\n");
+        if (at === "response") {
+            vi.spyOn(f.client, "get").mockImplementationOnce(async (...args) => {
+                const current = await f.client.get(...args);
+                f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+                return current;
+            });
+        } else {
+            vi.spyOn(f.client, "awaitReceipt").mockImplementationOnce(async mutation => {
+                f.replica.reject(mutation);
+                f.replica.editElsewhere(f.record.id, { body: "Theirs\n" });
+                return f.client.receipt(mutation);
+            });
+        }
+        expect(await lease.session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        expect(lease.session.getSnapshot()).toMatchObject({ state: "conflict", body: "Mine again\n", remote: { body: "Theirs\n" } });
+        expect(update).toHaveBeenCalledTimes(3);
         lease.release();
     });
     it.each([false, true])("restores refused fields and unsets without reverting peer edits (reopen %s)", async reopen => {
@@ -878,6 +966,133 @@ describe("shared native record leases", () => {
         expect(again.session.getSnapshot().body).toBe("keep me");
         again.release();
     });
+    it.each([1, 8])("saves and reviews competing sources at %i × 1,048,576 code units", async (mib) => {
+        const { client, replica } = await fixture();
+        // MemoryReplica writes this exact header. Use one-byte source at the
+        // synced limit, and multibyte text at the local session's code-unit limit.
+        const header = '---\ntitle: "Test"\n---\n';
+        const common = (mib === 1 ? "\n" : "é").repeat(mib * 1024 * 1024 - header.length - 1);
+        const row = replica.seed({ path: "notes/boundary.md", frontmatter: { title: "Test" }, body: common + "a" });
+        const lease = await client.records.open(row.id, { checkpoint: { scope: crypto.randomUUID() } });
+        const session = lease.session;
+        expect(session.getSnapshot().record.document?.length).toBe(mib * 1024 * 1024);
+        session.setBody(common + "b");
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "b").toBe(true);
+        session.setBody(common + "c");
+        replica.editElsewhere(row.id, { body: common + "d" });
+        expect(await session.flush()).toMatchObject({ ok: false, problem: { code: "conflict" } });
+        const conflict = session.getSnapshot();
+        expect(conflict.body === common + "c").toBe(true);
+        expect(conflict.remote?.body === common + "d").toBe(true);
+        session.resolve({ keep: "mine" });
+        expect((await session.flush()).ok).toBe(true);
+        expect((await client.get(row.id, { include: { body: true } })).body === common + "c").toBe(true);
+        lease.release();
+    }, 60_000);
+    it("refuses a new reservation at 96 MiB and preserves every released draft", async () => {
+        const { client, replica } = await fixture();
+        const common = "x".repeat(8 * 1024 * 1024 - 1);
+        const rows = Array.from({ length: 3 }, (_, i) =>
+            replica.seed({ path: `notes/large-${i}.md`, body: common + "a" }));
+        for (const row of rows.slice(0, 2)) {
+            const lease = await client.records.open(row.id);
+            lease.session.setBody(common + "b");
+            lease.release();
+        }
+        const last = await client.records.open(rows[2]!.id);
+        last.session.setBody("small draft");
+        // Three pairs of distinct 16 MiB strings, plus the record metadata.
+        expect(() => last.session.setBody(common + "b")).toThrowError(expect.objectContaining({ reason: "record_session_budget" }));
+        last.release();
+        const extra = replica.seed({ path: "notes/extra.md", body: common + "c" });
+        await expect(client.records.open(extra.id)).rejects.toMatchObject({ reason: "record_session_budget" });
+        for (const row of rows) {
+            const lease = await client.records.open(row.id);
+            expect(lease.session.getSnapshot().body === (row === rows[2] ? "small draft" : common + "b")).toBe(true);
+            lease.session.setBody(row.body);
+            lease.release();
+        }
+        (await client.records.open(extra.id)).release();
+    }, 60_000);
+    it("keeps a peer above 96 MiB and admits growing edits and new records again after release", async () => {
+        const {client, replica} = await fixture();
+        const body = "x".repeat(8 * 1024 * 1024);
+        const rows = Array.from({length: 5}, (_, i) => replica.seed({path: `notes/peer-budget-${i}.md`, body}));
+        const extra = replica.seed({path: "notes/extra.md", body: "extra"});
+        const leases = await Promise.all(rows.map(row => client.records.open(row.id)));
+        const small = replica.seed({path: "notes/small.md", body: "base"});
+        const smallLease = await client.records.open(small.id);
+        const session = leases[0]!.session;
+        try {
+            smallLease.session.setBody("mine");
+            replica.editElsewhere(small.id, {body: "theirs"});
+            expect(await smallLease.session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+            session.setBody("original draft");
+            replica.editElsewhere(rows[0]!.id, {body: "y".repeat(body.length)});
+            expect(await session.flush()).toMatchObject({ok: false, problem: {code: "conflict"}});
+            const conflict = session.getSnapshot();
+            expect(conflict.state).toBe("conflict");
+            expect(conflict.remote?.body === "y".repeat(body.length)).toBe(true);
+            const refusal = {reason: "record_session_budget"};
+            await expect(client.records.open(extra.id)).rejects.toMatchObject(refusal);
+            const beforeEdits = session.getSnapshot();
+            expect(beforeEdits.body).toBe("original draft");
+            expect(() => session.setBody("a longer draft than before")).toThrowError(expect.objectContaining(refusal));
+            expect(() => session.patchFrontmatter({newField: "new value"})).toThrowError(expect.objectContaining(refusal));
+            expect(() => session.resolve({body: body + "!"})).toThrowError(expect.objectContaining(refusal));
+            expect(session.getSnapshot()).toBe(beforeEdits);
+            const beforeMerge = smallLease.session.getSnapshot();
+            expect(() => smallLease.session.resolve({body: "m".repeat(1024)})).toThrowError(expect.objectContaining(refusal));
+            expect(smallLease.session.getSnapshot()).toBe(beforeMerge);
+            smallLease.session.resolve({keep: "theirs"});
+            expect(smallLease.session.getSnapshot().state).toBe("saved");
+            session.setBody("shorter");
+            expect(session.getSnapshot().body).toBe("shorter");
+            leases[1]!.release();
+            (await client.records.open(extra.id)).release();
+            session.setBody("a longer draft than before");
+            session.resolve({keep: "mine"});
+            expect((await session.flush()).ok).toBe(true);
+            expect(session.getSnapshot().state).toBe("saved");
+        } finally {
+            smallLease.release();
+            for (const lease of leases) lease.release();
+        }
+    }, 60_000);
+    it("validates the import budget and restores a stored draft above it without changing storage", async () => {
+        const {client, replica, record} = await fixture();
+        const big = "a".repeat(8 * 1024 * 1024);
+        const rows = Array.from({length: 5}, (_, i) => replica.seed({path: `notes/retained-${i}.md`, body: big}));
+        const leases = await Promise.all(rows.map(row => client.records.open(row.id)));
+        const baseBody = "b".repeat(big.length), body = "c".repeat(big.length);
+        const entry = {revision: crypto.randomUUID(), value: JSON.stringify({version: 1, base: {body: baseBody, revision: null, frontmatter: {}}, body, patch: [], capture: null})};
+        const stored = {read: async () => entry, replace: vi.fn(async () => {})};
+        const empty = {read: async () => null, replace: vi.fn(async () => {})};
+        const restored = {scope: "restored", store: stored};
+        const imported = {scope: "imported", store: empty, importDraft: {baseBody, body}};
+        try {
+            await expect(client.records.open(record.id, {checkpoint: imported})).rejects.toMatchObject({reason: "record_session_budget"});
+            expect(empty.replace).not.toHaveBeenCalled();
+            const reopened = await client.records.open(record.id, {checkpoint: restored});
+            expect(reopened.session.getSnapshot().body === body).toBe(true);
+            expect(reopened.session.getSnapshot().checkpoint?.needsReview).toBe(true);
+            expect(stored.replace).not.toHaveBeenCalled();
+            expect(() => leases[0]!.session.patchFrontmatter({title: "new"})).toThrowError(expect.objectContaining({reason: "record_session_budget"}));
+            leases[1]!.release();
+            leases[2]!.release();
+            leases[0]!.session.patchFrontmatter({title: "new"});
+            reopened.release();
+        } finally { for (const lease of leases) lease.release(); }
+    }, 60_000);
+    it("refuses an oversized imported body before replacing the stored checkpoint", async () => {
+        const { client, record } = await fixture();
+        const store = { read: async () => null, replace: vi.fn(async () => {}) };
+        await expect(client.records.open(record.id, { checkpoint: {
+            scope: "large-import", store, importDraft: { baseBody: null, body: "x".repeat(8 * 1024 * 1024 + 1) },
+        } })).rejects.toMatchObject({ reason: "record_session_budget" });
+        expect(store.replace).not.toHaveBeenCalled();
+    });
     it("bounds draft retention without evicting original work", async () => {
         const f = await fixture(),
             lease = await f.client.records.open(f.record.id);
@@ -1032,5 +1247,31 @@ describe("offline record lease schedules", () => {
         expect(snapshot(1)).toMatchObject({ state: "deleted", body: drafts[1], frontmatter: { title: titles[1] } });
         expect(writes).toHaveBeenCalledTimes(resolution === 0 ? 0 : 1);
         for (const lease of leases) lease.release();
+    });
+});
+
+describe("a record restored under its ID while a draft of it is open", () => {
+    it.each(["as it was", "with another body"] as const)("makes the draft a draft again when the record is back %s", async how => {
+        const f = await fixture();
+        const saved = await f.client.get(f.record.id, { include: { body: true, document: true } });
+        const lease = await f.client.records.open(f.record.id);
+        lease.session.setBody("My draft\n");
+        f.replica.deleteElsewhere(f.record.id);
+        await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({ state: "deleted", problem: { code: "not_found" } }));
+        expect(await lease.session.flush()).toMatchObject({ ok: false });
+
+        const doc = how === "as it was" ? saved.document! : saved.document!.replace("Original body", "Restored body");
+        const restore = await f.client.submit([{ kind: "document", id: f.record.id,
+            base: { path: saved.path, doc }, new: { path: saved.path, doc }, ifRevision: saved.revision }]);
+        expect((await f.client.awaitReceipt(restore.mutationId)).state).toBe("confirmed");
+        if (how === "as it was") {
+            await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({ state: "unsaved", body: "My draft\n", problem: null }));
+            expect(await lease.session.flush()).toMatchObject({ ok: true });
+            expect((await f.client.get(f.record.id, { include: { body: true } })).body).toBe("My draft\n");
+        } else {
+            await vi.waitFor(() => expect(lease.session.getSnapshot()).toMatchObject({
+                state: "conflict", body: "My draft\n", remote: { body: "Restored body\n" } }));
+        }
+        lease.release();
     });
 });

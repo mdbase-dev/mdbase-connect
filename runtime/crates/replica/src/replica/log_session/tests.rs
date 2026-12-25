@@ -61,8 +61,12 @@ fn read_scope(r: &mut Replica<MemStore>, s: &AuthenticatedLogSession) -> LogRepl
         kinds: None,
         max_bytes: Some(1 << 20),
     }));
-    r.inflight
-        .insert(id, crate::replica::append::Inflight::Read);
+    r.inflight.insert(
+        id,
+        crate::replica::append::Inflight::Read {
+            known_head: r.head_known,
+        },
+    );
     r.reading = true;
     r.take_authenticated_log_calls(s).unwrap().remove(0).1
 }
@@ -263,8 +267,12 @@ fn original_read_interval_and_capture_head_cannot_be_relabelled_after_take() {
         max_bytes: Some(1 << 20),
     };
     let id = r.queue(LogRequest::Read(read.clone()));
-    r.inflight
-        .insert(id, crate::replica::append::Inflight::Read);
+    r.inflight.insert(
+        id,
+        crate::replica::append::Inflight::Read {
+            known_head: r.head_known,
+        },
+    );
     let (mut call, scope) = r.take_authenticated_log_calls(&s).unwrap().remove(0);
     let captured_head = r.head;
     // The host owns its outgoing call, but cannot alter the original scope by
@@ -384,8 +392,12 @@ mod prefix_observation {
             kinds,
             max_bytes,
         }));
-        r.inflight
-            .insert(id, crate::replica::append::Inflight::Read);
+        r.inflight.insert(
+            id,
+            crate::replica::append::Inflight::Read {
+                known_head: r.head_known,
+            },
+        );
         let scope = r.take_authenticated_log_calls(s).unwrap().remove(0).1;
         MatchedLogReply { original: scope.0 }
     }

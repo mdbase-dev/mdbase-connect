@@ -95,7 +95,6 @@ export type InvitationDeliveryOutcome =
 
 export interface PasswordSession {
   token: string;
-  starterCollectionPending?: boolean;
   user: {
     id: string;
     email: string;
@@ -410,7 +409,6 @@ export class PasswordAccountService {
       await connection.query("COMMIT");
       return {
         token: sessionToken,
-        starterCollectionPending: row.entitlement_profile === BETA_ENTITLEMENT_PROFILE,
         user: { id: userId, email: row.email, name }
       };
     } catch (error) {

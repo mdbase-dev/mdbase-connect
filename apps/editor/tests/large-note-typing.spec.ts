@@ -1,3 +1,4 @@
+import { navigateToEditor } from "./local-collection";
 import { expect, test, type Page } from "@playwright/test";
 
 /** About 50,000 words of everyday Markdown: headings, paragraphs with inline
@@ -29,6 +30,7 @@ async function loadNote(page: Page, text: string, marker: string) {
     const content = document.querySelector<HTMLElement & { cmTile?: { root: { view: import("@codemirror/view").EditorView } } }>(".cm-content[aria-label='Note body']")!;
     const view = content.cmTile!.root.view;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    if (view.state.doc.toString() !== text) throw new Error("Editor did not load the typing fixture");
     const at = view.state.doc.lineAt(text.indexOf(marker)).to;
     view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     view.focus();
@@ -69,7 +71,7 @@ test.use({ trace: "off" });
 // CPU throttled four times. Each keystroke is measured from its keydown to the
 // task after the frame that paints it. Draft recovery's browser-storage writes
 // on each keystroke are timed separately.
-test("profiles typing latency in a large note", { tag: "@performance" }, async ({ browser, baseURL }, testInfo) => {
+test("profiles typing latency in a large note", { tag: "@performance" }, async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
   const large = largeNote();
   const summary = [];
@@ -78,33 +80,36 @@ test("profiles typing latency in a large note", { tag: "@performance" }, async (
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
       const page = await context.newPage();
       await page.addInitScript(() => {
-        const storage: number[] = [];
-        const setItem = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key: string, value: string) {
+        const writes: Array<{ bytes: number; ms: number }> = [];
+        const add = IDBObjectStore.prototype.add;
+        IDBObjectStore.prototype.add = function (value, key) {
           const started = performance.now();
-          try { return setItem.call(this, key, value); } finally { if (key.startsWith("mdbase-editor:draft")) storage.push(performance.now() - started); }
+          const request = add.call(this, value, key);
+          const db = this.transaction.db.name;
+          if ((db === "mdbase.record-drafts.v1" || db.startsWith("mdbase.app.record-drafts.v1.")) && value.value) {
+            this.transaction.addEventListener("complete", () => writes.push({ bytes: new Blob([value.value]).size, ms: performance.now() - started }));
+          }
+          return request;
         };
-        Object.assign(window, { draftWrites: storage });
+        Object.assign(window, { draftWrites: writes });
       });
-      await page.goto(`${baseURL}?demo=10`);
+      await navigateToEditor(page, 10);
       const body = page.getByRole("textbox", { name: "Note body", exact: true });
-      await expect(body).toBeVisible();
+      // The note can be visible while the session still rejects edits.
+      await expect(body).toBeEditable();
       await loadNote(page, text, marker);
       await page.waitForTimeout(1_000);
       await (await context.newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: cpu });
       const samples = await typingLatency(page, 30);
       const draft = await page.evaluate(() => {
-        const writes = (window as unknown as { draftWrites: number[] }).draftWrites;
-        const value = Object.keys(localStorage).filter((key) => key.startsWith("mdbase-editor:draft")).map((key) => localStorage.getItem(key)!.length)[0] ?? 0;
-        const parsed = Object.keys(localStorage).filter((key) => key.startsWith("mdbase-editor:draft")).map((key) => JSON.parse(localStorage.getItem(key)!))[0];
-        const started = performance.now();
-        for (let run = 0; run < 10; run += 1) JSON.stringify({ ...parsed, savedAt: run });
-        return { writes: writes.length, setItemMs: writes.length ? writes.reduce((sum, ms) => sum + ms, 0) / writes.length : 0, stringifyMs: (performance.now() - started) / 10, bytes: value };
+        const writes = (window as unknown as { draftWrites: Array<{ bytes: number; ms: number }> }).draftWrites;
+        return { writes: writes.length, ms: writes.length ? writes.reduce((sum, write) => sum + write.ms, 0) / writes.length : 0,
+          bytes: writes.at(-1)?.bytes ?? 0 };
       });
       summary.push({
         cpu, note: name, characters: text.length, keys: samples.length,
         p50: Math.round(percentile(samples, 0.5)), p95: Math.round(percentile(samples, 0.95)),
-        draftWriteMs: Math.round((draft.setItemMs + draft.stringifyMs) * 10) / 10, draftWrites: draft.writes, draftBytes: draft.bytes
+        draftWriteMs: Math.round(draft.ms * 10) / 10, draftWrites: draft.writes, draftBytes: draft.bytes
       });
       await context.close();
     }

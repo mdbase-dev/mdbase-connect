@@ -220,7 +220,7 @@ async function chooseFolder(title = t(i18n)({ message: "Choose a collection fold
 
 // The folder's mdbase.yaml names an mdbase Connect identity that no Connect on this
 // computer manages (a copied folder, or one removed from Connect).
-async function confirmLegacyIdentityRemoval(): Promise<boolean> {
+async function confirmLegacyIdentityRemoval(folder?: string): Promise<boolean> {
   const options: Electron.MessageBoxOptions = {
     type: "question",
     buttons: [
@@ -230,7 +230,7 @@ async function confirmLegacyIdentityRemoval(): Promise<boolean> {
     defaultId: 1,
     cancelId: 1,
     message: t(i18n)({ message: "This folder has an old mdbase Connect identity", context: "Desktop application" }),
-    detail: t(i18n)({
+    detail: folder ? t(i18n)`Reconnect ${folder} as a local collection? This removes its old collection ID from mdbase.yaml. Your notes and attachments stay where they are.` : t(i18n)({
       message: "Its mdbase.yaml has an x-mdbase-connect entry that no mdbase Connect on this computer manages, for example because the folder was copied or removed from Connect. Adding the folder removes that entry and leaves the rest of the file unchanged.",
       context: "Desktop application"
     })
@@ -276,6 +276,26 @@ function registerIpc(): void {
   ipcMain.handle("connect:updates:install", async (event) => {
     trustedIpc(event);
     return bootGate.install(() => updater.install());
+  });
+  ipcMain.handle("connect:legacy-folders", async (event) => {
+    trustedIpc(event);
+    try {
+      return await requestReadyAgent("collection.legacy_folders");
+    } catch (error) {
+      // A held-back daemon can predate folder recovery.
+      if (error instanceof DaemonControlError && error.reason === "unknown_method") return { phase: "none" };
+      throw error;
+    }
+  });
+  ipcMain.handle("connect:reconnect-folder", async (event, input: unknown, epoch: unknown) => {
+    trustedIpc(event);
+    const folder = asObject(input, "Invalid folder.");
+    if (typeof folder.path !== "string" || !folder.path || typeof folder.id !== "string" || !Number.isSafeInteger(epoch)) {
+      throw new Error("Invalid folder.");
+    }
+    if (!await confirmLegacyIdentityRemoval(folder.path)) return false;
+    await requestReadyAgent("collection.recover_legacy_folder", { folder: { path: folder.path, id: folder.id }, epoch }, 60_000);
+    return true;
   });
   ipcMain.handle("connect:collections:add", async (event) => {
     trustedIpc(event);
@@ -505,6 +525,11 @@ function registerIpc(): void {
       "device", "approve", deviceIdOf(value.device), collectionIdOf(value.collectionId),
       "--checked-code", sas
     ], 250_000)).finally(() => pendingDevices.invalidate());
+  });
+  ipcMain.handle("connect:devices:ask-again", async (event, id: unknown) => {
+    trustedIpc(event);
+    const collection = collectionIdOf(id);
+    return bootGate.request(() => daemonCli().run(["device", "ask-again", collection], 30_000));
   });
   ipcMain.handle("connect:devices:reject", async (event, input: unknown) => {
     trustedIpc(event);
@@ -770,9 +795,9 @@ app.whenReady().then(async () => {
   });
   // Update checks need only the boot gate's initialization, not the daemon: the
   // first one is due 30 seconds after launch however long daemon startup takes.
-  const initialUpdateCheck = setTimeout(() => void bootGate.check(() => updater.check(false)).catch(() => undefined), 30_000);
+  const initialUpdateCheck = setTimeout(() => void scheduledUpdate(), 30_000);
   initialUpdateCheck.unref();
-  const updateChecks = setInterval(() => void bootGate.check(() => updater.check(false)).catch(() => undefined), 6 * 60 * 60 * 1000);
+  const updateChecks = setInterval(() => void scheduledUpdate(), 6 * 60 * 60 * 1000);
   updateChecks.unref();
   registerIpc();
   createWindow();
@@ -802,11 +827,30 @@ app.whenReady().then(async () => {
   }
 });
 
+/**
+ * The update check at launch, every six hours and when the background timer
+ * finds the app running. A ready release installs now unless the window is
+ * open: an app that lives in the tray is never restarted by hand, and a staged
+ * release stops further checks, so waiting for the user left it on that
+ * release indefinitely. With the window open it waits for Restart and update
+ * or the next scheduled check.
+ */
+async function scheduledUpdate(): Promise<void> {
+  try {
+    const status = await bootGate.check(() => updater.check(false));
+    if (status.phase !== "ready" || mainWindow?.isVisible()) return;
+    await bootGate.install(() => updater.install(true));
+  } catch (error) {
+    // The update status shows the failure; the next scheduled check tries again.
+    console.warn("The scheduled update did not finish:", error);
+  }
+}
+
 app.on("second-instance", (_event, argv) => {
   // The background update found the app running: the app owns its folder while it
-  // runs, so it checks (and offers Restart and update) itself.
+  // runs, so it updates itself.
   if (argv.includes(UPDATE_SWITCH)) {
-    void bootGate?.check(() => updater.check(false)).catch(() => undefined);
+    if (bootGate) void scheduledUpdate();
     return;
   }
   mainWindow?.show();

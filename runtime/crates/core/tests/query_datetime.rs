@@ -78,6 +78,25 @@ fn env() -> QueryEnv {
     }
 }
 
+#[test]
+fn unknown_collection_zone_uses_the_first_resolvable_local_zone() {
+    let catalog = Catalog::load([(
+        "mdbase.yaml",
+        "spec_version: '0.3.0'\nsettings: {timezone: Australia/Melborne}\n",
+    )]);
+    let midnight_utc = 1_767_225_600_000;
+    let west = "America/Los_Angeles";
+    for (session, host, zone, day) in [
+        (west, "UTC", west, "2025-12-31"),
+        ("Test/Missing", west, west, "2025-12-31"),
+        ("Test/Missing", "Test/Missing", "UTC", "2026-01-01"),
+    ] {
+        let env =
+            QueryEnv::capture(midnight_utc, None, &catalog, Some(session), || host.into()).unwrap();
+        assert_eq!((env.tz.as_str(), env.today.as_str()), (zone, day));
+    }
+}
+
 fn verdict(cel: &str, source: &str, names: &[&str]) -> Verdict {
     let plan = compile(
         &Query {

@@ -47,7 +47,7 @@ test("W28 post-approval inspection redirects a 401 without replaying approval", 
   });
   await page.getByRole("button", { name: "Open Reader", exact: true }).click();
   await expect(page).toHaveURL(new URL(`/login?return_to=${encodeURIComponent(original)}`, original).href);
-  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to continue", exact: true })).toBeVisible();
   expect(approvals).toBe(1);
 });
 
@@ -619,7 +619,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   }
 }
 
-for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before getting started`, async ({ page }) => {
+for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider} requires agreements before collection setup`, async ({ page }) => {
   await openScenario(page, "signup");
   await page.getByRole(provider === "GitHub" ? "link" : "button", { name: `Continue with ${provider}` }).click();
   await expect(page).toHaveURL(/\/signup\?external=1/);
@@ -629,9 +629,8 @@ for (const provider of ["GitHub", "Google"]) test(`OAuth signup with ${provider}
   expect((await page.request.get("/v1/me")).status()).toBe(401);
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await expect(page.getByRole("checkbox", { name: /Send me occasional product updates/ })).not.toBeChecked();
-  const gettingStarted = page.waitForURL(/\/getting-started$/, { waitUntil: "commit" });
   await create.click();
-  await gettingStarted;
+  await expect(page.getByText("Add your first collection", { exact: true })).toBeVisible();
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -1124,7 +1123,7 @@ test("signed-out pairing signs in locally and remembers approval", async ({ page
 
 test("create-new pairing creates a collection and persists it", async ({ page }) => {
   await openScenario(page, "pairing-create-new");
-  await page.getByRole("button", { name: "Open Reader", exact: true }).click();
+  await page.getByRole("button", { name: "Create and open Reader", exact: true }).click();
   await expect.poll(async () => (await (await page.request.get(`/v1/pairing-requests/${pairingId}`)).json()).pairing.creation.completed).toBe(true);
   await page.goto("/collections");
   await expect(page.getByText("Reader highlights", { exact: true }).first()).toBeVisible();
@@ -1169,14 +1168,14 @@ test("account session revocation sticks after reload", async ({ page }) => {
 });
 
 test("signup creates the starter collection and hands off to the configured Editor", async ({ page, baseURL }) => {
-  await page.route("http://127.0.0.1:4802/?demo=300", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
+  await page.route("http://127.0.0.1:4802/", route => route.fulfill({ contentType: "text/html", body: "<h1>Editor handoff</h1>" }));
   await openScenario(page, "signup-agreements");
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Maya Chen");
   await page.getByLabel("Password", { exact: true }).fill("a-long-local-review-password");
   await page.getByLabel("Confirm password", { exact: true }).fill("a-long-local-review-password");
   await page.getByRole("checkbox", { name: /I agree to the/ }).check();
   await page.getByRole("button", { name: "Create account", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:4802/?demo=300");
+  await expect(page).toHaveURL("http://127.0.0.1:4802/");
   await expect(page.getByRole("heading", { name: "Editor handoff" })).toBeVisible();
   await page.goto(`${baseURL}/collections`);
   await expect(page.getByText("My first collection", { exact: true }).first()).toBeVisible();
@@ -1252,4 +1251,43 @@ test("overlays stay mounted through their exit in the built bundle", async ({ pa
   }));
   expect(exit).toBeGreaterThanOrEqual(100);
   expect(exit).toBeLessThan(300);
+});
+
+for (const width of [1280, 390]) test(`Back returns to the same place in a filtered collection list at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 700 });
+  await openScenario(page, "heavy-account");
+  const scrolled = () => page.evaluate(() => document.querySelector(".connect-main")!.scrollTop + document.documentElement.scrollTop);
+  const filter = page.getByRole("searchbox", { name: "Filter collections" });
+  await filter.fill("north coast");
+  const last = page.locator(".connect-collection-link").last();
+  await last.scrollIntoViewIfNeeded();
+  const place = await scrolled();
+  expect(place).toBeGreaterThan(200);
+  const name = await last.innerText();
+  await last.click();
+  await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
+  expect(await scrolled()).toBe(0);
+  await page.goBack();
+  await expect(filter).toHaveValue("north coast");
+  await expect.poll(scrolled).toBeCloseTo(place, -1);
+});
+
+test("a phone keeps a collection's pages and the way back in view", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openScenario(page, "collection-overview");
+  await page.getByRole("link", { name: "Access", exact: true }).click();
+  await expect(page.getByText("Review the access each app has to Shared research library.")).toBeVisible();
+  await page.getByRole("link", { name: "Collections", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Collections" })).toBeVisible();
+  // Elsewhere the menu holds the navigation.
+  await expect(page.getByRole("link", { name: "Access", exact: true })).toBeHidden();
+});
+
+test("a new collection opens on its own page", async ({ page }) => {
+  await openScenario(page, "empty-account");
+  await page.getByRole("button", { name: /^New collection/ }).click();
+  await page.getByRole("textbox", { name: "Collection name" }).fill("Kitchen notes");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Kitchen notes" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

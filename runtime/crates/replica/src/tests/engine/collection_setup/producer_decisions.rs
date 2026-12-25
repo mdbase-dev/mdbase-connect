@@ -62,6 +62,7 @@ fn put(a: &mut Node, document: &str, base: Option<B32>) {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .unwrap();

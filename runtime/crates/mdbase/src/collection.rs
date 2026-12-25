@@ -647,6 +647,7 @@ impl Collection {
                     wait: None,
                     validation: None,
                     source: None,
+                    room: None,
                 },
             )?;
             rep.tick();

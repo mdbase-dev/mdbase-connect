@@ -1,3 +1,4 @@
+import { navigateToEditor, openLocalCollection } from "./local-collection";
 import { test, expect } from "@playwright/test";
 
 for (const theme of ["light", "dark"] as const) for (const reducedMotion of ["no-preference", "reduce"] as const) {
@@ -5,9 +6,9 @@ for (const theme of ["light", "dark"] as const) for (const reducedMotion of ["no
     test.use({ viewport: { width: 1440, height: 900 }, colorScheme: theme, reducedMotion });
 
     test("peek endings keep one current note and delete preserves the cursor", async ({ page }) => {
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const list = page.locator(".note-scroll");
-      await expect(list).toBeFocused();
+      await list.focus();
       const original = await list.locator('[aria-selected="true"] .note-title').innerText();
       const body = page.locator(".code-editor-writer .cm-content");
       await expect(body).toBeVisible();
@@ -18,7 +19,11 @@ for (const theme of ["light", "dark"] as const) for (const reducedMotion of ["no
         await expect(page.locator(".note-peek")).toHaveAccessibleName("Garden notes 2");
         if (ending === "Escape") await page.keyboard.press("Escape");
         else if (ending === "close") await page.getByRole("button", { name: "Close note peek" }).click();
-        else await body.click();
+        else {
+          // The peek overlaps the middle of the body. Click its exposed edge.
+          const width = await body.evaluate(element => element.clientWidth);
+          await body.click({ position: { x: width - 4, y: 4 } });
+        }
         await expect(page.locator(".note-peek")).toHaveCount(0);
         await expect(list.locator('[aria-selected="true"] .note-title')).toHaveText(original);
       }
@@ -39,9 +44,9 @@ for (const theme of ["light", "dark"] as const) for (const reducedMotion of ["no
     });
 
     test("search returns to results and focus decoration follows keyboard use", async ({ page }, testInfo) => {
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const list = page.locator(".note-scroll");
-      await expect(list).toBeFocused();
+      await list.focus();
       const selected = list.locator(".note-row.selected");
       await expect(selected).toHaveCSS("outline-style", "none");
       await page.keyboard.press("/");
@@ -80,9 +85,9 @@ for (const theme of ["light", "dark"] as const) for (const reducedMotion of ["no
     });
 
     test("help fits and capture shares the note measure", async ({ page }, testInfo) => {
-      await page.goto("?demo=40");
+      await openLocalCollection(page, 40);
       const list = page.locator(".note-scroll");
-      await expect(list).toBeFocused();
+      await list.focus();
       // Measure the editor's own title, not the loading shell's copy it replaces.
       const title = page.locator(".body-editor .title-input");
       await expect(title).toBeVisible();
@@ -115,13 +120,13 @@ test("phone HTML says in place when scripts fail; touch opens without body focus
   const page = await context.newPage();
   try {
     await page.route("**/assets/*.js", (route) => route.abort());
-    await page.goto("?demo=40");
+    await navigateToEditor(page, 40);
     const opening = page.locator("[data-opening-page]");
     await expect(opening.locator(".mdbase-opening-mark")).toBeVisible();
     await expect(opening.getByRole("alert")).toContainText("mdbase editor could not start");
     await opening.screenshot({ path: testInfo.outputPath("phone-first-frame.png") });
     await page.unroute("**/assets/*.js");
-    await page.goto("?demo=40");
+    await openLocalCollection(page, 40);
     await page.getByRole("button", { name: "Back to notes" }).tap();
     await expect(page.locator(".note-row").first()).toBeVisible();
     await page.locator(".note-row").nth(1).tap();

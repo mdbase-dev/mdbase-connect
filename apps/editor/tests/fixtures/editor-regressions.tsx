@@ -81,14 +81,31 @@ async function start() {
       records: scenario === "large-inventory" ? Array.from({ length: 10_000 }, (_, index) => ({
         path: `note-${index}.md`, frontmatter: { title: `Note ${index}` }
       })) : [{ path: "note.md", body: "Base text" }] }] });
-    Object.assign(window, { offlineFixture: fixture });
+    const openOfflineClient = async () => {
+      const records = await fixture.replica().client();
+      const current = fixture.mdbase.connection(records.collection)!;
+      fixture.controls.setConnections([{ ...current, generation: crypto.randomUUID(),
+        records, files: records.files, isCurrent: () => true }]);
+      return records;
+    };
+    Object.assign(window, { offlineFixture: fixture, openOfflineClient });
     render(<iframe title="Editor" style={{ width: "100%", height: "90vh" }}
       src="?scenario=offline-editor" />);
     return;
   }
   if (scenario === "offline-editor") {
-    const parent = window.parent as Window & { offlineFixture: Awaited<ReturnType<typeof createTestApp>> };
-    render(<SdkEditorRoot sdk={parent.offlineFixture.mdbase} />);
+    const parent = window.parent as Window & {
+      offlineFixture: Awaited<ReturnType<typeof createTestApp>>;
+      openOfflineClient(): ReturnType<MemoryReplica["client"]>;
+    };
+    const fixture = parent.offlineFixture;
+    if (window.parent.location.search.includes("offline-replica")) {
+      // Only the replica survives reload. Each frame has a new session and
+      // must recover the pending edit from IndexedDB and its original receipt.
+      const records = await parent.openOfflineClient();
+      window.addEventListener("pagehide", () => { root.unmount(); records.close(); }, { once: true });
+    }
+    render(<SdkEditorRoot sdk={fixture.mdbase} />);
     return;
   }
   if (scenario === "pairing") {

@@ -1,0 +1,4 @@
+## Changed
+
+- SDK: a record session with unsaved edits to the body no longer stops in `conflict` when someone else changes the record's fields. The session takes the change and keeps its draft. It still asks when the body changed, or when the frontmatter block the body is written after came, went or lost its line end; a draft that sets or removes a field asks about any change to the record, as before. A save of the body refused because the record moved underneath it is made again, once, under the same rule, while its flush is running.
+- SDK: a record session in `conflict` shows the record as it is now in `remote` when the record changes again, also when it returns to the revision the draft was made against, and `flush` answers with the conflict, not a `TypeError`, when an edit is made while a refused save reads the record.

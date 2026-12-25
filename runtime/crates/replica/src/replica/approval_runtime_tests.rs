@@ -1525,6 +1525,11 @@ fn requester_logs_a_fresh_commitment_only_after_its_exchange_expires() {
     );
     clock.0.set(121_000);
     let writes = j.writes;
+    r.restore_device_approval(s, &mut j).unwrap();
+    assert_eq!(
+        j.writes, writes,
+        "paused requests never rotate expired exchanges"
+    );
     let fresh = r
         .device_approval_commitment_to_log(s, &mut j, false)
         .unwrap()

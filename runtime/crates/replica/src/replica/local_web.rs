@@ -361,6 +361,7 @@ impl<S: Store> Replica<S> {
             },
             level,
             Some((digest, std::mem::take(&mut *upload.bytes))),
+            None,
         )
     }
 

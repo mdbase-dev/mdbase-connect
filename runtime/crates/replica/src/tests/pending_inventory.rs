@@ -158,6 +158,7 @@ fn pending_inventory_excludes_settled_rejection_even_if_capture_returned_pending
         wait: None,
         validation: None,
         source: None,
+        room: None,
     };
     let receipt = a.r.submit(a.s, params).unwrap().remove(0);
     assert_eq!(receipt.state, mdbn_wire::client::ReceiptState::Pending);

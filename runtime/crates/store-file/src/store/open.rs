@@ -72,6 +72,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             outstanding: BTreeMap::new(),
             refused_resource_sets: Vec::new(),
             outstanding_at: BTreeMap::new(),
+            deferred_ordinary_more: 0,
             next_name: 1,
             next_obs: 1,
             dirty: BTreeMap::new(),

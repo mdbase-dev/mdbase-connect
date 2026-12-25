@@ -48,6 +48,35 @@ export function wakeLog(tag: string, role: "hosted" | "escrow", phase: "wake_rec
 }
 /** Engine catch-up diagnostics (`hd_catchup_facts`): numbers and flags only. */
 export type CatchupFacts = { applied: number; headKnown: number; caughtUp: boolean; grantWaiting: boolean; grantDue: boolean };
+/** Milliseconds one invocation spent, summed over its sync turns, waiting for a
+ * turn and in each awaited step of `sync()` (connect#2583). `token` is the part of
+ * `pump` (and of attachment reads) spent getting a log token. Durations only. */
+export type SyncSteps = { turn: number; pump: number; token: number; cache: number; poll: number; wake: number; schedule: number };
+export function syncSteps(): SyncSteps {
+  return { turn: 0, pump: 0, token: 0, cache: 0, poll: 0, wake: 0, schedule: 0 };
+}
+/** Run `work`, adding its duration to `steps[step]` when the invocation is observed. */
+export async function timed<T>(steps: SyncSteps | undefined, step: keyof SyncSteps, work: () => Promise<T>): Promise<T> {
+  if (!steps) return work();
+  const from = Date.now();
+  try { return await work(); } finally { steps[step] += Date.now() - from; }
+}
+/** What one invocation's log pumps did, summed over its sync turns (connect#2583).
+ * `failed` counts every call the engine must retry; `timedOut` and `refused` are
+ * part of it. Numbers and LS method names only. */
+export type PumpCounts = { rounds: number; calls: number; failed: number; refused: number; timedOut: number; slowestMs: number; slowestMethod: string | null; yields: number };
+export function pumpCounts(): PumpCounts {
+  return { rounds: 0, calls: 0, failed: 0, refused: 0, timedOut: 0, slowestMs: 0, slowestMethod: null, yields: 0 };
+}
+/** Add one pump's counts to an invocation's; `yielded` counts a pump that gave the turn back. */
+export function addPump(total: PumpCounts, pump: Omit<PumpCounts, "yields"> & { yielded: boolean }): void {
+  if (pump.yielded) total.yields++;
+  total.rounds += pump.rounds; total.calls += pump.calls; total.failed += pump.failed;
+  total.refused += pump.refused; total.timedOut += pump.timedOut;
+  if (pump.slowestMs > total.slowestMs) { total.slowestMs = pump.slowestMs; total.slowestMethod = pump.slowestMethod; }
+}
+/** What an observed alarm or activation accumulates while it runs. */
+export type Observed = { steps: SyncSteps; pump: PumpCounts };
 /** One alarm or activation invocation, as the host saw it at its end. */
 export type InvocationSample = {
   kind: "alarm" | "activate";
@@ -62,6 +91,8 @@ export type InvocationSample = {
   /** Engine's next wakeup and the stored alarm, as absolute host ms. */
   nextWakeup: number | null;
   alarm: number | null;
+  steps: SyncSteps;
+  pump: PumpCounts;
   started: number;
   now: number;
 };
@@ -73,6 +104,7 @@ export function invocationLog(lab: boolean, tag: string | null, s: InvocationSam
   if (!lab || !tag || !/^[0-9a-f]{24}$/.test(tag)) return;
   const f = s.facts;
   const from = s.startApplied;
+  const method = s.pump.slowestMethod;
   try {
     console.info(JSON.stringify({
       event: "hosted_invocation", collection_tag: tag, role: s.role, kind: s.kind, cold: s.cold,
@@ -86,6 +118,12 @@ export function invocationLog(lab: boolean, tag: string | null, s: InvocationSam
       next_wakeup_ms: s.nextWakeup === null ? null : s.nextWakeup - s.now,
       alarm_ms: s.alarm === null ? null : s.alarm - s.now,
       elapsed_ms: Math.max(0, s.now - s.started),
+      turn_ms: s.steps.turn, pump_ms: s.steps.pump, token_ms: s.steps.token, cache_ms: s.steps.cache,
+      poll_ms: s.steps.poll, wake_ms: s.steps.wake, schedule_ms: s.steps.schedule,
+      pump_rounds: s.pump.rounds, pump_calls: s.pump.calls, pump_failed: s.pump.failed,
+      pump_refused: s.pump.refused, pump_timed_out: s.pump.timedOut, pump_slowest_ms: s.pump.slowestMs,
+      pump_slowest_method: method === null || /^[a-z_]{1,24}$/.test(method) ? method : "other",
+      pump_yields: s.pump.yields,
     }));
   } catch { /* Logging is not authority. */ }
 }

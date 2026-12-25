@@ -1,5 +1,6 @@
 //! The replica `Store` trait implementation, mostly delegating to the inner store.
 
+use super::observe::{ReadError, ReadResult};
 use super::*;
 
 impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D> {
@@ -74,7 +75,9 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         mutation: Uuid,
     ) -> StoreResult<()> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if tokens.len() > 64 || self.refused_resource_sets.len() >= 64 {
+        if tokens.len() > mdbn_replica::store::RESOURCE_INGEST_MAX_INVENTORY
+            || self.refused_resource_sets.len() >= 64
+        {
             return Err(StoreError::Full);
         }
         for token in tokens {
@@ -110,12 +113,19 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
 
     fn defer_disk_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
         mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
-        if tokens.len() > 65536 {
-            return Err(StoreError::Full);
-        }
         for token in tokens {
             if let Some(original) = self.outstanding.get_mut(&token.0) {
                 original.deferred = true;
+            }
+        }
+        Ok(())
+    }
+    fn defer_resource_observations(&mut self, tokens: &[ObservationId]) -> StoreResult<()> {
+        mdbn_replica::mirror_admission::ensure_open(&self.inner)?;
+        for token in tokens {
+            if let Some(original) = self.outstanding.get_mut(&token.0) {
+                original.deferred = true;
+                original.resource_requested = true;
             }
         }
         Ok(())
@@ -259,6 +269,42 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
     fn local_receipt(&self, mutation: &Uuid) -> StoreResult<Option<LocalReceipt>> {
         self.inner.local_receipt(mutation)
     }
+    fn observe_editor_file(&mut self, path: &str) -> StoreResult<Vec<Observation>> {
+        let timers = self.timers.clone();
+        run_ready(&timers, self.editor_observation_task(path, false))
+            .ok_or_else(suspended)?
+            .map_err(ReadError::ordinary)
+    }
+    fn observe_room_file(&mut self, path: &str) -> mdbn_replica::store::RoomRead<Vec<Observation>> {
+        let timers = self.timers.clone();
+        let read = run_ready(&timers, self.editor_observation_task(path, true));
+        ReadError::room(read.ok_or_else(suspended)?)
+    }
+    fn credit_room_draft(&mut self, token: ObservationId, id: Uuid) -> StoreResult<()> {
+        let observation = self
+            .outstanding
+            .get_mut(&token.0)
+            .ok_or_else(|| StoreError::Corrupt("missing verified room observation".into()))?;
+        let disk = observation
+            .known_after
+            .as_mut()
+            .ok_or_else(|| StoreError::Corrupt("verified room observation has no file".into()))?;
+        // A handoff at a previously unindexed name must supply the original ID.
+        // The ordinary acknowledgement persists it after the inner commit.
+        disk.id = Some(id);
+        Ok(())
+    }
+    fn editor_file_base(&self, path: &str) -> StoreResult<mdbn_replica::store::FileBase> {
+        self.read_editor_base(path).map_err(ReadError::ordinary)
+    }
+    fn editor_outcomes(
+        &self,
+    ) -> StoreResult<Vec<(mdbn_wire::common::Uuid, mdbn_replica::store::EditorOutcome)>> {
+        self.inner.editor_outcomes()
+    }
+    fn editor_writes(&self) -> StoreResult<Vec<mdbn_replica::store::EditorWrite>> {
+        self.inner.editor_writes()
+    }
     fn holds(&self) -> StoreResult<Vec<Hold>> {
         self.inner.holds()
     }
@@ -328,18 +374,27 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         self.queued.take_results()
     }
 
+    fn mirrors_path(&self, path: &str, settings: &Option<FileInclusion>) -> StoreResult<bool> {
+        Ok(!self.excluded(&Self::rel(path)?, settings))
+    }
     fn has_files(&self) -> bool {
         true
+    }
+    /// Whether a file publication completes before the next client request.
+    fn publishes_immediately(&self) -> bool {
+        !self.cfg.queued_publication
     }
 
     fn files_read_only(&self) -> bool {
         self.strategy() == ReplaceStrategy::ReadOnly
     }
 
-    /// Snapshot-install staging lives in the inner store: staged rows are
-    /// never published to, or observed on, the disk.
     fn stages(&self) -> bool {
         self.inner.stages()
+    }
+    /// Read one document from the staged snapshot for a room file at swap.
+    fn staged_record(&self, id: &Uuid) -> StoreResult<Option<RecordRow>> {
+        self.inner.staged_record(id)
     }
 
     fn materializes_attachments(&self) -> bool {
@@ -403,6 +458,9 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         self.att_move(id, from, to, expect)
     }
 
+    fn disk_record_at(&self, path: &str) -> Option<Uuid> {
+        self.disk.get(path)?.id
+    }
     fn disk_revision(&self, path: &str) -> StoreResult<Option<Hash>> {
         Ok(FileStore::disk_revision(self, path))
     }
@@ -419,6 +477,24 @@ impl<P: FilePlatform + 'static, M: Store, D: DiskDb> Store for FileStore<P, M, D
         paths: Option<&'a [String]>,
     ) -> mdbn_replica::store::StoreFuture<'a, Vec<Observation>> {
         let paths = paths.map(<[String]>::to_vec);
-        Box::pin(self.observe_task(paths))
+        Box::pin(async move { self.observe_task(paths).await.map_err(ReadError::ordinary) })
+    }
+}
+
+impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
+    fn read_editor_base(&self, path: &str) -> ReadResult<mdbn_replica::store::FileBase> {
+        use mdbn_replica::store::FileBase;
+        let rel = Self::rel(path)?;
+        let limit = mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES;
+        match run_ready(&self.timers, self.p.read_range(&rel, 0, limit as u32 + 1))
+            .ok_or_else(suspended)?
+        {
+            Ok(bytes) if bytes.len() <= limit => {
+                Ok(String::from_utf8(bytes).map_or(FileBase::Unverified, FileBase::Text))
+            }
+            Ok(_) => Ok(FileBase::Unverified),
+            Err(e) if e.is_not_found() => Ok(FileBase::Absent),
+            Err(e) => Err(ReadError::File(e)),
+        }
     }
 }

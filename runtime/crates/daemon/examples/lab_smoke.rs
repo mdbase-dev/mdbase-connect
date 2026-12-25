@@ -170,6 +170,7 @@ fn create(path: String, doc: String) -> SubmitParams {
         wait: Some(WaitFor::Confirmed),
         validation: None,
         source: None,
+        room: None,
     }
 }
 

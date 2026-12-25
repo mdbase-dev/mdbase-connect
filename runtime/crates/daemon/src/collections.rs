@@ -493,6 +493,8 @@ impl CollectionHost {
                                     Readiness::Failed("collection_deleted")
                                 } else if revoked {
                                     Readiness::Failed("sync_revoked")
+                                } else if tokens.terminal_reason() == Some("sync_upgrade_required") {
+                                    Readiness::Failed("sync_upgrade_required")
                                 } else {
                                     match &adopt {
                                         Some(mdbn_replica::AdoptStatus::Pending) => Readiness::Adopting,
@@ -537,7 +539,9 @@ impl CollectionHost {
                                         detail = crate::sync_failure::log_detail(&s).as_deref().unwrap_or("none"),
                                         "collection stopped by a sync incident"
                                     );
-                                    let resource_failure = failure.cause == Some(crate::sync_failure::Cause::ResourceIngestDeferred);
+                                    let resource_failure = failure
+                                        .cause
+                                        .is_some_and(crate::sync_failure::Cause::is_resource_ingest);
                                     crate::sync_failure::retain_and_stop(
                                         &last_sync_failure,
                                         &failure_dir,
@@ -793,8 +797,13 @@ impl CollectionHost {
                 _ => (CollectionState::Opening, None),
             },
             (CollectionState::Opening, Some(Some(Err(error)))) => match error {
-                OpenFailed::Ineligible(reason) if reason == "collection_deleted" => {
-                    (CollectionState::Failed, Some("collection_deleted".into()))
+                OpenFailed::Ineligible(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "collection_deleted" | "sync_upgrade_required"
+                    ) =>
+                {
+                    (CollectionState::Failed, Some(reason.clone()))
                 }
                 OpenFailed::Ineligible(reason) if reason == "device_revoked" => {
                     (CollectionState::Failed, Some("sync_revoked".into()))
@@ -1135,6 +1144,32 @@ impl CollectionHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(failure) = &last_sync_failure {
+            let adopt_message = match failure.cause {
+                Some(crate::sync_failure::Cause::AdoptionRefLimit) => {
+                    Some(mdbn_replica::ADOPTION_REF_LIMIT)
+                }
+                Some(crate::sync_failure::Cause::AdoptionBucketLimit) => {
+                    Some(mdbn_replica::ADOPTION_BUCKET_LIMIT)
+                }
+                _ => None,
+            };
+            if let Some(message) = adopt_message {
+                notices.push(Notice {
+                    path: None,
+                    code: "adopt_failed".into(),
+                    message: message.into(),
+                });
+            }
+            if let Some(message) = failure
+                .cause
+                .and_then(crate::sync_failure::Cause::resource_ingest_limit_message)
+            {
+                notices.push(Notice {
+                    path: None,
+                    code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
+                    message: message.into(),
+                });
+            }
             if let Some(count) = failure.paths_omitted {
                 notices.push(Notice {
                     path: None,
@@ -1145,7 +1180,7 @@ impl CollectionHost {
             for path in &failure.paths {
                 notices.push(Notice {
                     path: Some(path.clone()),
-                    code: "resource_ingest_deferred".into(),
+                    code: crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE.into(),
                     message: "At the last sync failure, this path was awaiting resource ingestion. Check the collection's type and configuration files.".into(),
                 });
             }
@@ -1164,6 +1199,8 @@ impl CollectionHost {
             last_sync_failure,
             other_devices_online: self.other_devices_online,
             approval_code: None,
+            approval_paused: false,
+            approval_loading: false,
             notices,
         }
     }
@@ -1230,6 +1267,13 @@ impl Observation {
             });
         }
         if let Ok(Some((counters, notices))) = telemetry {
+            if status.state == CollectionState::Ready
+                && notices
+                    .iter()
+                    .any(|notice| notice.code == crate::sync_failure::RESOURCE_INGEST_DEFERRED_CODE)
+            {
+                status.state = CollectionState::Syncing;
+            }
             status.notices.extend(notices);
             if let Ok(Some(Ok(Some(_owner)))) = read_owner {
                 status.notices.push(Notice {
@@ -1241,8 +1285,26 @@ impl Observation {
                 });
             }
             status.state = status.state.observed(status.mode, Some(&counters));
+            let waiting_for_key = counters.last_error.as_deref() == Some("waiting_for_key");
             status.sync = Some(counters);
             status.approval_code = approval_code.ok().flatten();
+            if status.approval_code.is_none() && status.state == CollectionState::Opening {
+                use crate::control::{APPROVAL_REQUEST_MISSING, APPROVAL_REQUEST_MISSING_MESSAGE};
+                use crate::runtime::ApprovalWait;
+                match *runtime.approval_wait.lock().unwrap() {
+                    ApprovalWait::Loading => {
+                        status.approval_loading =
+                            status.mode == SyncMode::SyncedE2e && waiting_for_key;
+                    }
+                    ApprovalWait::Active => {}
+                    ApprovalWait::Paused => status.approval_paused = true,
+                    ApprovalWait::RequestMissing => status.notices.push(Notice {
+                        path: None,
+                        code: APPROVAL_REQUEST_MISSING.into(),
+                        message: APPROVAL_REQUEST_MISSING_MESSAGE.into(),
+                    }),
+                }
+            }
         }
         status
     }

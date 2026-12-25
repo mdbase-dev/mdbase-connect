@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -55,4 +55,14 @@ test("rejects cycles between workspace packages", async (t) => {
   assert.deepEqual(await evaluateArchitecture(root), [
     "Workspace package cycle: @mdbase/a -> @mdbase/b -> @mdbase/a"
   ]);
+});
+
+test("the Worker source directories in the architecture guide exist", async () => {
+  const root = new URL("../../", import.meta.url);
+  const guide = await readFile(new URL("docs/architecture.md", root), "utf8");
+  const paths = [...guide.matchAll(/`(runtime\/deploy\/[a-z-]+)`/g)].map(match => match[1]);
+  assert.ok(paths.length > 0);
+  for (const directory of paths) {
+    assert.ok((await stat(new URL(`${directory}/wrangler.jsonc`, root))).isFile());
+  }
 });

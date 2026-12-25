@@ -142,6 +142,7 @@ mod tests {
             reason: Some("kept".to_owned()),
             upgrade_baseline: None,
             reviewed_merge: false,
+            requires_manual_resolution: false,
             in_use,
         };
         assert!(row(&kept(false), true, None).get("currentDigest").is_some());
@@ -163,6 +164,7 @@ mod tests {
             reason: Some("modified".to_owned()),
             upgrade_baseline: None,
             reviewed_merge: false,
+            requires_manual_resolution: false,
             in_use: false,
         };
         assert!(

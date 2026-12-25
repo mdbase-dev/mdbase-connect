@@ -11,11 +11,16 @@ publish.workspace = true
 [dependencies]
 mdbn-core.workspace = true
 mdbn-wire.workspace = true
-mdbn-replica = { workspace = true, features = ["testing"] }
+mdbn-replica = { workspace = true, features = ["test-fixtures"] }
 mdbn-store-file.workspace = true
 mdbn-log-service.workspace = true
 # Inflating DEFLATE frames for the plaintext oracle. Pure Rust.
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[features]
+# Snapshot installation scenarios exercise the experimental in-memory installer.
+# Run the shipped lost-tail qualification separately without default features.
+default = ["mdbn-replica/testing"]
 
 [dev-dependencies]
 # Actual shared production IK, with seeded caller inputs only in this simulator.

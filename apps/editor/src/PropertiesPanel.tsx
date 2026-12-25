@@ -8,14 +8,15 @@ import {
   DotsThreeIcon as MoreHorizontal,
   XIcon as X
 } from "./icons";
-import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CollectionTypeDescriptor, JsonObject } from "./connect-types";
 import { declaredFields } from "./field-reference";
 import { CodeEditor } from "./CodeEditor";
+import { ConflictResolver } from "./ConflictResolver";
 import { Menu, useMenuTrigger } from "@mdbase-dev/ui/menu";
 import type { NoteDocument } from "./model";
-import { composeRecordSource, parseRecordSource } from "./record-source";
-import { noteWordCount } from "./note";
+import { type PropertyEdits, type FieldPatch, type HeldFieldConflict } from "./property-edits";
+import { frontmatterPatch, noteWordCount, sameFieldValue } from "./note";
 import { useDelayedBusy } from "./use-delayed-busy";
 import { isEmptyValue, PropertyList, type PropertyInfo } from "@mdbase-dev/ui/properties";
 import "@mdbase-dev/ui/properties.css";
@@ -25,6 +26,11 @@ import { propertyInfos } from "./property-info";
 import { usePropertyRecords } from "./property-records";
 import { recordLinkProperties } from "./record-links";
 
+function copyField(target: JsonObject, source: JsonObject, key: string) {
+  if (Object.hasOwn(source, key)) target[key] = source[key];
+  else delete target[key];
+}
+
 interface PropertiesPanelProps {
   note: NoteDocument;
   types: CollectionTypeDescriptor[];
@@ -32,12 +38,14 @@ interface PropertiesPanelProps {
   body?: string;
   /** How this collection's records are found, opened and made when a property links to one. */
   linking?: RecordLinking;
-  error?: string;
   readOnly?: boolean;
   onClose: () => void;
+  edits: PropertyEdits;
+  values: JsonObject;
+  confirmDiscard: () => Promise<boolean>;
   onDiscardInvalid?: () => void;
-  onSave: (path: string, value: JsonObject) => Promise<void>;
-  onSaveDocument?: (document: string, previousDocument: string) => Promise<NoteDocument | false> | NoteDocument | false;
+  onSave: (patch: FieldPatch, against: JsonObject) => HeldFieldConflict | void;
+  onSaveDocument?: (document: string, base: NoteDocument) => Promise<NoteDocument | false> | NoteDocument | false;
 }
 
 export function PropertiesPanel({
@@ -45,10 +53,10 @@ export function PropertiesPanel({
   types,
   body = note.body ?? "",
   linking,
-  error,
   readOnly = false,
   onClose,
-  onDiscardInvalid,
+  edits,
+  values, confirmDiscard, onDiscardInvalid,
   onSave,
   onSaveDocument
 }: PropertiesPanelProps) {
@@ -57,16 +65,25 @@ export function PropertiesPanel({
   // Counting waits until typing pauses, so a long note keeps up with the keyboard.
   const countedBody = useDeferredValue(body);
   const wordCount = useMemo(() => noteWordCount(countedBody), [countedBody]);
-  const initial = useMemo(() => structuredClone(note.frontmatter), [note, i18n.locale]);
-  const initialDocument = note.document ?? composeRecordSource(note.frontmatter, note.body ?? "");
+  const invalidDiscard = useRef(onDiscardInvalid);
+  invalidDiscard.current = onDiscardInvalid;
+  useSyncExternalStore(edits.subscribe, edits.snapshot);
+  const held = edits.held;
+  const conflict = held?.conflict;
+  const draft = held?.values ?? edits.heldFocus?.values ?? values;
+  // Keep a focused editor's formatting while it still describes the session's fields.
+  const raw = held?.text ?? (edits.raw && sameFieldValue(edits.raw.values, values)
+    ? edits.raw.text : JSON.stringify(draft, null, 2));
+  const rawError = edits.raw?.error;
+  const source = edits.source?.text ?? note.document;
   const contract = useMemo(() => mergedSchema(note.types, types), [note.types, types, i18n.locale]);
   const linkRules = useMemo(() => recordLinkProperties(note.types, types), [note.types, types]);
   const links = useMemo(() => linking && { ...linking, properties: linkRules }, [linking, linkRules]);
-  const [draft, setDraft] = useState<JsonObject>(initial);
   const declared = useMemo(() => propertyInfos(contract.properties, contract.required, linkRules, draft), [contract, linkRules, draft]);
   const [showEmpty, setShowEmpty] = useState(readShowEmptyProperties);
   const [listResetKey, setListResetKey] = useState(0);
   const fieldsRef = useRef<HTMLDivElement>(null);
+  const advancedRef = useRef<HTMLDivElement>(null);
   const [hasNativeEmptyToggle, setHasNativeEmptyToggle] = useState(false);
   const emptyTopLevel = useMemo(() => countEmptyTopLevel(draft, declared), [draft, declared]);
   const emptyNested = useMemo(() => countEmptyNestedParts(draft, declared), [draft, declared]);
@@ -79,123 +96,16 @@ export function PropertiesPanel({
     showEmpty: (count: number) => showEmptyFieldsLabel(count <= emptyTopLevel ? count + emptyNested : count),
     hideEmpty: t`Hide empty fields`
   }), [emptyTopLevel, emptyNested, i18n.locale]);
-  const [persistedFrontmatter, setPersistedFrontmatter] = useState(initial);
   const [mode, setMode] = useState<"fields" | "json" | "source">("fields");
-  const [raw, setRaw] = useState(() => JSON.stringify(initial, null, 2));
-  const [source, setSource] = useState(initialDocument);
-  const [persistedDocument, setPersistedDocument] = useState(initialDocument);
-  const sourceBaseline = useRef(initialDocument);
-  const latestSource = useRef(source);
-  const sourceSaveCallback = useRef(onSaveDocument);
-  const readOnlyRef = useRef(readOnly);
-  const sourceSavePromise = useRef<Promise<NoteDocument | false> | undefined>(undefined);
-  const lastSourceSubmitted = useRef(initialDocument);
-  const [rawError, setRawError] = useState<string>();
-  const [autoSaveState, setAutoSaveState] = useState<"saved" | "waiting" | "saving">("saved");
   const [saving, setSaving] = useState(false);
-  const slowFieldsSave = useDelayedBusy(autoSaveState === "saving", note.path);
   const slowSourceSave = useDelayedBusy(saving, note.path);
-  const [autoSaveError, setAutoSaveError] = useState<string>();
   const [sourceSaveError, setSourceSaveError] = useState<string>();
-  const [retry, setRetry] = useState(0);
-  const changed = JSON.stringify(draft) !== JSON.stringify(persistedFrontmatter);
-  const sourceChanged = source !== persistedDocument;
-  const initialFingerprint = JSON.stringify(persistedFrontmatter);
-  const draftFingerprint = JSON.stringify(draft);
+  const sourceChanged = !!edits.source;
   const fieldErrors = propertyValidationErrors(draft, contract);
-  const validationFingerprint = JSON.stringify(fieldErrors);
-  const fieldsInvalid = Boolean(rawError) || validationFingerprint !== "{}";
   const records = usePropertyRecords(links, draft);
   // What the note's type provides without the file holding it: a default, or a value worked out from others.
   const automatic = Object.fromEntries(Object.entries(note.effectiveFrontmatter ?? {})
     .filter(([name, value]) => !(name in draft) || JSON.stringify(draft[name]) !== JSON.stringify(value)));
-  const latestDraft = useRef(draft);
-  const latestFieldsInvalid = useRef(fieldsInvalid);
-  const notifyInvalidDiscard = useRef<(() => void) | undefined>(undefined);
-  notifyInvalidDiscard.current = !readOnly && (rawError || (changed && fieldsInvalid)) ? onDiscardInvalid : undefined;
-  const saveCallback = useRef(onSave);
-  const lastSubmitted = useRef(initialFingerprint);
-  const saveGeneration = useRef(0);
-  const fieldsBaseline = useRef(initial);
-
-  useEffect(() => { latestDraft.current = draft; }, [draft]);
-  useEffect(() => { latestFieldsInvalid.current = fieldsInvalid; }, [fieldsInvalid]);
-  useEffect(() => { saveCallback.current = onSave; }, [onSave]);
-  latestSource.current = source;
-  sourceSaveCallback.current = onSaveDocument;
-  readOnlyRef.current = readOnly;
-  useEffect(() => {
-    const previous = fieldsBaseline.current;
-    fieldsBaseline.current = initial;
-    setPersistedFrontmatter(initial);
-    setDraft((current) => {
-      if (JSON.stringify(current) !== JSON.stringify(previous)) return current;
-      setRaw(JSON.stringify(initial, null, 2));
-      latestDraft.current = initial;
-      lastSubmitted.current = JSON.stringify(initial);
-      return initial;
-    });
-  }, [initial]);
-  useEffect(() => {
-    const previous = sourceBaseline.current;
-    sourceBaseline.current = initialDocument;
-    setPersistedDocument(initialDocument);
-    setSource((current) => {
-      if (current !== previous) return current;
-      latestSource.current = initialDocument;
-      lastSourceSubmitted.current = initialDocument;
-      return initialDocument;
-    });
-  }, [initialDocument]);
-  useEffect(() => {
-    if (readOnly || !changed || fieldsInvalid) {
-      if (!changed) {
-        lastSubmitted.current = draftFingerprint;
-        setAutoSaveState("saved");
-      }
-      return;
-    }
-    setAutoSaveState("waiting");
-    setAutoSaveError(undefined);
-    const generation = ++saveGeneration.current;
-    const timer = window.setTimeout(() => {
-      lastSubmitted.current = draftFingerprint;
-      setAutoSaveState("saving");
-      void Promise.resolve(saveCallback.current(note.path, draft)).then(() => {
-        if (generation === saveGeneration.current) setAutoSaveState("saved");
-      }).catch((failure: unknown) => {
-        if (generation === saveGeneration.current) {
-          setAutoSaveState("waiting");
-          setAutoSaveError(failure instanceof Error ? failure.message : t`Properties could not be saved.`);
-        }
-      });
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [changed, draft, draftFingerprint, fieldsInvalid, note.path, readOnly, retry, validationFingerprint]);
-  useEffect(() => () => {
-    notifyInvalidDiscard.current?.();
-    const latest = latestDraft.current;
-    const fingerprint = JSON.stringify(latest);
-    if (!readOnlyRef.current && !latestFieldsInvalid.current && fingerprint !== lastSubmitted.current) {
-      void Promise.resolve(saveCallback.current(note.path, latest)).catch(() => undefined);
-    }
-  }, [note.path]);
-  useEffect(() => () => {
-    const latest = latestSource.current;
-    const baseline = sourceBaseline.current;
-    if (readOnlyRef.current || latest === baseline || latest === lastSourceSubmitted.current || sourceSavePromise.current) return;
-    lastSourceSubmitted.current = latest;
-    void Promise.resolve(sourceSaveCallback.current?.(latest, baseline)).catch(() => undefined);
-  }, [note.path]);
-
-  function change(next: JsonObject) {
-    if (readOnly) return;
-    // A link to a record still being made is written later, onto whatever the fields hold by then.
-    latestDraft.current = next;
-    setDraft(next);
-    setRaw(JSON.stringify(next, null, 2));
-    setRawError(undefined);
-  }
 
   useLayoutEffect(() => {
     const container = fieldsRef.current;
@@ -206,6 +116,10 @@ export function PropertiesPanel({
     setHasNativeEmptyToggle(Boolean(container.querySelector(".mdbase-properties .mdbase-properties-action.is-toggle")));
   }, [mode, displayedDraft, declared, showEmpty, listResetKey, readOnly]);
 
+  // Keep the editing control mounted until its normal blur handler hands over its text.
+  const finishingField = readOnly && edits.heldFocus;
+  useLayoutEffect(() => { if (finishingField) finishingField.input.blur(); }, [finishingField]);
+
   function toggleEmptyProperties() {
     const next = !showEmpty;
     writeShowEmptyProperties(next);
@@ -213,89 +127,113 @@ export function PropertiesPanel({
     if (!next) setListResetKey((value) => value + 1);
   }
 
-  /** One field changed in the list. A field cleared or taken off leaves the file. */
+  function handoffValues(next: JsonObject, text: string, baseValues: JsonObject, answer?: typeof held) {
+    const patch = frontmatterPatch(baseValues, next);
+    const schemaInvalid = Object.keys(propertyValidationErrors(next, contract)).length > 0;
+    if (schemaInvalid) {
+      edits.raw = Object.keys(patch).length ? { text, values: next, baseValues, schemaInvalid } : undefined;
+    } else {
+      try {
+        // Choosing the displayed value still depends on that field matching it.
+        for (const key of answer?.conflict?.keys ?? []) patch[key] = next[key] as FieldPatch[string];
+        const conflict = Object.keys(patch).length ? onSave(patch, baseValues) : undefined;
+        if (conflict && answer) {
+          for (const key of conflict.keys) {
+            copyField(next, answer.values, key);
+          }
+          text = JSON.stringify(next, null, 2);
+        }
+        edits.raw = conflict ? { text, values: next, baseValues, conflict } :
+          advancedRef.current?.contains(document.activeElement) ? { text, values: next, baseValues: next } : undefined;
+      } catch (error) {
+        edits.raw = { text, values: next, baseValues, error: String(error) };
+      }
+    }
+    edits.changed();
+  }
+
+  function chooseHeldFields(keepMine: boolean) {
+    if (!held || !conflict) return;
+    const base = conflict.values;
+    const chosen = { ...base };
+    for (const key of Object.keys(frontmatterPatch(held.baseValues, held.values))) copyField(chosen, held.values, key);
+    for (const key of conflict.keys) copyField(chosen, keepMine ? held.values : base, key);
+    handoffValues(chosen, JSON.stringify(chosen, null, 2), base, held);
+  }
+
   function changeField(name: string, value: unknown) {
     const cleaned = stripUndefinedValues(value);
-    const { [name]: _was, ...others } = latestDraft.current;
-    const removed = cleaned === null
-      || (isPlainObject(cleaned) && Object.keys(cleaned).length === 0 && !(name in latestDraft.current));
-    change(removed ? others : { ...latestDraft.current, [name]: cleaned } as JsonObject);
+    const next = { ...draft };
+    if (cleaned === null || (isPlainObject(cleaned) && !Object.keys(cleaned).length && !(name in draft))) delete next[name];
+    else next[name] = cleaned;
+    const base = held?.baseValues ?? edits.heldFocus?.values ?? values;
+    // An input may hand over its text and stay focused for the next entry.
+    edits.focus = undefined;
+    handoffValues(next, JSON.stringify(next, null, 2), base);
+    if (edits.raw?.error) setMode("json");
   }
 
-  function updateRaw(value: string) {
+  function updateRaw(text: string) {
     if (readOnly) return;
-    setRaw(value);
+    const baseValues = held?.baseValues ?? values;
     try {
-      const parsed = JSON.parse(value) as unknown;
-      if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-        throw new Error(t`Frontmatter must be a JSON object.`);
-      }
-      setDraft(parsed as JsonObject);
-      setRawError(undefined);
-    } catch (parseError) {
-      setRawError(parseError instanceof Error ? parseError.message : t`Invalid JSON.`);
+      const parsed = JSON.parse(text) as unknown;
+      if (!isPlainObject(parsed)) throw new Error(t`Frontmatter must be a JSON object.`);
+      handoffValues(parsed as JsonObject, text, baseValues);
+    } catch (error) {
+      edits.raw = { text, baseValues, values: draft, error: error instanceof Error ? error.message : t`Invalid JSON.` };
+      edits.changed();
     }
   }
 
-  async function saveSource(closeAfterSave = false) {
-    if (readOnly) return;
-    if (!sourceChanged) {
-      if (closeAfterSave) onClose();
-      return;
-    }
-    if (sourceSavePromise.current) {
-      const saved = await sourceSavePromise.current;
-      if (saved && closeAfterSave) onClose();
-      return;
-    }
-    const next = source;
-    const baseline = sourceBaseline.current;
-    lastSourceSubmitted.current = next;
+  async function saveSource() {
+    if (readOnly || !onSaveDocument || !edits.source) return;
     setSaving(true);
     setSourceSaveError(undefined);
-    const pending: Promise<NoteDocument | false> = onSaveDocument
-      ? Promise.resolve(onSaveDocument(next, baseline))
-        .catch(() => false as const)
-      : Promise.resolve(false as const);
-    sourceSavePromise.current = pending;
-    const saved = await pending;
-    sourceSavePromise.current = undefined;
-    setSaving(false);
-    if (!saved) {
-      setSourceSaveError(t`Source could not be saved. Your edits are still here.`);
-      lastSourceSubmitted.current = baseline;
-      return;
-    }
-    acceptPersistedDocument(saved, next);
-    if (closeAfterSave) onClose();
+    try {
+      const saved = await edits.saveSource(onSaveDocument);
+      if (!saved) throw new Error(t`Source could not be saved. Your edits are still here.`);
+      return true;
+    } catch (error) {
+      setSourceSaveError(error instanceof Error ? error.message : t`Source could not be saved. Your edits are still here.`);
+    } finally { setSaving(false); }
   }
 
-  function acceptPersistedDocument(saved: NoteDocument, submittedSource: string) {
-    const persistedSource = saved.document ?? submittedSource;
-    const persistedFrontmatter = saved.frontmatter ?? parseRecordSource(persistedSource).frontmatter;
-    saveGeneration.current += 1;
-    fieldsBaseline.current = persistedFrontmatter;
-    sourceBaseline.current = persistedSource;
-    latestDraft.current = persistedFrontmatter;
-    latestSource.current = persistedSource;
-    lastSubmitted.current = JSON.stringify(persistedFrontmatter);
-    lastSourceSubmitted.current = persistedSource;
-    setDraft(structuredClone(persistedFrontmatter));
-    setPersistedFrontmatter(structuredClone(persistedFrontmatter));
-    setRaw(JSON.stringify(persistedFrontmatter, null, 2));
-    setRawError(undefined);
-    setSource(persistedSource);
-    setPersistedDocument(persistedSource);
-    setAutoSaveState("saved");
+  async function finish() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && fieldsRef.current?.contains(active)) active.blur();
+    if (edits.source && !readOnly && await saveSource() && !edits.dirty) return true;
+    if (edits.raw?.schemaInvalid) {
+      edits.raw = undefined;
+      edits.changed();
+      invalidDiscard.current?.();
+    }
+    if (!edits.dirty) return true;
+    if (!await confirmDiscard()) return false;
+    edits.raw = undefined;
+    edits.focus = undefined;
+    edits.discardSource();
+    return true;
   }
 
-  function closePanel() {
-    if (mode === "source" && sourceChanged) {
-      void saveSource(true);
-      return;
-    }
-    onClose();
+  useLayoutEffect(() => {
+    edits.finish = finish;
+    return () => { edits.finish = undefined; };
+  });
+
+  useLayoutEffect(() => () => {
+    if (edits.raw?.schemaInvalid) invalidDiscard.current?.();
+    edits.focus = undefined;
+    edits.raw = undefined;
+  }, [edits]);
+
+  async function switchMode(next: typeof mode) {
+    if (next === mode) return;
+    if ((edits.dirty || edits.raw?.schemaInvalid) && !await finish()) return;
+    setMode(next);
+    setSourceSaveError(undefined);
   }
+  function closePanel() { void finish().then(ok => { if (ok) onClose(); }); }
 
   return <aside className="properties-panel" aria-label={t`Note properties`}>
     <header className="panel-header">
@@ -310,21 +248,30 @@ export function PropertiesPanel({
         const modes = ["fields", "json"] as const;
         const offset = event.key === "ArrowRight" ? 1 : -1;
         const next = modes[((mode === "json" ? 1 : 0) + offset + modes.length) % modes.length];
-        setMode(next);
+        void switchMode(next);
         document.getElementById(`properties-${next}-tab`)?.focus();
       }}>
-        <button id="properties-fields-tab" role="tab" aria-controls={mode === "fields" ? "properties-fields-panel" : undefined} aria-selected={mode === "fields"} tabIndex={mode !== "json" ? 0 : -1} onClick={() => setMode("fields")}><Trans>Fields</Trans></button>
-        <button id="properties-json-tab" role="tab" aria-controls={mode === "json" ? "properties-json-panel" : undefined} aria-selected={mode === "json"} tabIndex={mode === "json" ? 0 : -1} onClick={() => setMode("json")}><Trans>Advanced</Trans></button>
+        <button id="properties-fields-tab" role="tab" aria-controls={mode === "fields" ? "properties-fields-panel" : undefined} aria-selected={mode === "fields"} tabIndex={mode !== "json" ? 0 : -1} onClick={() => void switchMode("fields")}><Trans>Fields</Trans></button>
+        <button id="properties-json-tab" role="tab" aria-controls={mode === "json" ? "properties-json-panel" : undefined} aria-selected={mode === "json"} tabIndex={mode === "json" ? 0 : -1} onClick={() => void switchMode("json")}><Trans>Advanced</Trans></button>
       </div>
       <div className="note-actions">
         <button {...menu.triggerProps} className="icon-button" aria-label={t`Property options`}><MoreHorizontal aria-hidden="true" /></button>
         <Menu open={menu.open} id={menu.id} label={t`Property options`} triggerRef={menu.trigger} onClose={menu.close}>
-          <button role="menuitem" className="mdbase-menu-item" onClick={() => { menu.close(true); setMode(mode === "source" ? "fields" : "source"); }}><FileCode2 aria-hidden="true" />{mode === "source" ? t`Back to fields` : t`Edit as source`}</button>
+          <button role="menuitem" className="mdbase-menu-item" onClick={() => { menu.close(true); void switchMode(mode === "source" ? "fields" : "source"); }}><FileCode2 aria-hidden="true" />{mode === "source" ? t`Back to fields` : t`Edit as source`}</button>
         </Menu>
       </div>
     </div>
 
     {mode === "fields" ? <div id="properties-fields-panel" ref={fieldsRef} className="property-fields" role="tabpanel" aria-labelledby="properties-fields-tab"
+      onChangeCapture={event => {
+        const input = event.target;
+        if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+          // Before React commits this change, defaultValue is the input's previous text.
+          edits.focus ??= { input, initialText: input.defaultValue, values };
+          if (input.value === edits.focus.initialText) edits.focus = undefined;
+        }
+      }}
+      onBlur={() => { edits.focus = undefined; edits.changed(); }}
       onClick={(event) => {
         if (event.target instanceof Element && event.target.closest(".mdbase-properties .mdbase-properties-action.is-toggle")) {
           const next = readShowEmptyProperties();
@@ -333,7 +280,7 @@ export function PropertiesPanel({
         }
       }}>
       {!declared.length && !Object.keys(draft).length && <p className="quiet-empty"><Trans>Add a property to keep details like tags, dates, or a status with this note.</Trans></p>}
-      <PropertyList key={listResetKey} values={displayedDraft} declared={declared} errors={fieldErrors} records={records} labels={propertyListLabels} onChange={readOnly ? undefined : changeField} />
+      <PropertyList key={listResetKey} values={displayedDraft} declared={declared} errors={fieldErrors} records={records} labels={propertyListLabels} onChange={readOnly && !finishingField ? undefined : changeField} />
       {!readOnly && !hasNativeEmptyToggle && (emptyTopLevel > 0 || emptyNested > 0) && <div className="mdbase-properties-foot property-fields-empty-foot">
         <button type="button" className="mdbase-properties-action is-toggle" aria-expanded={showEmpty} onClick={toggleEmptyProperties}>
           {showEmpty
@@ -345,13 +292,15 @@ export function PropertiesPanel({
         <div><h3><Trans>Automatic</Trans></h3><p><Trans>Provided by the note's type, not stored in this file.</Trans></p></div>
         <PropertyList values={automatic} declared={providedFields(declared, automatic)} records={records} onChange={undefined} />
       </section>}
-    </div> : mode === "json" ? <div id="properties-json-panel" className="raw-properties" role="tabpanel" aria-labelledby="properties-json-tab">
+    </div> : mode === "json" ? <div ref={advancedRef}
+      onBlurCapture={() => { if (!edits.held) { edits.raw = undefined; edits.changed(); } }}
+      id="properties-json-panel" className="raw-properties" role="tabpanel" aria-labelledby="properties-json-tab">
       <p className="raw-properties-note"><Trans>Edit the underlying property values. Other apps use these values too.</Trans></p>
       <CodeEditor value={raw} onChange={updateRaw} label={t`Raw frontmatter JSON`} language="json" lineWrapping={false} readOnly={readOnly} />
       {rawError && <p className="property-error" role="alert">{rawError}</p>}
     </div> : <div id="properties-source-panel" className="record-source" role="region" aria-label={t`Record source`}>
       <p><Trans>Exact Markdown source, including YAML frontmatter and body.</Trans></p>
-      <CodeEditor value={source} onChange={(value) => { if (!readOnly) setSource(value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
+      <CodeEditor value={source} onChange={(value) => { if (!readOnly) edits.editSource(note, value); }} onBlur={() => { if (!readOnly) void saveSource(); }} label={t`Complete record source`} language="markdown" lineWrapping={false} readOnly={readOnly} />
     </div>}
 
     <dl className="file-facts">
@@ -361,7 +310,10 @@ export function PropertiesPanel({
     </dl>
 
     <div className="property-footer">
-      {(error || (mode === "source" ? sourceSaveError : autoSaveError)) && <p className="property-error" role="alert">{error || (mode === "source" ? sourceSaveError : autoSaveError)}{mode !== "source" && autoSaveError && <button className="property-save mdbase-button is-secondary" onClick={() => setRetry((value) => value + 1)}><Trans>Retry save</Trans></button>}</p>}
+      {conflict && held && <ConflictResolver fields={conflict.keys} disabled={readOnly}
+        local={{ frontmatter: held.values }} remote={{ frontmatter: conflict.values }}
+        onUseRemote={() => chooseHeldFields(false)} onKeepLocal={() => chooseHeldFields(true)} />}
+      {sourceSaveError && <p className="property-error" role="alert">{sourceSaveError}</p>}
       {mode === "source"
         ? <div className="source-save-actions">
           <p className="property-save-state" aria-live="polite">{slowSourceSave
@@ -369,15 +321,11 @@ export function PropertiesPanel({
             : sourceChanged
               ? t`Source saves when focus leaves the editor`
               : ""}</p>
-          <button className="property-save mdbase-button is-primary" disabled={readOnly || !sourceChanged || saving} onClick={() => void saveSource(true)}>{slowSourceSave ? t`Saving…` : t`Save source`}</button>
+          <button className="property-save mdbase-button is-primary" disabled={readOnly || !sourceChanged || saving} onClick={() => { void saveSource().then(ok => { if (ok && !edits.source) onClose(); }); }}>{slowSourceSave ? t`Saving…` : t`Save source`}</button>
         </div>
         : <p className="property-save-state" aria-live="polite">{rawError
           ? t`Fix the JSON to continue saving`
-          : fieldsInvalid
-            ? t`Fix invalid fields to continue saving`
-            : slowFieldsSave
-              ? t`Saving…`
-              : ""}</p>}
+          : Object.keys(fieldErrors).length ? t`Fix invalid fields to continue saving` : ""}</p>}
     </div>
   </aside>;
 }

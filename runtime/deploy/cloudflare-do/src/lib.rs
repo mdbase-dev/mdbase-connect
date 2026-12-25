@@ -34,21 +34,22 @@ mod registry_backup;
 mod restore_aux;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
 use js_sys::{Function, Reflect, Uint8Array};
 use mdbn_log_service::auth::{
-    NonceCache, Principal, VerifiedToken, collection_from_params, http_nonce, http_nonce_fresh,
-    verify_http_verified_token, verify_issuer_token_with_budget,
+    NonceCache, Principal, VerifiedToken, collection_from_params, http_nonce,
+    http_nonce_expires_at, parse_fresh_http_nonce, verify_http_verified_token,
+    verify_issuer_token_with_budget,
 };
 use mdbn_log_service::backend::{Archive, Backend, Mode, ObjectStore, Txn, Write};
 use mdbn_log_service::backend::{Verified, VerifiedCopy};
 use mdbn_log_service::decode::{Budget, Usage};
 use mdbn_log_service::direct::{DownloadSpan, RangeRejection};
 use mdbn_log_service::error::{Result as LsResult, ServiceError};
-use mdbn_log_service::hub::{Hub, Push};
+use mdbn_log_service::hub::{Hub, Push, PushClass};
 use mdbn_log_service::limits::TOKEN_RETENTION_MS;
 use mdbn_log_service::model::{
     AclEntry, CollectionMeta, CollectionState, CommitNotice, ObjectMeta, RetentionTier,
@@ -60,7 +61,9 @@ use mdbn_log_service::session::{self, HubHost, Session};
 use mdbn_log_service::{Config, Service};
 use mdbn_wire::common::{B16, B32, Uuid};
 use mdbn_wire::hash::{CHAIN_ZERO, chain_hash, sha256};
-use mdbn_wire::log_service::{LsFrame, LsRequest, LsResponse};
+use mdbn_wire::log_service::{
+    LsFrame, LsPush, LsRequest, LsResponse, StreamEvent, StreamEventKind,
+};
 use mdbn_wire::render::hex;
 use mdbn_wire::schema::Wire;
 use serde::{Deserialize, Serialize};
@@ -361,12 +364,11 @@ impl DoBackend {
                 vec![blob(&cutoff), int(now)],
             )
             .map_err(ls_err)?;
-        let issued = u64::from_be_bytes(nonce[..8].try_into().unwrap()) as i64;
         let cursor = self
             .sql
             .exec_raw(
                 "INSERT OR IGNORE INTO used_http_nonces (nonce, expires_at) VALUES (?, ?)",
-                vec![blob(nonce), int(issued + ttl)],
+                vec![blob(nonce), int(http_nonce_expires_at(nonce))],
             )
             .map_err(ls_err)?;
         // The insert has no result rows to drain. A primary-key conflict writes zero rows.
@@ -1212,7 +1214,7 @@ struct Attachment {
     #[serde(default)]
     exp: Option<i64>,
     /// Opened with a browser `n` nonce: pushes and ephemeral streams only
-    /// ([`PUSH_ONLY_METHODS`]). Browser log requests go over signed HTTPS.
+    /// (see [`Session::push_only`]). Browser log requests go over signed HTTPS.
     #[serde(default)]
     push_only: bool,
     /// The streams this socket has joined, as concatenated hex IDs
@@ -1221,17 +1223,6 @@ struct Attachment {
     #[serde(default)]
     streams: String,
 }
-
-/// What a browser socket may call. Stream membership belongs to a connection,
-/// so the stream methods cannot go over HTTPS like the rest.
-const PUSH_ONLY_METHODS: [&str; 6] = [
-    "hello",
-    "subscribe",
-    "unsubscribe",
-    "stream_join",
-    "stream_leave",
-    "stream_send",
-];
 
 fn streams_to(streams: &[B16]) -> String {
     streams.iter().map(|s| s.to_hex()).collect()
@@ -1253,6 +1244,10 @@ fn streams_from(s: &str) -> Vec<B16> {
 const CLOSE_EXPIRED: u16 = 4401;
 const CLOSE_FORBIDDEN: u16 = 4403;
 const CLOSE_GONE: u16 = 4410;
+/// The socket was due more membership events than it may be sent at once (Try
+/// Again Later), as on the native server. The client reconnects and joins its
+/// streams again.
+const CLOSE_OVERFLOW: u16 = 1013;
 
 fn principal_to(p: &Option<Principal>) -> Option<String> {
     p.map(|p| match p {
@@ -1291,7 +1286,6 @@ struct Host {
     sessions: RefCell<BTreeMap<u64, (Session, Option<u64>)>>,
     /// Hello token expiry per socket (from attachments across hibernation).
     expiry: RefCell<BTreeMap<u64, i64>>,
-    push_only: RefCell<BTreeSet<u64>>,
     /// Bytes pushed per socket in its current window (backpressure).
     budget: RefCell<push_budget::PushBudget>,
     state: State,
@@ -1323,9 +1317,7 @@ impl Host {
                 if let Some(exp) = a.exp {
                     self.expiry.borrow_mut().insert(a.id, exp);
                 }
-                if a.push_only {
-                    self.push_only.borrow_mut().insert(a.id);
-                }
+                s.push_only = a.push_only;
                 let dev = match p {
                     Some(Principal::Device { id, .. }) => Some(id),
                     _ => None,
@@ -1362,20 +1354,26 @@ fn closed_code(payload: &mdbn_wire::cbor::Cbor) -> (u16, &'static str) {
 
 impl Host {
     /// Server-side close: leave the hub, forget the session, close the socket.
+    /// The session is elsewhere while the socket has a request in progress.
     fn close_socket(&self, id: u64, code: u16, why: &str) {
-        let s = self.sessions.borrow_mut().remove(&id);
-        if let Some((s, _)) = s {
-            let mut pushes = Vec::new();
-            for c in &s.collections {
-                pushes.extend(self.with_hub(c, |hub| hub.disconnect(s.id)));
-            }
-            self.deliver(pushes);
-        }
+        self.sessions.borrow_mut().remove(&id);
+        let pushes = self
+            .hub
+            .borrow_mut()
+            .as_mut()
+            .map(|hub| hub.disconnect(id))
+            .unwrap_or_default();
+        self.deliver(pushes);
         self.expiry.borrow_mut().remove(&id);
-        self.push_only.borrow_mut().remove(&id);
         self.budget.borrow_mut().forget(id);
         let ws = self.sockets.borrow_mut().remove(&id);
         if let Some(ws) = ws {
+            // It has left its streams. Its close event must not find them here
+            // and announce that again.
+            if let Ok(Some(mut att)) = ws.deserialize_attachment::<Attachment>() {
+                att.streams.clear();
+                let _ = ws.serialize_attachment(att);
+            }
             let _ = ws.close(Some(code), Some(why));
         }
     }
@@ -1429,6 +1427,11 @@ impl HubHost for Host {
                 let f = match (verdict, fallback) {
                     (push_budget::Verdict::Send, _) => f,
                     (push_budget::Verdict::Resync, Some(head)) => head,
+                    (push_budget::Verdict::Overflow, _) => {
+                        self.metrics.event("push", "other", "overflow", "ws", 0, 1);
+                        close.push((p.to, CLOSE_OVERFLOW, "overflow"));
+                        continue;
+                    }
                     _ => {
                         self.metrics.event("push", "other", "shed", "ws", 0, 1);
                         continue;
@@ -1694,9 +1697,53 @@ impl LogActor {
                 self.host.deliver(pushes);
             }
             self.host.expiry.borrow_mut().remove(&att.id);
-            self.host.push_only.borrow_mut().remove(&att.id);
+            self.host.budget.borrow_mut().forget(att.id);
             self.host.sockets.borrow_mut().remove(&att.id);
         }
+    }
+
+    /// `<device>/<n>`: deliver `n` stream events at once to each of the device's
+    /// sockets. Join limits keep a local test from causing that many in a window.
+    fn debug_stream_events(&self, rest: &str) -> Result<Response> {
+        let (Some(c), Some((device, n))) = (self.svc.backend.own(), rest.split_once('/')) else {
+            return Response::error("bad path", 400);
+        };
+        let (Some(device), Ok(n)) = (parse_uuid(device), n.parse::<usize>()) else {
+            return Response::error("bad path", 400);
+        };
+        self.host.restore(c);
+        let event = LsPush {
+            kind: "stream_event".into(),
+            payload: StreamEvent {
+                collection: c,
+                stream: B16([0; 16]),
+                device,
+                event: StreamEventKind::Joined,
+            }
+            .to_cbor(),
+        };
+        let pushes = self
+            .host
+            .sessions
+            .borrow()
+            .iter()
+            .filter(|(_, (s, _))| {
+                matches!(s.principal, Some(Principal::Device { id, .. }) if id == device)
+            })
+            .flat_map(|(&to, _)| {
+                std::iter::repeat_n(
+                    Push {
+                        to,
+                        push: event.clone(),
+                        class: PushClass::Membership,
+                        fallback: None,
+                    },
+                    n,
+                )
+            })
+            .collect();
+        self.host.deliver(pushes);
+        Response::ok("ok")
     }
 
     fn save_attachment(&self, ws: &WebSocket, s: &Session, sub: Option<u64>) {
@@ -1713,7 +1760,7 @@ impl LogActor {
             nonce: hex(&s.nonce),
             sub,
             exp: self.host.expiry.borrow().get(&s.id).copied(),
-            push_only: self.host.push_only.borrow().contains(&s.id),
+            push_only: s.push_only,
             streams,
         });
     }
@@ -1770,7 +1817,6 @@ impl LogActor {
                 sockets: RefCell::new(BTreeMap::new()),
                 sessions: RefCell::new(BTreeMap::new()),
                 expiry: RefCell::new(BTreeMap::new()),
-                push_only: RefCell::new(BTreeSet::new()),
                 budget: RefCell::new(push_budget::PushBudget::default()),
                 state,
             },
@@ -1869,15 +1915,12 @@ impl LogActor {
             let push_only = n.is_some();
             let nonce: [u8; 32] = match n {
                 Some(n) => {
-                    let Some(n) = unhex(&n).and_then(|v| <[u8; 32]>::try_from(v).ok()) else {
+                    let now = now_ms();
+                    let Some(n) = parse_fresh_http_nonce(&self.svc.config.url_secret, &n, now)
+                        .filter(|n| self.svc.backend.consume_http_nonce(n, now).is_ok())
+                    else {
                         return Response::error("unauthenticated", 401);
                     };
-                    let now = now_ms();
-                    if !http_nonce_fresh(&self.svc.config.url_secret, &n, now)
-                        || self.svc.backend.consume_http_nonce(&n, now).is_err()
-                    {
-                        return Response::error("unauthenticated", 401);
-                    }
                     n
                 }
                 None => random_bytes(),
@@ -1886,10 +1929,8 @@ impl LogActor {
             // ≤ 2^53: attachments round-trip through JS numbers.
             let id = u64::from_le_bytes(random_bytes()) & ((1 << 52) - 1);
             self.host.state.accept_web_socket(&pair.server);
-            let s = Session::new(id, nonce);
-            if push_only {
-                self.host.push_only.borrow_mut().insert(id);
-            }
+            let mut s = Session::new(id, nonce);
+            s.push_only = push_only;
             self.save_attachment(&pair.server, &s, None);
             self.host.sockets.borrow_mut().insert(id, pair.server);
             self.host.sessions.borrow_mut().insert(id, (s, None));
@@ -2104,6 +2145,9 @@ impl LogActor {
                 .map_err(|e| Error::RustError(e.to_string()))?;
             return Response::ok("ok");
         }
+        if let Some(rest) = path.strip_prefix("/debug/stream_events/") {
+            return self.debug_stream_events(rest);
+        }
         Response::error("not found", 404)
     }
 
@@ -2152,6 +2196,7 @@ impl LogActor {
                         .unwrap_or([0; 32]),
                 );
                 s.principal = principal_from(&att.principal);
+                s.push_only = att.push_only;
                 (s, att.sub)
             });
         let now = now_ms();
@@ -2184,24 +2229,7 @@ impl LogActor {
         } else {
             None
         };
-        let push_only = att.push_only || self.host.push_only.borrow().contains(&att.id);
         let resp = match &decoded {
-            Ok(LsFrame::Request(r))
-                if push_only && !PUSH_ONLY_METHODS.contains(&r.method.as_str()) =>
-            {
-                Some(
-                    LsFrame::Response(LsResponse {
-                        id: r.id,
-                        result: None,
-                        error: Some(
-                            ServiceError::reason(mdbn_log_service::Code::Forbidden, "push_only")
-                                .to_wire(),
-                        ),
-                    })
-                    .to_bytes()
-                    .unwrap_or_default(),
-                )
-            }
             Ok(LsFrame::Request(r)) => {
                 session::handle_request(
                     &self.svc,
@@ -2487,17 +2515,20 @@ async fn fetch_authenticated(req: Request, env: Env, _ctx: Context) -> Result<Re
         let _forwarded = incoming.forwarded();
         return forward_placed(&env, &c, fwd, hint).await;
     }
-    if let Some(rest) = path.strip_prefix("/debug/lose_tail/") {
+    // Hooks of one collection's actor: `/debug/<hook>/<collection>/<arguments>`.
+    for hook in ["lose_tail", "stream_events"] {
+        let Some(rest) = path.strip_prefix(&format!("/debug/{hook}/")) else {
+            continue;
+        };
         if !debug_hooks(&env) {
             return Response::error("not found", 404);
         }
-        let mut parts = rest.split('/');
-        let Some(c) = parts.next().and_then(parse_uuid) else {
+        let (c, args) = rest.split_once('/').unwrap_or((rest, "1"));
+        let Some(c) = parse_uuid(c) else {
             return Response::error("bad collection", 400);
         };
-        let n = parts.next().unwrap_or("1");
         let fwd = Request::new(
-            &format!("https://do/debug/lose_tail/{n}?c={}", c.to_uuid_string()),
+            &format!("https://do/debug/{hook}/{args}?c={}", c.to_uuid_string()),
             Method::Post,
         )?;
         return forward(&env, &c, fwd).await;

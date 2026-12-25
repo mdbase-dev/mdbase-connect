@@ -21,6 +21,7 @@ fn create_params(record: u8, path: &str) -> SubmitParams {
         wait: None,
         validation: None,
         source: None,
+        room: None,
     }
 }
 

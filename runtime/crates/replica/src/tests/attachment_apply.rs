@@ -127,6 +127,7 @@ pub(super) fn submit(n: &mut Node, op: Op) -> mdbn_wire::client::Receipt {
             wait: None,
             validation: None,
             source: None,
+            room: None,
         },
     )
     .expect("submit")

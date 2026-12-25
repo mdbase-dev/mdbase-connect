@@ -34,7 +34,7 @@ use mdbn_wire::unindexed_markdown::{UnindexedMarkdownFileRowV1, UnindexedMarkdow
 use sha2::{Digest, Sha256};
 
 use super::ref_index::index_refs;
-use super::snapshot::{TARGET_CHUNK, ceil_log2, enc, object_item, split};
+use super::snapshot::{ceil_log2, enc, object_item, split};
 use crate::crypto::CsprngEntropy;
 use crate::seal::Sealer;
 use crate::store::bucket16;
@@ -61,10 +61,14 @@ pub enum Gen0Error {
 
 /// The most rows one call/window takes.
 pub const MAX_CALL_ROWS: usize = 10_000;
-/// The most decoded row text one call takes: four times the target chunk, so a
-/// bucket chosen by [`bucket_bits`] never reaches it, and a skewed one is refused
-/// before it is held.
-pub const MAX_CALL_BYTES: u64 = 4 * TARGET_CHUNK;
+/// The most decoded row text one call takes: sixteen times [`FOLDER_BUCKET`], so
+/// a bucket chosen by [`bucket_bits`] all but never reaches it, and a skewed one
+/// is refused before it is held.
+pub const MAX_CALL_BYTES: u64 = 16 * FOLDER_BUCKET;
+/// Record text per bucket in a folder base's starting layout. Finer than an
+/// ordinary snapshot's chunks: a few notes near the record cap can share a bucket
+/// without passing [`MAX_CALL_BYTES`]. The folder planner then combines buckets.
+const FOLDER_BUCKET: u64 = 512 << 10;
 
 /// The most storage-object refs one [`Gen0Writer::bucket`] call may hand over: one
 /// ref-index object's worth.
@@ -138,10 +142,10 @@ pub struct Gen0Manifest {
     pub base_refs: Vec<B32>,
 }
 
-/// The number of bucket bits for `total_doc_bytes` of record text, as an ordinary
-/// snapshot build chooses it.
+/// The number of bucket bits a folder base of `total_doc_bytes` of record text
+/// starts from.
 pub fn bucket_bits(total_doc_bytes: u64) -> u64 {
-    ceil_log2(total_doc_bytes.div_ceil(TARGET_CHUNK).max(1)).min(16)
+    ceil_log2(total_doc_bytes.div_ceil(FOLDER_BUCKET).max(1)).min(16)
 }
 
 /// The bounded generation-0 writer. See the module docs.
@@ -198,6 +202,21 @@ impl Gen0Writer {
     /// Refs held so far (object refs plus chunk refs, duplicates included).
     pub fn retained_refs(&self) -> usize {
         self.refs.len() + self.sections.iter().map(|(_, c)| c.len()).sum::<usize>()
+    }
+
+    /// Select the largest power-of-two layout that fits a direct folder base.
+    /// Called after sealing resources and before assigning the first record.
+    pub(super) fn fit_folder_buckets(&mut self) -> Option<()> {
+        let available = mdbn_wire::log_service::MAX_REFS_PER_ITEM
+            .checked_sub(1 + self.retained_refs() + FINISH_CHUNKS)?;
+        let max_bits = (available / self.bucketed().len()).checked_ilog2()?;
+        self.bits = self.bits.min(u64::from(max_bits));
+        Some(())
+    }
+
+    /// Remove low prefix bits after the folder planner checked every combined bucket.
+    pub(super) fn combine_folder_buckets(&mut self, levels: u32) {
+        self.bits -= u64::from(levels);
     }
 
     /// The bucket of an ID at this writer's bits.

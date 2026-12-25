@@ -11,6 +11,8 @@ import type { Issue, Problem, Recovery, Uuid } from "./wire.js";
 export interface MdbaseErrorContext {
   /** The original mutation this failure belongs to. */
   mutationId?: Uuid;
+  /** Each caller-supplied ID of a partial submit, in operation order. */
+  mutationIds?: readonly Uuid[];
   cause?: unknown;
 }
 
@@ -63,6 +65,8 @@ export class MdbaseError extends Error {
    * dry runs, which capture nothing. Not part of {@link toProblem}.
    */
   readonly mutationId?: Uuid;
+  /** Original IDs of a partial submit, in operation order. */
+  readonly mutationIds?: readonly Uuid[];
 
   constructor(problem: Problem, context: MdbaseErrorContext = {}) {
     super(problem.message, context.cause === undefined ? undefined : { cause: context.cause });
@@ -76,6 +80,7 @@ export class MdbaseError extends Error {
     if (problem.issues !== undefined) this.issues = problem.issues;
     if (problem.traceId !== undefined) this.traceId = problem.traceId;
     if (context.mutationId !== undefined) this.mutationId = context.mutationId;
+    if (context.mutationIds !== undefined) this.mutationIds = Object.freeze([...context.mutationIds]);
   }
 
   toProblem(): Problem {
