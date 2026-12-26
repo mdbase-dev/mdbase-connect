@@ -2404,27 +2404,22 @@ export function App({ gateway, collectionSwitcher, onFeedbackContext, linkedNote
 
   const selectedType = description.types.find((type) => type.name === selectedTypeName);
   const hasListPane = surface !== "settings";
-  const preferredCollectionTrack = focusMode || layout.collectionCollapsed ? 0 : layout.collectionWidth;
-  const preferredListTrack = hasListPane && !focusMode && !layout.listCollapsed ? layout.listWidth : 0;
-  const editorMinimum = viewportWidth <= 1120 ? 320 : 380;
+  const inspectorOverlay = viewportWidth <= 1120;
+  const editorMinimum = inspectorOverlay ? 320 : 380;
+  const collectionLimit = inspectorOverlay ? 176 : COLLECTION_WIDTH.max;
+  const listLimit = inspectorOverlay ? 278 : LIST_WIDTH.max;
+  const preferredCollectionTrack = focusMode || layout.collectionCollapsed ? 0 : Math.min(layout.collectionWidth, collectionLimit);
+  const preferredListTrack = hasListPane && !focusMode && !layout.listCollapsed ? Math.min(layout.listWidth, listLimit) : 0;
   const inspectorVisible = Boolean(inspector) && !focusMode && !openNew;
   const inspectorResizeMax = Math.max(INSPECTOR_WIDTH.min, Math.min(
     INSPECTOR_WIDTH.max,
-    viewportWidth > 1120
-      ? viewportWidth - preferredCollectionTrack - preferredListTrack - editorMinimum
-      : viewportWidth - editorMinimum
+    viewportWidth - editorMinimum - (inspectorOverlay ? 0 : preferredCollectionTrack + preferredListTrack)
   ));
   const inspectorTrack = Math.min(layout.inspectorWidth, inspectorResizeMax);
-  const inspectorOverlay = viewportWidth <= 1120;
   const reservedInspectorWidth = inspectorVisible && !inspectorOverlay ? inspectorTrack : 0;
-  const collectionResizeMax = Math.max(COLLECTION_WIDTH.min, Math.min(
-    COLLECTION_WIDTH.max,
-    viewportWidth - preferredListTrack - editorMinimum - reservedInspectorWidth
-  ));
-  const listResizeMax = Math.max(LIST_WIDTH.min, Math.min(
-    LIST_WIDTH.max,
-    viewportWidth - preferredCollectionTrack - editorMinimum - reservedInspectorWidth
-  ));
+  const sidebarSpace = viewportWidth - editorMinimum - reservedInspectorWidth;
+  const collectionResizeMax = Math.max(COLLECTION_WIDTH.min, Math.min(collectionLimit, sidebarSpace - preferredListTrack));
+  const listResizeMax = Math.max(LIST_WIDTH.min, Math.min(listLimit, sidebarSpace - preferredCollectionTrack));
   const collectionTrack = Math.min(preferredCollectionTrack, collectionResizeMax);
   const listTrack = Math.min(preferredListTrack, listResizeMax);
   const activeRemoteDocument = noteSessions.current.active?.remoteDocument;
