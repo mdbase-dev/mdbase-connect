@@ -191,10 +191,10 @@ fn array_heads_are_canonical() {
 }
 
 #[test]
-fn bucket_bits_follow_the_builder() {
+fn bucket_bits_follow_the_starting_bucket_size() {
     assert_eq!(bucket_bits(0), 0);
-    assert_eq!(bucket_bits(TARGET_CHUNK), 0);
-    assert_eq!(bucket_bits(TARGET_CHUNK + 1), 1);
+    assert_eq!(bucket_bits(FOLDER_BUCKET), 0);
+    assert_eq!(bucket_bits(FOLDER_BUCKET + 1), 1);
     assert_eq!(bucket_bits(u64::MAX), 16);
 }
 

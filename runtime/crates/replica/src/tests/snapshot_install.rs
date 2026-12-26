@@ -2,6 +2,7 @@
 //! chunk fetches staged in manifest order inside one deferred-durability window
 //! per wave, and crash recovery during chunk staging.
 
+use mdbn_wire::attachment_runtime_v1::ManifestPayload;
 use mdbn_wire::client::{IncidentKind, SubmitParams};
 use mdbn_wire::common::{B16, B32, Bytes, Text};
 use mdbn_wire::intent::{Create, Op, ResourcePut};
@@ -72,7 +73,7 @@ fn submit(a: &mut Node, ops: Vec<Op>) {
 
 /// A multi-chunk collection with a resource catalog (so `Resources` must decode
 /// before `Records` for `record_meta` to match) and enough record bytes to
-/// split into multiple 512 KiB buckets (> 2 waves of `CHUNKS_IN_FLIGHT`).
+/// split into multiple 1 MiB buckets (> 2 waves of `CHUNKS_IN_FLIGHT`).
 fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     let mut a = node(svc, 1, MemStore::new());
     settle(&mut [&mut a]);
@@ -98,7 +99,7 @@ fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     );
     settle(&mut [&mut a]);
     let pad = "x".repeat(48 * 1024);
-    for batch in 0..7u8 {
+    for batch in 0..14u8 {
         let mut ops = Vec::new();
         for j in 0..10u8 {
             let n = batch * 10 + j + 1;
@@ -117,6 +118,10 @@ fn multi_wave_snapshot(svc: &FakeLogService) -> Node {
     a.r.build_snapshot_now().unwrap();
     settle(&mut [&mut a]);
     assert_eq!(a.r.stats.snapshots_built, 1);
+    // 6.6 MiB of notes: eight buckets of at most 1 MiB on average.
+    let built = a.r.store().meta("replica.snapshot.last").unwrap().unwrap();
+    let built = <ManifestPayload as mdbn_wire::schema::Wire>::from_bytes(&built).unwrap();
+    assert_eq!(built.bucket_bits, 3);
     svc.compact(&COL, a.r.head().seq);
     a
 }
@@ -413,7 +418,7 @@ fn out_of_order_chunk_replies_stage_in_manifest_order_with_one_window_per_wave()
     // proving `Resources` and `Index` were staged before `Records`.
     let a_recs = a.r.confirmed_records().unwrap();
     let c_recs = c.r.confirmed_records().unwrap();
-    assert_eq!(c_recs.len(), 70);
+    assert_eq!(c_recs.len(), 140);
     assert_eq!(c_recs, a_recs);
 }
 
@@ -497,7 +502,7 @@ fn missing_chunk_mid_wave_cancels_siblings_and_falls_back_cleanly() {
     let mut a = multi_wave_snapshot(&svc);
     let older = a.r.head().seq;
     let before_objs: Vec<B32> = svc.objects(&COL).into_iter().map(|(h, _)| h).collect();
-    a.create(99, "tasks/extra.md", "---\nstatus: extra\n---\nextra\n");
+    a.create(141, "tasks/extra.md", "---\nstatus: extra\n---\nextra\n");
     settle(&mut [&mut a]);
     a.r.build_snapshot_now().unwrap();
     settle(&mut [&mut a]);

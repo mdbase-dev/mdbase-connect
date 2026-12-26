@@ -82,8 +82,11 @@ use digest::state_digest_within;
 use install::{ChunkError, chunk_queue};
 pub(crate) use install_chunk::ChunkRows;
 
-/// Target plaintext per records chunk.
-pub(super) const TARGET_CHUNK: u64 = 512 << 10;
+/// Most plaintext an average records chunk holds. Every chunk is one object the
+/// builder uploads and each joining device fetches, so small chunks cost requests.
+/// Unpacking one takes several times its size: at 2 MiB, a 10,000-note open in a
+/// browser passed the 32 MiB WASM budget.
+const TARGET_CHUNK: u64 = 1 << 20;
 /// Snapshot chunks fetched in parallel during an install. Matches the browser
 /// log pump's `MAX_CONCURRENT` so one pump turn fetches a wave of chunks and
 /// stages them in manifest order inside one deferred-durability window.
