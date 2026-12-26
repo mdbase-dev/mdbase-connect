@@ -31,7 +31,7 @@
     "manifest:validate": "node scripts/validate-manifest.mjs"
   },
   "dependencies": {
-    "@cfworker/json-schema": "^4.1.6",
+    "@cfworker/json-schema": "^4.1.9",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-json": "^6.0.2",
