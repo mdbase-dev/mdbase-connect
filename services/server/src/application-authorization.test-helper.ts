@@ -10,6 +10,7 @@ import {
   authorizationContractRequirements,
   authorizationSigningMessage,
   capabilityOperationsForContractVersion,
+  lowSP256Signature,
   type ApplicationAuthorizationBinding,
   type ApplicationAuthorizationProof,
   type ApplicationFileRequest,
@@ -31,10 +32,6 @@ export function legacyOperations(capabilities: readonly LegacyTestCapability[]):
 }
 export const LEGACY_READ_OPERATIONS = legacyOperations(LEGACY_READ_CAPABILITIES);
 
-const P256_ORDER = BigInt(
-  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
-);
-const P256_HALF_ORDER = P256_ORDER / 2n;
 
 export async function testApplicationAuthorization(input: {
   applicationId: string;
@@ -91,11 +88,11 @@ export async function testApplicationAuthorization(input: {
     ...(input.state ? { state: input.state } : {}),
     ...(input.collectionId ? { collection_id: input.collectionId } : {})
   };
-  const signature = canonicalSignature(sign(
+  const signature = Buffer.from(lowSP256Signature(sign(
     "sha256",
     authorizationSigningMessage(binding),
     { key: installationSigning.privateKey, dsaEncoding: "ieee-p1363" }
-  ));
+  )));
   return { binding, signature: signature.toString("base64url") };
 }
 
@@ -120,14 +117,4 @@ function keyPair() {
       Buffer.from(jwk.y, "base64url")
     ]).toString("base64url")
   };
-}
-
-function canonicalSignature(signature: Buffer): Buffer {
-  const s = BigInt(`0x${signature.subarray(32).toString("hex")}`);
-  if (s <= P256_HALF_ORDER) return signature;
-  const normalized = (P256_ORDER - s).toString(16).padStart(64, "0");
-  return Buffer.concat([
-    signature.subarray(0, 32),
-    Buffer.from(normalized, "hex")
-  ]);
 }
