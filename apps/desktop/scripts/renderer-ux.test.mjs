@@ -222,6 +222,10 @@ const nav = (page, name) => page.locator(".product-sidebar-link").filter({ hasTe
 
 for (const phase of ["external", "ready"]) {
   test(`a ${phase} update keeps Check for updates next to its install action in Settings`, async () => {
+    const installLabel = phase === "external" ? "Open release page" : "Install 0.1.0-beta.9";
+    const message = phase === "external"
+      ? "Version 0.1.0-beta.9 is available through the signed package channel. Download and install the package manually."
+      : "Version 0.1.0-beta.9 is verified and ready to install.";
     const { page, errors, calls } = await desktop({
       updateStatus: {
         phase,
@@ -229,7 +233,8 @@ for (const phase of ["external", "ready"]) {
         channel: "beta",
         target_version: "0.1.0-beta.9",
         checked_at: "2026-11-09T00:00:00.000Z",
-        message: phase === "external" ? "Version 0.1.0-beta.9 is available through the signed package channel." : "Version 0.1.0-beta.9 is verified and ready to install.",
+        message,
+        install_labels: { settings: installLabel, tray: phase === "external" ? "Open release page for 0.1.0-beta.9" : installLabel },
         can_check: true,
         can_install: true
       }
@@ -239,8 +244,9 @@ for (const phase of ["external", "ready"]) {
     try {
       await nav(page, "Settings").click();
       await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
-      const install = page.getByRole("button", { name: `${phase === "external" ? "Open" : "Install"} 0.1.0-beta.9`, exact: true });
+      const install = page.getByRole("button", { name: installLabel, exact: true });
       const check = page.getByRole("button", { name: "Check for updates", exact: true });
+      await page.getByRole("status").filter({ hasText: message }).waitFor();
       await install.waitFor();
       await check.waitFor();
       assert.equal(await install.isEnabled(), true);
