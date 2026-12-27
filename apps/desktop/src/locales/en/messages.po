@@ -884,10 +884,8 @@ msgctxt "File types that sync"
 msgid "Images"
 msgstr "Images"
 
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
-#: src/renderer/main.tsx
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 msgid "Install {0}"
 msgstr "Install {0}"
 
@@ -1322,11 +1320,9 @@ msgid "Open"
 msgstr "Open"
 
 #. placeholder {0}: app.name
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 #: src/renderer/home-view.tsx
-#: src/renderer/main.tsx
 msgid "Open {0}"
 msgstr "Open {0}"
 
@@ -1348,14 +1344,18 @@ msgctxt "Connect interface"
 msgid "Open navigation"
 msgstr "Open navigation"
 
+#: src/main/update-coordinator.ts
+msgid "Open release page"
+msgstr "Open release page"
+
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
+msgid "Open release page for {0}"
+msgstr "Open release page for {0}"
+
 #: src/renderer/access-view.tsx
 msgid "Open the app you want to use and connect it to mdbase. You approve it in your browser, and it appears here."
 msgstr "Open the app you want to use and connect it to mdbase. You approve it in your browser, and it appears here."
-
-#: src/main/main.ts
-#: src/renderer/main.tsx
-msgid "Open update"
-msgstr "Open update"
 
 #: src/renderer/main.tsx
 msgid "Open your apps and see the collections they use."
@@ -1985,8 +1985,8 @@ msgstr "This version of mdbase is no longer supported. Version {0} is available 
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel."
-msgstr "This version of mdbase is no longer supported. Version {0} is available through the signed package channel."
+msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "This version of mdbase is no longer supported. Version {0} is available through the signed package channel. Download and install the package manually."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2128,8 +2128,8 @@ msgstr "Version {0} is available through the Microsoft Store."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "Version {0} is available through the signed package channel."
-msgstr "Version {0} is available through the signed package channel."
+msgid "Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "Version {0} is available through the signed package channel. Download and install the package manually."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2137,8 +2137,8 @@ msgid "Version {0} is verified and ready to install."
 msgstr "Version {0} is verified and ready to install."
 
 #: src/main/update-coordinator.ts
-msgid "Version {version} is available to early-access installations first."
-msgstr "Version {version} is available to early-access installations first."
+msgid "Version {version} is available to early-access installations first. Choose Check for updates to get this update now."
+msgstr "Version {version} is available to early-access installations first. Choose Check for updates to get this update now."
 
 #: src/main/update-coordinator.ts
 msgid "Version {version} is available. mdbase updates at most once a day, so it will update after {after}."

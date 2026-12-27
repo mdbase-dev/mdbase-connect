@@ -150,6 +150,7 @@ interface DesktopUpdateStatus {
   checked_at?: string;
   progress?: number;
   message: string;
+  install_labels?: { settings: string; tray: string };
   release_url?: string;
   can_check: boolean;
   can_install: boolean;

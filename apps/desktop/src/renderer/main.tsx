@@ -521,9 +521,6 @@ function UpdateRow({ status, busy, onAct }: {
   onAct(action: () => Promise<unknown>): Promise<void>;
 }) {
   useLocaleRevision();
-  const installLabel = status?.phase === "ready"
-    ? t(i18n)`Install ${status.target_version}`
-    : status?.target_version ? t(i18n)`Open ${status.target_version}` : t(i18n)`Open update`;
   const actions = updateActions(status ?? { can_check: false, can_install: false });
   return (
     <div className="setting-row">
@@ -534,7 +531,7 @@ function UpdateRow({ status, busy, onAct }: {
           {actions.map((option) => (
             <button key={option.action} className="mdbase-button is-tertiary" disabled={busy || !option.enabled} onClick={() => void onAct(() =>
               option.action === "install" ? window.mdbaseConnect.installUpdate() : window.mdbaseConnect.checkForUpdates())}>
-              {option.action === "install" ? installLabel : t(i18n)({ message: "Check for updates", context: "Connect interface" })}
+              {option.action === "install" ? status.install_labels?.settings : t(i18n)({ message: "Check for updates", context: "Connect interface" })}
             </button>
           ))}
         </div>

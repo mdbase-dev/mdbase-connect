@@ -189,7 +189,9 @@ test("a package target that this installation replaces itself is staged, not ope
   });
   const coordinator = new UpdateCoordinator(store, runtime);
   await coordinator.initialize();
-  assert.equal((await coordinator.check()).phase, "ready");
+  const staged = await coordinator.check();
+  assert.equal(staged.phase, "ready");
+  assert.deepEqual(staged.install_labels, { settings: "Install 0.1.0-beta.9", tray: "Install 0.1.0-beta.9" });
   assert.equal((await coordinator.install()).phase, "installing");
   assert.deepEqual(runtime.events, ["find", "stage", "install"]);
 });
@@ -351,7 +353,7 @@ for (const operation of ["load", "update"]) {
   });
 }
 
-test("Store and package-manager updates open the signed action target", async () => {
+test("a Store update keeps its versioned Open action and opens the Store target", async () => {
   const { store } = await fixture();
   const external = {
     mode: "store",
@@ -367,15 +369,18 @@ test("Store and package-manager updates open the signed action target", async ()
   await coordinator.initialize();
   const status = await coordinator.check(true);
   assert.equal(status.phase, "external");
+  assert.deepEqual(status.install_labels, { settings: "Open 0.1.0-beta.9", tray: "Open 0.1.0-beta.9" });
   await coordinator.install();
   assert.ok(runtime.events.includes("open:https://apps.microsoft.com/detail/example"));
 });
 
-test("a repeated manual check while an external update is available stays external", async () => {
+test("repeated manual checks offer the versioned release page for an external package", async () => {
   const { store } = await fixture();
+  const version = "0.1.0-beta.9";
+  const releasePage = `https://github.com/mdbase-dev/mdbase-connect/releases/tag/v${version}`;
   const external = {
     mode: "manual",
-    action_url: "https://example.com/mdbase-connect.deb",
+    action_url: releasePage,
     artifacts: [
       {
         name: "mdbase-connect.deb",
@@ -388,20 +393,20 @@ test("a repeated manual check while an external update is available stays extern
     ]
   };
   let checks = 0;
-  let downloads = 0;
   const runtime = backend({
     async findLatest() {
       checks += 1;
       return { manifest: signedManifest(external) };
-    },
-    async openExternal() {
-      downloads += 1;
     }
   });
   const coordinator = new UpdateCoordinator(store, runtime);
   await coordinator.initialize();
   const first = await coordinator.check(true);
   assert.equal(first.phase, "external");
+  assert.equal(first.early_access, false);
+  assert.equal(first.target_version, version);
+  assert.deepEqual(first.install_labels, { settings: "Open release page", tray: `Open release page for ${version}` });
+  assert.match(first.message, /Download and install the package manually\./);
   const second = await coordinator.check(true);
   assert.equal(second.phase, "external");
   assert.equal(second.target_version, first.target_version);
@@ -409,10 +414,10 @@ test("a repeated manual check while an external update is available stays extern
   assert.equal(second.can_check, true);
   assert.equal(second.can_install, true);
   assert.equal(checks, 2);
-  assert.equal(downloads, 0);
+  assert.deepEqual(runtime.events, []);
   const installed = await coordinator.install();
   assert.equal(installed.phase, "external");
-  assert.equal(downloads, 1);
+  assert.deepEqual(runtime.events, [`open:${releasePage}`]);
 });
 
 test("two manual checks while external share the in-flight check", async () => {
@@ -536,6 +541,26 @@ function stagedBackend(versions, stages, overrides = {}) {
     ...overrides
   });
 }
+
+test("an early-access deferral explains that a manual check offers the update now", async () => {
+  const { store } = await fixture();
+  const version = "0.1.0-beta.9";
+  const runtime = stagedBackend([version], { [version]: "early" });
+  const coordinator = new UpdateCoordinator(store, runtime);
+  await coordinator.initialize();
+
+  const deferred = await coordinator.check();
+  assert.equal(deferred.phase, "deferred");
+  assert.equal(deferred.early_access, false);
+  assert.equal(deferred.message, `Version ${version} is available to early-access installations first. Choose Check for updates to get this update now.`);
+  assert.equal(deferred.can_check, true);
+  assert.equal(deferred.can_install, false);
+
+  const manual = await coordinator.check(true);
+  assert.equal(manual.phase, "ready");
+  assert.equal(manual.target_version, version);
+  assert.equal(manual.early_access, false);
+});
 
 test("early access takes a release in its early stage and is remembered", async () => {
   const { path, store } = await fixture();

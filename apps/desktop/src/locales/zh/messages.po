@@ -884,10 +884,8 @@ msgctxt "File types that sync"
 msgid "Images"
 msgstr "图片"
 
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
-#: src/renderer/main.tsx
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 msgid "Install {0}"
 msgstr "安装 {0}"
 
@@ -1322,11 +1320,9 @@ msgid "Open"
 msgstr "打开"
 
 #. placeholder {0}: app.name
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 #: src/renderer/home-view.tsx
-#: src/renderer/main.tsx
 msgid "Open {0}"
 msgstr "打开 {0}"
 
@@ -1348,14 +1344,18 @@ msgctxt "Connect interface"
 msgid "Open navigation"
 msgstr "打开导航"
 
+#: src/main/update-coordinator.ts
+msgid "Open release page"
+msgstr "打开发布页面"
+
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
+msgid "Open release page for {0}"
+msgstr "打开版本 {0} 的发布页面"
+
 #: src/renderer/access-view.tsx
 msgid "Open the app you want to use and connect it to mdbase. You approve it in your browser, and it appears here."
 msgstr "打开你想使用的应用，并将它连接到 mdbase。你会在浏览器中批准它，然后它会显示在这里。"
-
-#: src/main/main.ts
-#: src/renderer/main.tsx
-msgid "Open update"
-msgstr "打开更新"
 
 #: src/renderer/main.tsx
 msgid "Open your apps and see the collections they use."
@@ -1985,8 +1985,8 @@ msgstr "此版本的 mdbase 已不受支持。可通过 Microsoft Store 获取�
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel."
-msgstr "此版本的 mdbase 已不受支持。可通过签名软件包渠道获取版本 {0}。"
+msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "此版本的 mdbase 已不受支持。可通过签名软件包渠道获取版本 {0}。请下载软件包并手动安装。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2128,8 +2128,8 @@ msgstr "可通过 Microsoft Store 获取版本 {0}。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "Version {0} is available through the signed package channel."
-msgstr "可通过签名软件包渠道获取版本 {0}。"
+msgid "Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "可通过签名软件包渠道获取版本 {0}。请下载软件包并手动安装。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2137,8 +2137,8 @@ msgid "Version {0} is verified and ready to install."
 msgstr "版本 {0} 已通过验证，可供安装。"
 
 #: src/main/update-coordinator.ts
-msgid "Version {version} is available to early-access installations first."
-msgstr "版本 {version} 先向抢先体验安装提供。"
+msgid "Version {version} is available to early-access installations first. Choose Check for updates to get this update now."
+msgstr "版本 {version} 先向抢先体验安装提供。选择“检查更新”即可立即获取此更新。"
 
 #: src/main/update-coordinator.ts
 msgid "Version {version} is available. mdbase updates at most once a day, so it will update after {after}."
