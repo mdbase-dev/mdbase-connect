@@ -1,20 +1,20 @@
 {
   "schema": "tnapp/production-sdk-original/1",
-  "artifact": "sdk-03c0fcc8-production-0.9.136.tgz",
-  "version": "0.9.136",
-  "sourceCommit": "03c0fcc89886e1ac1aa237c5caf750d8ccb71866",
+  "artifact": "sdk-2a11a6a0-production-0.9.138.tgz",
+  "version": "0.9.138",
+  "sourceCommit": "2a11a6a02469e5b3ccb301950cb02673e7cfea01",
   "environment": "production",
-  "bytes": 4814934,
-  "sha256": "52efdcbdbc34ac5aa3aae3f5f2627ccd853162cd7565e4347f42329a9840c6fb",
-  "sri": "sha512-fDctFq7T19NgGu+rc8itF9xsVZnPYa8ehVu27zecX9UTiAkvLVIWkgFnuSFxvaDCQBh2KMk+59SMjP8rgQqCvA==",
+  "bytes": 4814936,
+  "sha256": "d1fb8387fdca2aaf1775f07c0b57a45f42ec5cf6d6ae8c7c4d612493354caf82",
+  "sri": "sha512-o3iE0cRUS7vlhSUx+7NEATn1i14qM79sK8FUC4c3eV3JK2nNGXgmNdov2G8R7ZVoe8ySxcPn6BqbnyDqgYOWeg==",
   "publication": {
     "repository": "mdbase-dev/mdbase-connect",
     "workflow": ".github/workflows/publish-npm.yml",
-    "ref": "refs/tags/v0.9.136",
-    "npm": "@mdbase-dev/sdk@0.9.136",
-    "integrity": "sha512-fDctFq7T19NgGu+rc8itF9xsVZnPYa8ehVu27zecX9UTiAkvLVIWkgFnuSFxvaDCQBh2KMk+59SMjP8rgQqCvA==",
-    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.136.tgz",
-    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.136"
+    "ref": "refs/tags/v0.9.138",
+    "npm": "@mdbase-dev/sdk@0.9.138",
+    "integrity": "sha512-o3iE0cRUS7vlhSUx+7NEATn1i14qM79sK8FUC4c3eV3JK2nNGXgmNdov2G8R7ZVoe8ySxcPn6BqbnyDqgYOWeg==",
+    "tarball": "https://registry.npmjs.org/@mdbase-dev/sdk/-/sdk-0.9.138.tgz",
+    "attestations": "https://registry.npmjs.org/-/npm/v1/attestations/@mdbase-dev%2fsdk@0.9.138"
   },
   "trust": {
     "package": "@mdbase-dev/sdk",
@@ -36,6 +36,6 @@
   },
   "packagedTrustModuleSha256": "cf9690968d68b3c1eed2356ccfa2c72198b2f8cf07b9b24b1bb7be499b05bffb",
   "bundledDependencies": [],
-  "artifactFacts": "sdk-03c0fcc8-production-0.9.136.facts.json",
-  "artifactFactsSha256": "2d5088d3c0d01f1e964a9e7b6245f04fc43ec31d5416fce9b21a1d950d5c5968"
+  "artifactFacts": "sdk-2a11a6a0-production-0.9.138.facts.json",
+  "artifactFactsSha256": "fb280ab993b0b8b936afd22ed668f5897d055704b97163d0dd9142c635c22d64"
 }
