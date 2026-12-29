@@ -52,7 +52,8 @@ export function CollectionsView({ collections, devices, computerName, running, b
 }) {
   const localeRevision = useLocaleRevision();
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(() => arrival ? Math.max(0, Math.floor(byName(collections).findIndex(({ id }) => id === arrival) / COLLECTIONS_PER_PAGE)) : 0);
+  const [page, setPage] = useState(0);
+  const focused = useRef<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const [syncTarget, setSyncTarget] = useState<DaemonCollection | null>(null);
   const [lastSyncTarget, setLastSyncTarget] = useState<DaemonCollection | null>(null);
@@ -84,14 +85,25 @@ export function CollectionsView({ collections, devices, computerName, running, b
   useEffect(() => { if (page !== currentPage) setPage(currentPage); }, [currentPage, page]);
   const deviceNames = useMemo(() => Object.fromEntries(devices.filter((device) => device.name).map((device) => [device.device, device.name!])), [devices]);
   useEffect(() => {
-    if (!arrival) return;
+    // A newly added folder may first appear on the next daemon poll.
+    if (!arrival) { focused.current = null; return; }
+    if (focused.current === arrival) return;
+    const index = sorted.findIndex(({ id }) => id === arrival);
+    if (index < 0) return;
+    const target = Math.floor(index / COLLECTIONS_PER_PAGE);
+    if (query || currentPage !== target) {
+      setQuery("");
+      setPage(target);
+      return;
+    }
     const row = [...list.current?.querySelectorAll<HTMLElement>(".collection-card") ?? []].find(({ dataset }) => dataset.command === `collection:${arrival}`);
     if (!row) return;
+    focused.current = arrival;
     row.focus({ preventScroll: true });
     row.scrollIntoView({ block: "center" });
     const lit = { background: "var(--hover)", boxShadow: "0 0 0 8px var(--hover)" };
     row.animate([lit, { ...lit, offset: 0.4 }, { background: "transparent", boxShadow: "0 0 0 8px transparent" }], { duration: 1_600, easing: "ease-out" });
-  }, [arrival]);
+  }, [arrival, sorted, query, currentPage]);
   function changePage(next: number) {
     flushSync(() => setPage(next));
     list.current?.querySelector<HTMLElement>(".collection-card")?.focus();
@@ -109,7 +121,7 @@ export function CollectionsView({ collections, devices, computerName, running, b
           : matching.length === 0
             ? <p role="status"><Trans>No collections match your filter.</Trans></p>
             : <div ref={list} className="collection-list">{matching.slice(start, start + COLLECTIONS_PER_PAGE).map((collection) => (
-              <CollectionCard key={collection.id} collection={collection} deviceNames={deviceNames} computerName={computerName} running={running} busy={busy || !running} onAct={onAct} onNotice={onNotice} onRefresh={onRefresh} onTurnOnSync={openSync} />
+              <CollectionCard key={collection.id} highlightSync={collection.id === arrival || collections.length === 1} collection={collection} deviceNames={deviceNames} computerName={computerName} running={running} busy={busy || !running} onAct={onAct} onNotice={onNotice} onRefresh={onRefresh} onTurnOnSync={openSync} />
             ))}</div>}
         {pages > 1 && <PageControls label={t(i18n)`Collection pages`} current={currentPage} pages={pages} onChange={changePage} />}
       </section>
@@ -136,8 +148,9 @@ export function byName(collections: DaemonCollection[]): DaemonCollection[] {
   return [...collections].sort((a, b) => compare(a.name, b.name));
 }
 
-const CollectionCard = memo(function CollectionCard({ collection, deviceNames, computerName, running, busy, onAct, onNotice, onRefresh, onTurnOnSync }: {
+const CollectionCard = memo(function CollectionCard({ collection, highlightSync, deviceNames, computerName, running, busy, onAct, onNotice, onRefresh, onTurnOnSync }: {
   collection: DaemonCollection;
+  highlightSync: boolean;
   deviceNames: Readonly<Record<string, string>>;
   computerName: string;
   running: boolean;
@@ -233,6 +246,7 @@ const CollectionCard = memo(function CollectionCard({ collection, deviceNames, c
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="13" cy="8" r="1" /></svg>
       </button>
       {view.detail && <p className="collection-status-detail">{view.detail}</p>}
+      {highlightSync && view.canEnableSync && !view.attention && <button className="mdbase-button collection-resume" disabled={busy} onClick={() => onTurnOnSync(collection)}><Trans>Turn on sync</Trans></button>}
       {view.canResume && <button className="mdbase-button collection-resume" disabled={busy} onClick={() => void setEnabled(true)}>{t(i18n)({ message: "Resume", context: "Local collection management" })}</button>}
       {view.holds > 0 && !holdsOpen && <button className="mdbase-button collection-resume" onClick={() => setHoldsOpen(true)}>{t(i18n)`Review ${plural(view.holds, { one: "# file", other: "# files" })}`}</button>}
       {running && isSynced && !modeOpen && pendingMode && <div className="collection-mode-pending">
@@ -536,7 +550,14 @@ function Holds({ collection, busy, onAct, onCountChange }: {
     return () => { request.current++; };
   }, [load, collection.sync?.holds]);
   const resolve = (hold: HoldSummary, how: "keep_mine" | "take_theirs" | "keep_both") => {
-    void onAct(async () => { await window.mdbaseConnect.resolveHold(collection.id, hold.id, how); await load(); });
+    void onAct(async () => {
+      try {
+        await window.mdbaseConnect.resolveHold(collection.id, hold.id, how, hold.choice_revision);
+      } finally {
+        // A different choice can replace this one without changing the count.
+        await load();
+      }
+    });
   };
   const keepComputer = t(i18n)`Keep this computer's`;
   const keepBoth = t(i18n)`Keep both`;
@@ -550,7 +571,7 @@ function Holds({ collection, busy, onAct, onCountChange }: {
       </div> : holds === null ? <small><Trans>Loading…</Trans></small> : holds.length === 0 ? <small><Trans>Nothing is waiting.</Trans></small> : <>
         {pages > 1 && <PageControls label={t(i18n)`Held file pages`} current={currentPage} pages={pages} onChange={changePage} />}
         <ul ref={list} role="list">{(pages > 1 ? holds.slice(start, start + HOLDS_PER_PAGE) : holds).map((hold) => (
-          <li key={hold.id} tabIndex={pages > 1 ? -1 : undefined}>
+          <li key={hold.choice_revision ?? hold.id} tabIndex={pages > 1 ? -1 : undefined}>
             <div>
               <code>{hold.path}</code>
               <small>{t(i18n)`${HOLD_REASONS[hold.reason] ?? hold.reason} · since ${relativeTime(hold.since)}`}</small>

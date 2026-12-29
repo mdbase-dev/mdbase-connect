@@ -34,8 +34,8 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   setSyncFiles: (collectionId: string, files: { include: string[]; exclude: string[]; max_size?: number }) =>
     ipcRenderer.invoke("connect:collections:sync-files-set", { collectionId, ...files }),
   listHolds: (collectionId: string) => ipcRenderer.invoke("connect:collections:holds", collectionId),
-  resolveHold: (collectionId: string, id: string, how: "keep_mine" | "take_theirs" | "keep_both" | "delete") =>
-    ipcRenderer.invoke("connect:collections:resolve-hold", { collectionId, id, how }),
+  resolveHold: (collectionId: string, id: string, how: "keep_mine" | "take_theirs" | "keep_both" | "delete", revision: string) =>
+    ipcRenderer.invoke("connect:collections:resolve-hold", { collectionId, id, how, revision }),
   openCollectionFolder: (collectionId: string) => ipcRenderer.invoke("connect:collections:open-folder", collectionId),
   openEditor: (collectionId: string) => ipcRenderer.invoke("connect:editor:open", collectionId),
   listApps: () => ipcRenderer.invoke("connect:apps:list"),

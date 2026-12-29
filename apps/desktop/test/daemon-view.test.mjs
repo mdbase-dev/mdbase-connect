@@ -60,6 +60,11 @@ test("collections: up to date means nothing is left to do, and unfinished setup 
   const synced = (sync, rest) => presentCollection({ mode: "synced", state: "ready", sync: { ...online, ...sync }, ...rest });
   const summary = ({ status, glyph, attention }) => [status, glyph, attention];
   assert.deepEqual(summary(synced({})), ["Up to date", undefined, false]);
+  const behind = { confirmed_through: 10, head_known: 12 };
+  assert.deepEqual(summary(synced(behind)), ["Catching up…", "connecting", false]);
+  assert.equal(synced({ ...behind, pending: 2 }).detail, "2 changes to sync");
+  assert.deepEqual(summary(synced({ ...behind, connection: "offline" })), ["Offline", "offline", false]);
+  assert.equal(synced({ ...behind, confirmed_through: 12 }).status, "Up to date");
   assert.deepEqual(summary(synced({ holds: 2 })), ["Needs review", "attention", true]);
   assert.deepEqual(summary(synced({ last_error: "quota_exceeded" })), ["Needs attention", "attention", true]);
   assert.deepEqual(summary(synced({ resyncing: true })), ["Catching up…", "connecting", false]);
