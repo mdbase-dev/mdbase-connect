@@ -1164,28 +1164,32 @@ impl<S: Store> Replica<S> {
             .map(|h| h.id))
     }
 
-    /// The live record whose file was at `path`, now deleted, when this device
-    /// shows no other file for it. A peer can have renamed it since.
-    fn record_outliving_unlink(
+    /// The record that was at `path` before it was renamed.
+    fn former_holder_of(&self, path: &str) -> Result<Option<B16>, StoreError> {
+        let view = StoreView::new(&self.store, self.catalog.clone());
+        let lv = LayerView {
+            base: &view,
+            layer: &self.layer,
+        };
+        let former = lv.alias(&mdbn_core::paths::path_key(path));
+        let former = former.map(|id| convert::wuuid(&id));
+        view.error().map_or(Ok(former), Err)
+    }
+
+    /// The live record whose file was at `path`, now deleted or moved away,
+    /// when this device shows no other file for it. A peer can have renamed it
+    /// since.
+    fn record_left_without_file(
         &self,
         id: Option<B16>,
         path: &str,
     ) -> Result<Option<B16>, StoreError> {
         let id = match id {
             Some(id) => id,
-            None => {
-                let view = StoreView::new(&self.store, self.catalog.clone());
-                let lv = LayerView {
-                    base: &view,
-                    layer: &self.layer,
-                };
-                let former = lv.alias(&mdbn_core::paths::path_key(path));
-                view.error().map_or(Ok(()), Err)?;
-                match former {
-                    Some(id) => convert::wuuid(&id),
-                    None => return Ok(None),
-                }
-            }
+            None => match self.former_holder_of(path)? {
+                Some(id) => id,
+                None => return Ok(None),
+            },
         };
         let Some((at, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
             return Ok(None);
@@ -1592,6 +1596,10 @@ impl<S: Store> Replica<S> {
         if holder.is_none() && o.base.is_some() {
             // Only a file already known here can be a held one.
             holder = self.held_at(&from)?;
+            if holder.is_none() && o.moved_from.is_some() {
+                // A peer renamed the record too: this move is the later one.
+                holder = self.record_left_without_file(None, &from)?;
+            }
         }
         let id = holder.or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
@@ -1646,6 +1654,13 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
+        // Is the record at the new path the one this file moved with?
+        let moved_with_record = match &shown {
+            Some((p, _)) if o.moved_from.is_some() => {
+                *p == from || (id.is_some() && self.former_holder_of(&from)? == id)
+            }
+            _ => false,
+        };
         let mut moved_only = None;
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
@@ -1667,9 +1682,8 @@ impl<S: Store> Replica<S> {
             // An unedited file moved before a peer's change reached it: only the
             // move is this device's, and the change follows it.
             (Some((p, d)), Some(b))
-                if o.moved_from.is_some()
+                if moved_with_record
                     && o.provenance == Provenance::Normal
-                    && *p == from
                     && text.as_deref().is_some_and(|t| rev(t) == b) =>
             {
                 moved_only = Some(d.clone());
@@ -1689,7 +1703,7 @@ impl<S: Store> Replica<S> {
                 // A path with an editor claim is recreated by its publication.
                 if o.base.is_some()
                     && self.editor_row(&o.path).is_none()
-                    && let Some(id) = self.record_outliving_unlink(id, &o.path)?
+                    && let Some(id) = self.record_left_without_file(id, &o.path)?
                 {
                     return self.hold_unknown(Some(id), &o, "", HoldReason::Conflict);
                 }

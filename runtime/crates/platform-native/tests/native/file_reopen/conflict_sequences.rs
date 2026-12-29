@@ -523,6 +523,40 @@ fn reduced_sequences_stay_repaired() {
             vec![save(0, 1), shift(1, 1)],
         ),
         (
+            "a file renamed just before a peer's rename arrives",
+            vec![shift(1, 1), shift(0, 2)],
+        ),
+        (
+            "a file renamed just before a peer's edit and rename arrive",
+            vec![
+                Offline { dev: 1 },
+                save(1, 0),
+                shift(1, 1),
+                Online { dev: 1 },
+                shift(0, 2),
+            ],
+        ),
+        (
+            "both devices give a file the same new name and one edits it",
+            vec![
+                Offline { dev: 1 },
+                save(1, 0),
+                shift(1, 1),
+                Online { dev: 1 },
+                shift(0, 1),
+            ],
+        ),
+        (
+            "a file edited and renamed just before a peer's rename arrives",
+            vec![
+                Offline { dev: 0 },
+                save(0, 0),
+                shift(0, 2),
+                shift(1, 1),
+                Online { dev: 0 },
+            ],
+        ),
+        (
             "two offline saves, the first of which conflicts",
             vec![save(0, 0), Offline { dev: 1 }, save(1, 0), save(1, 0)],
         ),
