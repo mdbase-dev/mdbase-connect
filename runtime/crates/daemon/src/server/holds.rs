@@ -251,10 +251,7 @@ impl Daemon {
         use mdbn_wire::Wire;
         use mdbn_wire::cbor::Cbor;
         use mdbn_wire::client::{Receipt, ReceiptState};
-        let id: [u8; 16] = secrets::hex_decode(&p.id.replace('-', ""))
-            .ok()
-            .and_then(|v| v.try_into().ok())
-            .ok_or_else(|| ControlError::invalid("invalid_id", "id is not a UUID"))?;
+        let target = hold_target(&p)?;
         let how: u64 = match p.how {
             HoldAction::KeepMine => 0,
             HoldAction::TakeTheirs => 1,
@@ -263,7 +260,7 @@ impl Daemon {
         };
         let rt = self.runtime_of(&p.collection).await?;
         let params = Cbor::Map(vec![
-            (Cbor::Uint(0), Cbor::Bytes(id.to_vec())),
+            (Cbor::Uint(0), target),
             (Cbor::Uint(1), Cbor::Uint(how)),
         ]);
         let result = host_call(&rt, "resolve_hold", params).await?;
@@ -282,6 +279,24 @@ impl Daemon {
     }
 }
 
+fn hold_target(p: &ResolveHold) -> Result<mdbn_wire::cbor::Cbor, ControlError> {
+    use mdbn_wire::cbor::Cbor;
+    let decode = |value: &str, size: usize| {
+        (value.len() == size * 2 && value.is_ascii())
+            .then(|| secrets::hex_decode(value).ok())
+            .flatten()
+            .map(Cbor::Bytes)
+    };
+    let id = decode(&p.id.replace('-', ""), 16)
+        .ok_or_else(|| ControlError::invalid("invalid_id", "id is not a UUID"))?;
+    let Some(revision) = &p.if_revision else {
+        return Ok(id);
+    };
+    let digest = decode(revision, 32)
+        .ok_or_else(|| ControlError::invalid("invalid_revision", "invalid hold revision"))?;
+    Ok(Cbor::Array(vec![Cbor::Uint(1), id, digest]))
+}
+
 /// Decode with the replica schema, retaining only the control projection of each row.
 fn holds_json(result: &mdbn_wire::cbor::Cbor) -> Result<Value, ControlError> {
     use mdbn_wire::{Wire, client::Hold, schema::array};
@@ -290,13 +305,13 @@ fn holds_json(result: &mdbn_wire::cbor::Cbor) -> Result<Value, ControlError> {
     let mut summaries = Vec::with_capacity(rows.len());
     for row in rows {
         let hold = Hold::from_cbor(row).map_err(bad)?;
-        summaries.push(json!(hold_summary(hold)));
+        summaries.push(json!(hold_summary(hold)?));
     }
     Ok(Value::Array(summaries))
 }
 
 /// A content-free projection of one hold.
-pub(super) fn hold_summary(h: mdbn_wire::client::Hold) -> HoldSummary {
+pub(super) fn hold_summary(h: mdbn_wire::client::Hold) -> Result<HoldSummary, ControlError> {
     use mdbn_wire::client::HoldReason;
     use mdbn_wire::snapshot::TextOrBlob;
     let reason = match h.reason {
@@ -307,7 +322,11 @@ pub(super) fn hold_summary(h: mdbn_wire::client::Hold) -> HoldSummary {
         HoldReason::EditorBusy => "editor_busy",
         HoldReason::SuspectWrite => "suspect_write",
     };
-    HoldSummary {
+    Ok(HoldSummary {
+        choice_revision: h
+            .choice_revision()
+            .map_err(|_| ControlError::internal("cannot encode hold"))?
+            .to_hex(),
         id: h.id.to_uuid_string(),
         path: h.path,
         reason: reason.into(),
@@ -315,7 +334,7 @@ pub(super) fn hold_summary(h: mdbn_wire::client::Hold) -> HoldSummary {
         saves: h.saves,
         has_theirs: h.theirs.is_some(),
         binary: matches!(h.mine, TextOrBlob::Blob(_) | TextOrBlob::Attachment(_)),
-    }
+    })
 }
 
 /// One client-API request on a collection's runtime as the hosting app: a

@@ -1080,7 +1080,17 @@ hold = {
 | Method | Params | Result |
 |---|---|---|
 | `list_holds` | — | `[* hold]` (pushed as `holds` on change to subscribers via `subscribe_holds`) |
-| `resolve_hold` | `{0: uuid, 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` deletes the record for a held local unlink. For a present record it is a three-way merge preferring mine, and for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes it. `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
+| `resolve_hold` | `{0: uuid / [1, uuid, hash], 1: &(keep_mine: 0, take_theirs: 1, use: 2, delete: 3, keep_both: 4), ? 2: tstr / uuid}` | a `receipt`: resolving submits an ordinary mutation. `keep_mine` deletes the record for a held local unlink. For a present record it is a three-way merge preferring mine, and for a file it is a replace. `take_theirs` takes the confirmed version, `use` takes the supplied document (or a completed upload's transfer ID, for a file), `delete` deletes the version this replica shows: a peer's edit that has not arrived yet survives and is recorded as a conflict (the same goes for `keep_mine` on a held unlink). `keep_both` (files, and records when wanted) writes mine as a new entry at a distinct path, `name (conflict <device> <date>).ext`, and takes theirs at the original path. **Binary files are never merged.** |
+
+Interactive clients send the version 1 target `[1, id, choice-revision]`.
+The revision is SHA-256 of the canonical mdb-cbor/1 encoding of the complete
+`hold` returned by `list_holds` or the `holds` push. It covers both versions,
+the path and the save count. The replica compares it with the current choice
+in the same turn as resolution. A changed choice returns `conflict` with
+reason `hold_changed`, a closed one returns `not_found`. Neither changes the
+file or queues a mutation. Refresh the list and ask again. Older replicas
+reject an array where they expect a UUID. Never retry it as a bare UUID.
+The bare UUID remains the unguarded form for existing clients.
 
 `resolve_hold` requires `records.edit`, or `records.delete` for `delete`. Keeping a local unlink also requires `records.delete`. With
 `records.edit`, the resolving mutation also dismisses the record's conflicts (§8.2),
@@ -1167,7 +1177,7 @@ recovery = &( fix_request: 0, refresh: 1, resolve_conflict: 2, reauthorize: 3,
 | 1 | `invalid_request` | `fix_request` | malformed params or ops, mutually exclusive fields, bad offsets, unsafe paths, an invalid time zone, a type-membership change or lifecycle failure caused by the request | spec code in `reason` (`duplicate_batch_path`, `type_membership_changed`, `invalid_timezone`, …); files: `digest_mismatch`, `size_mismatch`, `chunk_mismatch`, `excluded` |
 | 2 | `invalid_record` | `fix_request` | a write rejected by single-record validation at level `error`, or a resource write that leaves config or types invalid | `issues` |
 | 3 | `not_found` | `refresh` | no such record, file, hold, subscription, view or transfer (including an expired transfer) | `transfer_expired` |
-| 4 | `conflict` | `resolve_conflict` | the current state doesn't allow this write | `revision` (CAS), `path_taken`, `duplicate_value`, `body`, `body_base_unavailable`, `renamed`; `details` holds the current revision or path |
+| 4 | `conflict` | `resolve_conflict` | the current state doesn't allow this write | `revision` (CAS), `hold_changed`, `path_taken`, `duplicate_value`, `body`, `body_base_unavailable`, `renamed`; `details` holds the current revision or path |
 | 5 | `unauthenticated` | `reauthorize` | no or expired session, or a grant revoked during the session | — |
 | 6 | `forbidden` | `reauthorize` | the grant lacks the capability, or the member's role doesn't allow it | `details.capability` |
 | 7 | `collection_invalid` | `repair_collection` | the catalog can't be loaded, so writes can't be planned | `issues` of the config and type files |

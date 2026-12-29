@@ -2204,6 +2204,87 @@ fn resolving_a_hold_dismisses_its_conflicts_everywhere() {
     }
 }
 
+#[test]
+fn an_open_choice_follows_the_peer_and_refuses_the_old_answer() {
+    use mdbn_wire::snapshot::TextOrBlob;
+    let svc = FakeLogService::new();
+    let (mut holder, mut peer, _, mine) = held_conflict(&svc);
+    holder.r.subscribe_holds(holder.s).unwrap();
+    let seen = holder.r.list_holds(holder.s).unwrap().remove(0);
+    peer.disk.borrow_mut().user_write("a.md", Some("latest"));
+    settle(&mut [&mut holder, &mut peer]);
+    let current = holder.r.list_holds(holder.s).unwrap().remove(0);
+    assert_eq!(current.theirs, Some(TextOrBlob::Text("latest".into())));
+    assert!(holder.r.take_pushes().iter().any(
+        |(_, push)| matches!(push, crate::api::Push::Holds(holds) if holds == &vec![current.clone()])
+    ));
+    let err = holder
+        .r
+        .resolve_hold_if(
+            holder.s,
+            seen.id,
+            HoldResolution::KeepMine,
+            Some(seen.choice_revision().unwrap()),
+        )
+        .unwrap_err();
+    assert_eq!(err.problem().reason.as_deref(), Some("hold_changed"));
+    assert_eq!(holder.file("a.md").as_deref(), Some(mine));
+    assert_eq!(holder.r.sync_status().pending, 0);
+}
+
+#[test]
+fn a_delayed_answer_cannot_settle_a_second_choice_on_the_same_record() {
+    let svc = FakeLogService::new();
+    let (mut holder, mut peer, _, _) = held_conflict(&svc);
+    let other = editor_session(&mut holder);
+    let first = holder.r.list_holds(other).unwrap().remove(0);
+    let seen = Some(first.choice_revision().unwrap());
+    holder
+        .r
+        .resolve_hold_if(holder.s, first.id, HoldResolution::TakeTheirs, seen)
+        .unwrap();
+    settle(&mut [&mut holder, &mut peer]);
+    holder.disk.borrow_mut().user_write("a.md", Some("plum"));
+    peer.disk.borrow_mut().user_write("a.md", Some("orange"));
+    peer.step();
+    holder.step();
+    settle(&mut [&mut peer, &mut holder]);
+    let second = holder.r.list_holds(other).unwrap().remove(0);
+    assert_eq!(first.id, second.id);
+    assert_ne!(first.mine, second.mine);
+    let head = holder.r.head();
+    for action in [
+        HoldResolution::TakeTheirs,
+        HoldResolution::KeepMine,
+        HoldResolution::KeepBoth,
+        HoldResolution::Delete,
+        HoldResolution::Use("old draft".into()),
+    ] {
+        let err = holder
+            .r
+            .resolve_hold_if(other, first.id, action, seen)
+            .unwrap_err();
+        assert_eq!(err.problem().code, "conflict");
+        assert_eq!(err.problem().reason.as_deref(), Some("hold_changed"));
+    }
+    settle(&mut [&mut holder, &mut peer]);
+    assert_eq!(holder.r.head(), head);
+    assert_eq!(holder.r.list_holds(other).unwrap(), vec![second.clone()]);
+    assert_eq!(holder.file("a.md").as_deref(), Some("plum"));
+    holder
+        .r
+        .resolve_hold_if(
+            other,
+            second.id,
+            HoldResolution::TakeTheirs,
+            Some(second.choice_revision().unwrap()),
+        )
+        .unwrap();
+    settle(&mut [&mut holder, &mut peer]);
+    assert!(holder.r.list_holds(other).unwrap().is_empty());
+    assert_eq!(holder.file("a.md").as_deref(), Some("orange"));
+}
+
 /// Two replicas edit `a.md` concurrently; returns (loser, winner, loser's
 /// replica number, the loser's held bytes).
 fn held_conflict(svc: &FakeLogService) -> (Node, Node, u8, &'static str) {

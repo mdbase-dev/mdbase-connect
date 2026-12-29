@@ -246,10 +246,12 @@ impl<S: Store> Replica<S> {
             .map(|f| (f.path.as_str(), &f.problem, f.deleted))
     }
 
-    /// The fence entries for rejected pending rows ([`fences`]).
+    /// Stage conflict holds for rejected answers and return the remaining
+    /// rejected rows' file fences ([`fences`]).
     pub(crate) fn refused_rows(
         &self,
         rejected: &[(Uuid, Option<Uuid>, Problem)],
+        tx: &mut Tx,
     ) -> Result<Vec<RefusedFile>, StoreError> {
         let mut out = Vec::new();
         if !self.store.has_files() && !self.store.materializes_attachments() {
@@ -259,6 +261,35 @@ impl<S: Store> Replica<S> {
             let Some(row) = self.store.pending_get(id)? else {
                 continue;
             };
+            // An offline choice can be accepted locally and lose at the
+            // new head. Recover the selected document, including custom
+            // edits, from the pending row before the rejection removes it.
+            if problem.code == "conflict"
+                && self.store.has_files()
+                && let Some((doc, selected)) = self.resolution_document(&row)
+                && self.store.hold(&doc.id)?.is_none()
+                && !tx.holds_put.iter().any(|hold| hold.id == doc.id)
+            {
+                let mine = inline(&selected.doc)
+                    .ok_or_else(|| StoreError::Corrupt("non-inline pending resolution".into()))?;
+                let theirs = self.store.record(&doc.id)?.map(|r| TextOrBlob::Text(r.doc));
+                let (path, mine) =
+                    self.held_file(doc.id, selected.path.clone(), mine, theirs.as_ref())?;
+                tx.holds_put.push(Hold {
+                    id: doc.id,
+                    path,
+                    reason: HoldReason::Conflict,
+                    since: self.now(),
+                    base: doc
+                        .base
+                        .as_ref()
+                        .and_then(|b| inline(&b.doc))
+                        .map(TextOrBlob::Text),
+                    mine: TextOrBlob::Text(mine),
+                    theirs,
+                    saves: 1,
+                });
+            }
             let effective_source = if row.submitted {
                 Source::Api
             } else {
@@ -606,9 +637,10 @@ impl<S: Store> Replica<S> {
             } else {
                 self.store.record(&id)?.map(|r| TextOrBlob::Text(r.doc))
             };
+            let (path, mine) = self.held_file(id, f.path.clone(), mine, theirs.as_ref())?;
             tx.holds_put.push(Hold {
                 id,
-                path: f.path.clone(),
+                path,
                 reason: HoldReason::Conflict,
                 since: self.now(),
                 base: self.store.record(&id)?.map(|r| TextOrBlob::Text(r.doc)),

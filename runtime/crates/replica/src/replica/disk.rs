@@ -1150,6 +1150,54 @@ impl<S: Store> Replica<S> {
         view.error().map_or(Ok(holder), Err)
     }
 
+    /// The record whose held file is at `path`, which its confirmed path need
+    /// not be: a held file can have been moved.
+    fn held_at(&self, path: &str) -> Result<Option<B16>, StoreError> {
+        let key = mdbn_core::paths::path_key(path);
+        Ok(self
+            .store
+            .holds()?
+            .into_iter()
+            .find(|h| {
+                matches!(h.mine, TextOrBlob::Text(_)) && mdbn_core::paths::path_key(&h.path) == key
+            })
+            .map(|h| h.id))
+    }
+
+    /// The live record whose file was at `path`, now deleted, when this device
+    /// shows no other file for it. A peer can have renamed it since.
+    fn record_outliving_unlink(
+        &self,
+        id: Option<B16>,
+        path: &str,
+    ) -> Result<Option<B16>, StoreError> {
+        let id = match id {
+            Some(id) => id,
+            None => {
+                let view = StoreView::new(&self.store, self.catalog.clone());
+                let lv = LayerView {
+                    base: &view,
+                    layer: &self.layer,
+                };
+                let former = lv.alias(&mdbn_core::paths::path_key(path));
+                view.error().map_or(Ok(()), Err)?;
+                match former {
+                    Some(id) => convert::wuuid(&id),
+                    None => return Ok(None),
+                }
+            }
+        };
+        let Some((at, _)) = self.read_view_doc(&DiskKey::Record(id))? else {
+            return Ok(None);
+        };
+        let renamed = mdbn_core::paths::path_key(&at) != mdbn_core::paths::path_key(path);
+        let accounted = renamed
+            && (!self.store.mirrors_path(&at, &self.store.settings()?)?
+                || self.store.disk_revision(&at)?.is_some()
+                || self.store.hold(&id)?.is_some());
+        Ok((!accounted).then_some(id))
+    }
+
     /// The hinted ID for a new record at `path`, consumed.
     pub(crate) fn hinted_id(
         &mut self,
@@ -1537,11 +1585,15 @@ impl<S: Store> Replica<S> {
                 .cloned()
         };
         let fence = refused(None);
-        let id = match self.read_holder_at(&from)? {
-            None if from != o.path => self.read_holder_at(&o.path)?,
-            found => found,
+        let mut holder = self.read_holder_at(&from)?;
+        if holder.is_none() && from != o.path {
+            holder = self.read_holder_at(&o.path)?;
         }
-        .or_else(|| fence.as_ref().and_then(|f| f.id));
+        if holder.is_none() && o.base.is_some() {
+            // Only a file already known here can be a held one.
+            holder = self.held_at(&from)?;
+        }
+        let id = holder.or_else(|| fence.as_ref().and_then(|f| f.id));
         let fence = refused(id).or(fence);
         let room_row = self.room_file_row(&o.path);
         // A held record collects saves.
@@ -1550,6 +1602,10 @@ impl<S: Store> Replica<S> {
         {
             let mut tx = Tx::default();
             h.mine = TextOrBlob::Text(text.clone().unwrap_or_default());
+            if text.is_some() && !o.from_replaced_file {
+                // The answer acts on the file where the person moved it.
+                h.path.clone_from(&o.path);
+            }
             h.saves += 1;
             tx.holds_put.push(h);
             tx.ack_observations.push(o.token);
@@ -1590,6 +1646,7 @@ impl<S: Store> Replica<S> {
         } else {
             None
         };
+        let mut moved_only = None;
         let base = match (&shown, o.base) {
             // The new edit continues the refused one: plan it from what that
             // was based on, so anything confirmed since conflicts.
@@ -1607,10 +1664,34 @@ impl<S: Store> Replica<S> {
                 path: p.clone(),
                 doc: Text::Inline(d.clone()),
             }),
+            // An unedited file moved before a peer's change reached it: only the
+            // move is this device's, and the change follows it.
+            (Some((p, d)), Some(b))
+                if o.moved_from.is_some()
+                    && o.provenance == Provenance::Normal
+                    && *p == from
+                    && text.as_deref().is_some_and(|t| rev(t) == b) =>
+            {
+                moved_only = Some(d.clone());
+                Some(DocVersion {
+                    path: p.clone(),
+                    doc: Text::Inline(d.clone()),
+                })
+            }
             _ => {
                 // The store's last-known bytes are not what this replica showed.
                 if let Some(t) = &text {
                     return self.hold_unknown(id, &o, t, HoldReason::UnknownProvenance);
+                }
+                // The note changed while the deletion waited out the store's
+                // move window. The change could not be published over a missing
+                // file, so the person chooses, as when the two meet in the log.
+                // A path with an editor claim is recreated by its publication.
+                if o.base.is_some()
+                    && self.editor_row(&o.path).is_none()
+                    && let Some(id) = self.record_outliving_unlink(id, &o.path)?
+                {
+                    return self.hold_unknown(Some(id), &o, "", HoldReason::Conflict);
                 }
                 return self.ack(o.token);
             }
@@ -1645,7 +1726,7 @@ impl<S: Store> Replica<S> {
                 None => self.mint_v7(),
             },
         };
-        let new = text.as_ref().map(|t| DocVersion {
+        let new = moved_only.as_ref().or(text.as_ref()).map(|t| DocVersion {
             path: o.path.clone(),
             doc: Text::Inline(t.clone()),
         });
@@ -1918,7 +1999,11 @@ impl<S: Store> Replica<S> {
                     // per-file notice (`refused.rs`).
                     self.before.clear();
                     let fence = self.refused_targets(&m.clone().into(), false, &[], &problem)?;
-                    self.resolve_rejected_fencing(vec![(m.id, None, problem.clone())], fence)?;
+                    self.resolve_rejected_fencing(
+                        vec![(m.id, None, problem.clone())],
+                        fence,
+                        Tx::default(),
+                    )?;
                     self.ack_all(tokens)?;
                     return Ok(rejected_receipt(m.id, problem));
                 }
@@ -2141,6 +2226,13 @@ impl<S: Store> Replica<S> {
                 _ => None,
             };
             let base = document_base.or(conflict_base);
+            let (path, mine) = match mine {
+                TextOrBlob::Text(mine) => {
+                    let (path, mine) = self.held_file(id, path, mine, theirs.as_ref())?;
+                    (path, TextOrBlob::Text(mine))
+                }
+                file => (path, file),
+            };
             tx.holds_put.push(Hold {
                 id,
                 path,
@@ -2153,6 +2245,89 @@ impl<S: Store> Replica<S> {
             });
         }
         Ok(())
+    }
+
+    /// Path and text (empty: deleted) of the file a hold protects, given what
+    /// the losing edit captured. The file can have moved on since: later saves
+    /// are queued behind that edit, and a peer's change can have been merged
+    /// into it. An answer replaces only the text it was given for, so a hold
+    /// that offers anything else leaves the file behind unsynced. A file that
+    /// already shows `theirs` holds none of the edit, so the captured text
+    /// stays the person's side.
+    pub(super) fn held_file(
+        &self,
+        id: B16,
+        path: String,
+        text: String,
+        theirs: Option<&TextOrBlob>,
+    ) -> Result<(String, String), StoreError> {
+        let (mut path, text) = self.last_captured_document(id)?.unwrap_or((path, text));
+        if self.store.disk_record_at(&path) != Some(id)
+            && let Some((at, _)) = self
+                .store
+                .disk_paths()?
+                .into_iter()
+                .find(|(at, _)| self.store.disk_record_at(at) == Some(id))
+        {
+            path = at;
+        }
+        // Without a readable file (or on a host that cannot read one here) the
+        // captured text is what is left of the edit.
+        Ok(match self.store.editor_file_base(&path) {
+            Ok(FileBase::Text(live)) if !matches!(theirs, Some(TextOrBlob::Text(theirs)) if *theirs == live) => {
+                (path, live)
+            }
+            _ => (path, text),
+        })
+    }
+
+    /// Path and text (empty: deleted) of the newest disk edit of `id` still
+    /// waiting for the log.
+    fn last_captured_document(&self, id: B16) -> Result<Option<(String, String)>, StoreError> {
+        use mdbn_wire::attachment_runtime_v1 as rt;
+        for order in self
+            .touch
+            .affected(&[crate::plan::id_key(&id)])
+            .into_iter()
+            .rev()
+        {
+            let Some(row) = self.pending_at(order)? else {
+                continue;
+            };
+            if row.submitted
+                || row.mutation.origin != self.cfg.replica_id
+                || row.mutation.source != Source::External
+            {
+                continue;
+            }
+            for op in row.mutation.ops.iter().rev() {
+                if let rt::Op::Legacy(Op::Document(d)) = op
+                    && d.id == id
+                    && let Some(at) = d.new.as_ref().or(d.base.as_ref())
+                {
+                    let text = match d.new.as_ref().map(|new| &new.doc) {
+                        Some(Text::Inline(text)) => text.clone(),
+                        Some(Text::Index(_)) => {
+                            return Err(StoreError::Corrupt("non-inline pending document".into()));
+                        }
+                        None => String::new(),
+                    };
+                    return Ok(Some((at.path.clone(), text)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The pending row at `order`. Apply deletes confirmed rows before the
+    /// batch rebuilds the index, so an indexed order can already be gone.
+    fn pending_at(&self, order: u64) -> Result<Option<PendingRow>, StoreError> {
+        Ok(self
+            .store
+            .pending(order.checked_sub(1), 1)?
+            .into_iter()
+            .next()
+            .filter(|row| row.order == order))
     }
 
     /// A confirmed rival must not overwrite an origin's external edit while
@@ -2178,6 +2353,25 @@ impl<S: Store> Replica<S> {
         self.pending_file_materialization_fenced(id, path)
     }
 
+    /// Keep mine and a hand-edited answer are captured locally as API
+    /// documents. Client submissions have their own receipt and draft owner.
+    pub(super) fn resolution_document<'a>(
+        &self,
+        row: &'a PendingRow,
+    ) -> Option<(&'a Document, &'a DocVersion)> {
+        use mdbn_wire::attachment_runtime_v1 as rt;
+        if row.submitted
+            || row.mutation.origin != self.cfg.replica_id
+            || row.mutation.source != Source::Api
+        {
+            return None;
+        }
+        match row.mutation.ops.first()? {
+            rt::Op::Legacy(Op::Document(doc)) => Some((doc, doc.new.as_ref()?)),
+            _ => None,
+        }
+    }
+
     fn pending_file_materialization_fenced(
         &self,
         id: B16,
@@ -2192,16 +2386,19 @@ impl<S: Store> Replica<S> {
             keys.push(format!("p:{}", mdbn_core::paths::path_key(path)));
         }
         for order in self.touch.affected(&keys) {
-            let Some(row) = self
-                .store
-                .pending(order.checked_sub(1), 1)?
-                .into_iter()
-                .next()
-                .filter(|row| row.order == order)
-            else {
-                // Apply deletes confirmed rows before the batch rebuilds the index.
+            let Some(row) = self.pending_at(order)? else {
                 continue;
             };
+            // Replanning against a peer edit can drop the optimistic effects
+            // before append rejects the answer. Keep the file until that
+            // rejection and its replacement hold commit together.
+            if row.effects.is_empty()
+                && self
+                    .resolution_document(&row)
+                    .is_some_and(|(doc, _)| doc.id == id)
+            {
+                return Ok(true);
+            }
             if row.submitted
                 || row.mutation.origin != self.cfg.replica_id
                 || row.mutation.source != Source::External
@@ -2223,18 +2420,29 @@ impl<S: Store> Replica<S> {
     pub(super) fn holds_view(&self) -> Result<Vec<Hold>, StoreError> {
         let mut holds = self.store.holds()?;
         for hold in &mut holds {
-            if hold.reason == HoldReason::ReadOnly {
-                let key = if self.catalog.is_resource_path(&hold.path) {
-                    DiskKey::Resource(hold.path.clone())
-                } else {
-                    DiskKey::Record(hold.id)
-                };
-                hold.theirs = self
-                    .read_view_doc(&key)?
-                    .map(|(_, text)| TextOrBlob::Text(text));
-            }
+            self.refresh_hold(hold)?;
         }
         Ok(holds)
+    }
+
+    // A choice can stay open while the peer edits the same record again.
+    // Listing, pushing and comparing must all see the same current version.
+    pub(super) fn follows_record(hold: &Hold) -> bool {
+        hold.reason == HoldReason::ReadOnly || matches!(hold.mine, TextOrBlob::Text(_))
+    }
+
+    fn refresh_hold(&self, hold: &mut Hold) -> Result<(), StoreError> {
+        if Self::follows_record(hold) {
+            let key = if self.catalog.is_resource_path(&hold.path) {
+                DiskKey::Resource(hold.path.clone())
+            } else {
+                DiskKey::Record(hold.id)
+            };
+            hold.theirs = self
+                .read_view_doc(&key)?
+                .map(|(_, text)| TextOrBlob::Text(text));
+        }
+        Ok(())
     }
 
     pub(crate) fn push_holds(&mut self) {
@@ -2260,13 +2468,31 @@ impl<S: Store> Replica<S> {
         session: SessionId,
         id: B16,
         how: HoldResolution,
+        expected: Option<Hash>,
     ) -> ApiResult<Receipt> {
         use super::submit::store_err;
-        let hold = self
+        let mut hold = self
             .store
             .hold(&id)
             .map_err(store_err)?
             .ok_or_else(|| ErrorCode::NotFound.err("no such hold"))?;
+        // Theirs as it was when the hold fenced the file.
+        let fenced_theirs = match &hold.theirs {
+            Some(TextOrBlob::Text(theirs)) => Some(rev(theirs)),
+            _ => None,
+        };
+        if let Some(revision) = expected {
+            self.refresh_hold(&mut hold).map_err(store_err)?;
+            let current = hold
+                .choice_revision()
+                .map_err(|_| ErrorCode::Internal.err("cannot encode hold"))?;
+            if current != revision {
+                return Err(ErrorCode::Conflict.err_with_reason(
+                    crate::api::conflict_reason::HOLD_CHANGED,
+                    "The versions changed. Review the file again before choosing.",
+                ));
+            }
+        }
         if hold.reason == HoldReason::ReadOnly {
             return self.resolve_read_only_hold(session, hold, how);
         }
@@ -2280,23 +2506,22 @@ impl<S: Store> Replica<S> {
         let current = self
             .read_view_doc(&DiskKey::Record(id))
             .map_err(store_err)?;
-        // A held unlink also represents mine as empty text. The index
-        // distinguishes an absent path from a file containing zero bytes.
-        // Nonempty mine can come from a late save to a displaced file.
-        let disk_shown = if mine.is_empty()
-            && self
-                .store
-                .disk_revision(&hold.path)
-                .map_err(store_err)?
-                .is_none()
-        {
-            None
-        } else {
-            Some(Shown {
+        // A late save to a displaced file can supply mine even when the live
+        // path is absent. Recreate it conditionally. For an occupied path only
+        // the bytes the user reviewed are safe to replace: mine, or theirs when
+        // the file had already taken it.
+        let disk_shown = self
+            .store
+            .disk_revision(&hold.path)
+            .map_err(store_err)?
+            .map(|known| Shown {
                 path: hold.path.clone(),
-                rev: rev(&mine),
-            })
-        };
+                rev: if Some(known) == fenced_theirs {
+                    known
+                } else {
+                    rev(&mine)
+                },
+            });
         let doc_op = |new: Option<(String, String)>| {
             Op::Document(Document {
                 id,
@@ -2334,7 +2559,7 @@ impl<S: Store> Replica<S> {
             Vec::new()
         };
         let how = match how {
-            HoldResolution::KeepMine if disk_shown.is_none() => {
+            HoldResolution::KeepMine if mine.is_empty() && disk_shown.is_none() => {
                 self.require(session, crate::policy::capability::DELETE)?;
                 HoldResolution::Delete
             }
@@ -2369,9 +2594,10 @@ impl<S: Store> Replica<S> {
             HoldResolution::TakeTheirs => Vec::new(),
             HoldResolution::KeepMine => vec![doc_op(Some((hold.path.clone(), mine.clone())))],
             HoldResolution::Use(doc) => vec![doc_op(Some((hold.path.clone(), doc)))],
+            // Only the version the person saw: a peer's later edit survives.
             HoldResolution::Delete => vec![Op::Delete(mdbn_wire::intent::Delete {
                 id,
-                base_revision: None,
+                base_revision: current.as_ref().map(|(_, doc)| rev(doc)),
                 if_revision: None,
             })],
             HoldResolution::KeepBoth => {

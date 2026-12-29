@@ -239,6 +239,7 @@ fn pending(m: Uuid) -> Receipt {
 /// A scripted replica: answers a few methods, queues pushes the test asks for.
 #[derive(Default)]
 struct Mock {
+    resolved: Vec<(Uuid, Option<Hash>)>,
     pushes: Vec<(SessionId, Push)>,
     receipts: Vec<Receipt>,
     submit_receipts: Option<Vec<Receipt>>,
@@ -499,8 +500,15 @@ impl ClientApi for Mock {
     fn subscribe_holds(&mut self, _: SessionId) -> ApiResult<()> {
         Ok(())
     }
-    fn resolve_hold(&mut self, _: SessionId, _: Uuid, _: HoldResolution) -> ApiResult<Receipt> {
-        nyi()
+    fn resolve_hold_if(
+        &mut self,
+        _: SessionId,
+        id: Uuid,
+        _: HoldResolution,
+        expected: Option<Hash>,
+    ) -> ApiResult<Receipt> {
+        self.resolved.push((id, expected));
+        Ok(pending(id))
     }
     fn list_conflicts(&mut self, _: SessionId, _: Option<Uuid>) -> ApiResult<Vec<ConflictEntry>> {
         Ok(vec![])
@@ -823,6 +831,28 @@ fn validation_frame_refuses_malformed_and_overbound_targets_before_api_dispatch(
         assert_eq!(api.validation_calls, vec![Validate::Page { after }]);
         assert!(response(&frames_out(&mut f)[0]).problem.is_none());
     }
+}
+
+#[test]
+fn guarded_hold_targets_never_fall_back_to_an_unguarded_answer() {
+    let (mut api, mut f, s) = open();
+    let id = uuid(3);
+    let revision = B32([4; 32]);
+    for (i, target) in [
+        id.to_cbor(),
+        Cbor::Array(vec![Cbor::Uint(1), id.to_cbor(), revision.to_cbor()]),
+        Cbor::Array(vec![Cbor::Uint(1), id.to_cbor()]),
+        Cbor::Array(vec![Cbor::Uint(1), id.to_cbor(), Cbor::Null]),
+        Cbor::Array(vec![Cbor::Uint(2), id.to_cbor(), revision.to_cbor()]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let params = smap(vec![(0, target), (1, Cbor::Uint(1))]);
+        f.on_frame(&mut api, s, &request(i as u64 + 1, "resolve_hold", params));
+        assert_eq!(response(&frames_out(&mut f)[0]).problem.is_some(), i >= 2);
+    }
+    assert_eq!(api.resolved, vec![(id, None), (id, Some(revision))]);
 }
 
 #[test]

@@ -1251,6 +1251,10 @@ mod review_r3 {
             include!("file_reopen/room_file.rs");
         }
 
+        mod conflict_sequences {
+            include!("file_reopen/conflict_sequences.rs");
+        }
+
         fn open_pair(tag: &str, base: &str) -> (FakeLogService, Node, Node) {
             let svc = service();
             let mut a = start(&svc, &format!("r4-p-{tag}"), 1);
@@ -2525,7 +2529,11 @@ mod review_r3 {
                 .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
                 .unwrap();
             observe_pair(&mut peer, &mut holder);
-            assert_eq!(record_text(&peer).as_deref(), Some("A saved late"));
+            for n in [&peer, &holder] {
+                assert_eq!(record_text(n).as_deref(), Some("A saved late"));
+                assert_eq!(fs::read_to_string(n.file()).unwrap(), "A saved late");
+                assert!(n.r.store().hold(&RID).unwrap().is_none());
+            }
         }
 
         #[test]

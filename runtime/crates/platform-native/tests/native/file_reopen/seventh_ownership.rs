@@ -22,7 +22,7 @@ fn move_file(h: &mut Node, from: &str, to: &str) {
     fs::rename(root.join(from), dst).unwrap();
     h.observe();
 }
-fn quiet(p: &mut Node, h: &mut Node) {
+pub(super) fn quiet(p: &mut Node, h: &mut Node) {
     scan(h, 310_000);
     pumps(p, h);
     for _ in 0..2 {
@@ -33,14 +33,14 @@ fn quiet(p: &mut Node, h: &mut Node) {
     h.observe();
     pumps(p, h);
 }
-fn projection(n: &Node) -> BTreeMap<String, (B16, String)> {
+pub(super) fn projection(n: &Node) -> BTreeMap<String, (B16, String)> {
     n.r.confirmed_records()
         .unwrap()
         .into_iter()
         .map(|r| (r.path, (r.id, r.doc)))
         .collect()
 }
-fn tree(n: &Node) -> BTreeMap<String, String> {
+pub(super) fn tree(n: &Node) -> BTreeMap<String, String> {
     let root = n.dir.join("vault");
     let mut out = BTreeMap::new();
     let mut todo = vec![root.clone()];
@@ -183,59 +183,122 @@ fn seventh_one_note_return_move_preserves_the_confirmed_identity() {
     );
 }
 
+// A client submission has the same document shape as Keep mine. Its draft
+// belongs to the client and must not become a file conflict on rejection.
 #[test]
-#[ignore = "#2590: a rejected offline Keep mine after a peer rename can discard the selected file text."]
-fn a_rejected_offline_keep_mine_preserves_the_selected_text() {
-    let (_, mut peer, mut holder) = open_pair("offline-keep", "pear");
+fn a_rejected_offline_app_document_reverts_without_a_hold() {
+    let (_, mut peer, mut holder) = open_pair("offline-app-document", "pear");
     holder.r.fence_report(holder.s, vec![]).unwrap();
     holder.log.faults.offline = true;
-    save_file(&mut peer, &mut holder, "lemon");
+    let receipt = holder.change(Some("pear"), "lemon");
     peer.change(Some("pear"), "apple");
-    peer.drive();
-    holder.log.faults.offline = false;
-    holder.r.on_log_push(LogPush::Reconnected);
-    observe_pair(&mut peer, &mut holder);
-    peer.op(Op::Rename(w::intent::Rename {
-        id: RID,
-        from: PATH.into(),
-        to: B.into(),
-        update_refs: false,
-        if_revision: None,
-    }));
-    pumps(&mut peer, &mut holder);
-    let offered = holder.r.store().hold(&RID).unwrap().unwrap();
-    assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text("lemon".into()));
-    assert_eq!(
-        offered.theirs,
-        Some(w::snapshot::TextOrBlob::Text("apple".into()))
-    );
-    holder.log.faults.offline = true;
-    let receipt = holder
-        .r
-        .resolve_hold(holder.s, RID, r::api::HoldResolution::KeepMine)
-        .unwrap();
-    let version = |text: &str| DocVersion {
-        path: B.into(),
-        doc: Text::Inline(text.into()),
-    };
-    peer.op(Op::Document(Document {
-        id: RID,
-        base: Some(version("apple")),
-        new: Some(version("apple later")),
-        if_revision: None,
-    }));
     peer.drive();
     holder.log.faults.offline = false;
     holder.r.on_log_push(LogPush::Reconnected);
     quiet(&mut peer, &mut holder);
     let outcome = holder.r.receipt(holder.s, receipt.mutation).unwrap();
-    let survived = [&mut peer, &mut holder].into_iter().any(|node| {
-        let holds = node.r.list_holds(node.s).unwrap();
-        tree(node).values().any(|text| text.contains("lemon"))
-            || holds.iter().flat_map(|h| [&h.mine].into_iter().chain(h.theirs.as_ref()))
-                .any(|side| matches!(side, w::snapshot::TextOrBlob::Text(text) if text.contains("lemon")))
-    });
-    assert!(survived, "selected text vanished after {outcome:?}");
+    assert_eq!(outcome.state, w::client::ReceiptState::Rejected);
+    assert_eq!(outcome.problem.unwrap().code, "conflict");
+    assert!(holder.r.list_holds(holder.s).unwrap().is_empty());
+    assert_eq!(
+        tree(&holder),
+        BTreeMap::from([(PATH.into(), "apple".into())])
+    );
+}
+
+#[test]
+fn a_rejected_offline_keep_mine_preserves_the_selected_text() {
+    use r::api::HoldResolution::{KeepMine, TakeTheirs, Use};
+    for (rename, custom, retry) in [
+        (true, false, KeepMine),
+        (false, false, KeepMine),
+        (true, true, KeepMine),
+        (true, false, TakeTheirs),
+    ] {
+        let (svc, mut peer, mut holder) =
+            open_pair(&format!("offline-keep-{rename}-{custom}-{retry:?}"), "pear");
+        holder.r.fence_report(holder.s, vec![]).unwrap();
+        holder.log.faults.offline = true;
+        save_file(&mut peer, &mut holder, "lemon");
+        peer.change(Some("pear"), "apple");
+        peer.drive();
+        holder.log.faults.offline = false;
+        holder.r.on_log_push(LogPush::Reconnected);
+        observe_pair(&mut peer, &mut holder);
+        if rename {
+            peer.op(Op::Rename(w::intent::Rename {
+                id: RID,
+                from: PATH.into(),
+                to: B.into(),
+                update_refs: false,
+                if_revision: None,
+            }));
+            pumps(&mut peer, &mut holder);
+        }
+        let offered = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(offered.mine, w::snapshot::TextOrBlob::Text("lemon".into()));
+        assert_eq!(
+            offered.theirs,
+            Some(w::snapshot::TextOrBlob::Text("apple".into()))
+        );
+        holder.log.faults.offline = true;
+        let (answer, selected) = if custom {
+            (Use("lime".into()), "lime")
+        } else {
+            (KeepMine, "lemon")
+        };
+        let receipt = holder.r.resolve_hold(holder.s, RID, answer).unwrap();
+        let version = |text: &str| DocVersion {
+            path: if rename { B } else { PATH }.into(),
+            doc: Text::Inline(text.into()),
+        };
+        peer.op(Op::Document(Document {
+            id: RID,
+            base: Some(version("apple")),
+            new: Some(version("apple later")),
+            if_revision: None,
+        }));
+        peer.drive();
+        holder.log.faults.offline = false;
+        holder.r.on_log_push(LogPush::Reconnected);
+        quiet(&mut peer, &mut holder);
+        let outcome = holder.r.receipt(holder.s, receipt.mutation).unwrap();
+        assert_eq!(outcome.state, w::client::ReceiptState::Rejected);
+        assert_eq!(outcome.problem.unwrap().code, "conflict");
+        let choices = holder.r.list_holds(holder.s).unwrap();
+        assert_eq!(choices.len(), 1);
+        let (dir, now) = (holder.dir.clone(), holder.now.clone());
+        drop(holder);
+        let mut holder = reopen(&svc, dir, 2, now);
+        quiet(&mut peer, &mut holder);
+        let reopened = holder.r.store().hold(&RID).unwrap().unwrap();
+        assert_eq!(choices[0], reopened);
+        assert_eq!(reopened.path, PATH);
+        assert_eq!(
+            reopened.mine,
+            w::snapshot::TextOrBlob::Text(selected.into())
+        );
+        assert_eq!(
+            reopened.theirs,
+            Some(w::snapshot::TextOrBlob::Text("apple later".into()))
+        );
+        assert_eq!(fs::read_to_string(holder.file()).unwrap(), selected);
+        let (path, expected) = if matches!(retry, TakeTheirs) {
+            (B, "apple later")
+        } else {
+            (PATH, selected)
+        };
+        holder.r.resolve_hold(holder.s, RID, retry).unwrap();
+        quiet(&mut peer, &mut holder);
+        for node in [&peer, &holder] {
+            assert!(node.r.store().hold(&RID).unwrap().is_none());
+            assert_eq!(
+                projection(node),
+                BTreeMap::from([(path.into(), (RID, expected.into()))])
+            );
+            assert_eq!(tree(node), BTreeMap::from([(path.into(), expected.into())]));
+        }
+    }
 }
 
 #[test]

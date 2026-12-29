@@ -1313,11 +1313,12 @@ impl<S: Store> ClientApi for Replica<S> {
         Ok(())
     }
 
-    fn resolve_hold(
+    fn resolve_hold_if(
         &mut self,
         session: SessionId,
         id: Uuid,
         how: HoldResolution,
+        expected: Option<Hash>,
     ) -> ApiResult<Receipt> {
         let cap = match how {
             HoldResolution::TakeTheirs
@@ -1336,7 +1337,7 @@ impl<S: Store> ClientApi for Replica<S> {
         if self.store.files_read_only() {
             return Err(Self::read_only_volume_err());
         }
-        self.resolve_hold_with(session, id, how)
+        self.resolve_hold_with(session, id, how, expected)
     }
 
     fn list_conflicts(

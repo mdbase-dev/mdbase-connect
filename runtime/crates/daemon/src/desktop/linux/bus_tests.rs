@@ -19,9 +19,10 @@ struct Bus {
 impl Bus {
     fn new() -> Self {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let repo =
-            std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
-        let root = repo.join("target/t").join(format!(
+        // Cargo runs this test in crates/daemon. The child inherits that
+        // directory, so both ends can use a short relative Unix socket path
+        // even when the absolute checkout name exceeds D-Bus's limit.
+        let root = PathBuf::from("../../target/t").join(format!(
             "b{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -35,7 +36,7 @@ impl Bus {
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();

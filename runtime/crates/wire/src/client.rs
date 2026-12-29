@@ -423,6 +423,13 @@ wire_struct! {
     }
 }
 
+impl Hold {
+    /// Version 1 resolution target digest (replica-client-api.md §8.1).
+    pub fn choice_revision(&self) -> Result<Hash, crate::cbor::CborError> {
+        Ok(crate::hash::sha256(&self.to_bytes()?))
+    }
+}
+
 wire_enum! {
     /// Whether a view includes unconfirmed changes.
     pub enum Confirmation {

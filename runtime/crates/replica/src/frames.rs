@@ -1270,7 +1270,15 @@ fn dispatch(api: &mut dyn ClientApi, s: SessionId, method: &str, params: &Cbor) 
         "subscribe_holds" => unit(api.subscribe_holds(s)),
         "resolve_hold" => {
             let m = m?;
-            let id: Uuid = dec(req(m, 0)?)?;
+            let (id, expected) = match req(m, 0)? {
+                Cbor::Array(target) => match target.as_slice() {
+                    [Cbor::Uint(1), id, revision] => {
+                        (dec::<Uuid>(id)?, Some(dec::<Hash>(revision)?))
+                    }
+                    _ => return Err(bad("invalid hold target")),
+                },
+                id => (dec::<Uuid>(id)?, None),
+            };
             let how = match (dec::<u64>(req(m, 1)?)?, field(m, 2)) {
                 (0, _) => HoldResolution::KeepMine,
                 (1, _) => HoldResolution::TakeTheirs,
@@ -1284,7 +1292,7 @@ fn dispatch(api: &mut dyn ClientApi, s: SessionId, method: &str, params: &Cbor) 
                         .err_with_reason("unknown_variant", format!("hold resolution {n}")));
                 }
             };
-            Ok(api.resolve_hold(s, id, how)?.to_cbor())
+            Ok(api.resolve_hold_if(s, id, how, expected)?.to_cbor())
         }
         "list_conflicts" => {
             let m = m?;
