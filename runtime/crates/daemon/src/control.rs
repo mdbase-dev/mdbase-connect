@@ -607,6 +607,8 @@ pub struct CollectionStatus {
 /// Content-free: the SDK's hold surface carries the versions themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldSummary {
+    /// Digest of the reviewed hold, for `collection.resolve_hold`.
+    pub choice_revision: String,
     /// Record or file ID.
     pub id: String,
     /// Path in the collection.
@@ -697,6 +699,9 @@ pub struct SetSyncFiles {
 /// `collection.resolve_hold` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolveHold {
+    /// Revision shown to the user. Older clients send only the ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_revision: Option<String>,
     /// Collection ID.
     pub collection: String,
     /// Record or file ID.

@@ -205,7 +205,7 @@ function App() {
     void act(async () => {
       const added = await window.mdbaseConnect.addCollection();
       if (added) {
-        setRoute("collections");
+        openCollection(added.id);
         setNotice(t(i18n)`${added.name} was added.`);
       }
     });
@@ -348,7 +348,7 @@ function App() {
           try {
             const created = await window.mdbaseConnect.createCollection(input);
             setCreateOpen(false);
-            setRoute("collections");
+            openCollection(created.id);
             setError(null);
             setNotice(t(i18n)`${created.name} was created.`);
             await refreshAfterAction();

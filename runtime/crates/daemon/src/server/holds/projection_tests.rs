@@ -19,6 +19,26 @@ fn malformed_hold_fails_the_whole_projection() {
     }
 }
 
+#[test]
+fn desktop_passes_the_reviewed_choice_to_the_replica() {
+    let hold = fixture_hold(1);
+    let view = holds_json(&Cbor::Array(vec![hold.to_cbor()])).unwrap();
+    let mut params = json!({"collection":"notes","id":view[0]["id"],"how":"take_theirs"});
+    let target = |params| hold_target(&serde_json::from_value(params).unwrap());
+    assert_eq!(target(params.clone()).unwrap(), hold.id.to_cbor());
+    params["if_revision"] = view[0]["choice_revision"].clone();
+    assert_eq!(
+        target(params.clone()).unwrap(),
+        Cbor::Array(vec![
+            Cbor::Uint(1),
+            hold.id.to_cbor(),
+            hold.choice_revision().unwrap().to_cbor()
+        ])
+    );
+    params["if_revision"] = json!("bad");
+    assert!(target(params).is_err());
+}
+
 fn fixture_hold(i: usize) -> Hold {
     Hold {
         id: B16((i as u128).to_be_bytes()),
@@ -39,6 +59,7 @@ fn baseline(result: &Cbor) -> Value {
         .iter()
         .map(|h| HoldSummary {
             id: secrets::uuid_string(&h.id.0),
+            choice_revision: h.choice_revision().unwrap().to_hex(),
             path: h.path.clone(),
             reason: match h.reason {
                 HoldReason::Conflict => "conflict",

@@ -2033,7 +2033,7 @@ impl<S: Store> Replica<S> {
         let refused = self.prepare_refused_holds(own_write, &legacy_effects, tx)?;
         let holds_changed = !tx.holds_put.is_empty()
             || self.store.holds()?.iter().any(|hold| {
-                hold.reason == mdbn_wire::client::HoldReason::ReadOnly
+                Self::follows_record(hold)
                     && (changed.contains(&crate::plan::id_key(&hold.id))
                         || changed.contains(&resource_key(&hold.path)))
             });

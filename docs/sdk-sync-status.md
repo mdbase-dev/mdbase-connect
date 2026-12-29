@@ -13,7 +13,7 @@ switch (sync.state) {
   case "saved_on_device": return "Saved on this device";
   case "offline":         return "Offline";
   case "reconnecting":    return "Reconnecting…";
-  case "saving":          return sync.pendingFor === "moment" ? "Saved" : "Saving…";
+  case "saving":          return "Saving…";
   case "catching_up":     return "Catching up…";
   case "saved":           return "Saved";
 }
@@ -33,9 +33,10 @@ The first of these that applies:
 | `catching_up` | Other devices' changes are still arriving. |
 | `saved` | Everything made here is confirmed. |
 
-`state` is never `saved` while a change is pending, so it is safe to gate
-"close without losing work" on it. To avoid a flicker on every keystroke, read
-`pendingFor`.
+`saved` covers changes submitted to the collection. An editor can still have
+unsent typing or a draft awaiting review. Check the [record session](sdk-record-editing.md)
+before closing it. To avoid a flicker on every keystroke, hide the saving
+label while `pendingFor` is `moment`. Only show “Saved” after confirmation.
 
 ## The parts
 

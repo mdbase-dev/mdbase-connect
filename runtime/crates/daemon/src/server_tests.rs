@@ -83,7 +83,11 @@ fn hold_summary_marks_both_binary_profiles_without_exposing_content() {
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
     let attachment = mdbn_wire::client::Hold::from_bytes(&bytes).unwrap();
-    let summary = hold_summary(attachment.clone());
+    let summary = hold_summary(attachment.clone()).unwrap();
+    assert_eq!(
+        summary.choice_revision,
+        mdbn_wire::hash::sha256(&bytes).to_hex()
+    );
     assert!(summary.binary);
     assert_eq!(summary.path, attachment.path);
     assert!(summary.has_theirs);
@@ -96,9 +100,9 @@ fn hold_summary_marks_both_binary_profiles_without_exposing_content() {
         .find(|f| f.format == "client" && f.name == "hold-file")
         .unwrap();
     let mut legacy = mdbn_wire::client::Hold::from_bytes(&fixture.bytes).unwrap();
-    assert!(hold_summary(legacy.clone()).binary);
+    assert!(hold_summary(legacy.clone()).unwrap().binary);
     legacy.mine = TextOrBlob::Text("private held text".into());
-    assert!(!hold_summary(legacy).binary);
+    assert!(!hold_summary(legacy).unwrap().binary);
 }
 
 pub(super) fn daemon(dir: &crate::testutil::TestDir) -> Arc<Daemon> {

@@ -128,10 +128,12 @@ async function desktop({ legacy = false, signedIn = true, collections = [], acce
           fixture.delayNextHoldRead = false;
           return new Promise(resolve => { fixture.completeHoldRead = resolve; });
         }
-        return fixture.holds ?? [];
+        return (fixture.holds ?? []).map(h => ({ choice_revision: h.id, ...h }));
       },
-      resolveHold: async (id, hold, how) => {
+      resolveHold: async (id, hold, how, revision) => {
         calls.push(["resolveHold", id, hold, how]);
+        const current = fixture.holds.find(h => h.id === hold);
+        if (revision !== (current?.choice_revision ?? current?.id)) throw new Error("The versions changed. Review the file again before choosing.");
         fixture.holds = (fixture.holds ?? []).filter((h) => h.id !== hold);
         return null;
       },
@@ -880,6 +882,31 @@ test("adding a collection asks for sign-in first; one sign-in survives navigatio
     await page.getByRole("button", { name: "Add existing", exact: true }).click();
     assert.equal((await calls("signIn")).length, 1);
     assert.equal((await calls("addCollection")).length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("adding a folder finds it beyond the current filter and offers sync without enabling it", async () => {
+  const collections = Array.from({ length: 41 }, (_, i) => collection({ id: String(i), name: `Area ${i}` }));
+  const { page, errors, calls } = await desktop({ collections });
+  try {
+    await nav(page, "Collections").click();
+    const filter = page.getByRole("searchbox", { name: "Filter collections" });
+    await filter.fill("Area 2");
+    await page.evaluate((added) => {
+      window.mdbaseConnect.addCollection = async () => {
+        window.fixture.collections.push(added);
+        return added;
+      };
+    }, collection());
+    await page.getByRole("button", { name: "Add existing", exact: true }).click();
+    const card = page.locator('.collection-card[data-command="collection:c-notes"]');
+    await card.waitFor();
+    assert.equal(await filter.inputValue(), "");
+    assert.equal(await card.evaluate(element => element === document.activeElement), true);
+    await card.getByRole("button", { name: "Turn on sync" }).click();
+    await page.getByRole("dialog", { name: "Turn on sync for Notes" }).waitFor();
+    assert.deepEqual(await calls("enableSync"), []);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -1745,6 +1772,28 @@ test("deleted collection keeps skipped-file details without repeating the deleti
     assert.ok((await notice.innerText()).includes("Not valid UTF-8"));
     await card.getByRole("button", { name: "Actions for Notes" }).click();
     assert.equal(await page.getByRole("menuitem", { name: "Remove", exact: true }).count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a stale answer refreshes the choice even when the hold count stays the same", async () => {
+  const { page, errors, calls } = await desktop({ collections: [collection({ sync: { holds: 1 } })] });
+  try {
+    await page.evaluate(() => {
+      window.fixture.holds = [{ id: "note", choice_revision: "a".repeat(64), path: "first.md", reason: "conflict", since: Date.now(), saves: 1, has_theirs: true, binary: false }];
+    });
+    await nav(page, "Collections").click();
+    await collectionAction(page, "Review 1 file");
+    await page.getByText("first.md", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.fixture.holds = [{ ...window.fixture.holds[0], choice_revision: "b".repeat(64), path: "second.md" }];
+    });
+    await page.getByRole("button", { name: "Take the other version" }).click();
+    await page.getByRole("alert").filter({ hasText: "The versions changed" }).waitFor();
+    await page.getByText("second.md", { exact: true }).waitFor();
+    assert.deepEqual(await calls("resolveHold"), [["c-notes", "note", "take_theirs"]]);
+    await page.getByRole("button", { name: "Keep both", exact: true }).click();
+    await page.getByText("second.md", { exact: true }).waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

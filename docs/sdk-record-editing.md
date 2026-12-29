@@ -8,17 +8,26 @@ const lease = await db.records.open({path: "notes/writing.md"}, {
 const stop = lease.session.subscribe(() => render(lease.session.getSnapshot()));
 lease.session.setBody(editedBody);
 lease.session.patchFrontmatter({title: "New title"}); // undefined unsets a key
-const result = await lease.session.flush({timeoutMs: 30_000, signal});
-if (!result.ok) showProblem(result.problem);
-stop();
-lease.release();
+// Called when the user chooses Save and close.
+async function saveAndClose() {
+  const result = await lease.session.flush({ timeoutMs: 30_000, signal });
+  if (!result.ok) return showProblem(result.problem);
+  // The user may have typed more while the save was in flight.
+  if (lease.session.getSnapshot().dirty) return;
+  if (result.saved === "on_device") showStatus("Saved on this device");
+  stop();
+  lease.release();
+}
 ```
 
 UUIDs and `{path}` selectors use ordinary native `get`/`update` operations. Full
 native document/body/revision and current protection gates are required; edits
 use the actual source's whole-document CAS, field observations and body base.
 There is no source reconstruction, replacement record UUID or new app database.
-`records.open` throws SDK errors; `flush` returns `{ok, record}` or `{ok, problem}`.
+`records.open` throws SDK errors. A failed `flush` returns `{ok: false, problem}`.
+Keep the lease open so the person can review the problem and the draft.
+A successful flush returns the record. When it includes `saved: "on_device"`,
+use [collection sync status](sdk-sync-status.md) to follow delivery.
 Snapshots hold the plain `frontmatter` with unsaved changes applied, native `record`/`remote`, draft `body`,
 `dirty`, `problem`, and the original `recovery` mutation identity/receipt/`Write`.
 Saved requires actual confirmed, unprotected, same-UUID full native readback;
@@ -134,6 +143,35 @@ hold-resolution producer lacks caller-captured mutation identity and cancellatio
 so this helper cannot safely resolve a hold or retry its unknown outcome. It does
 not use a fresh `resolveHold` call as a workaround. Change notifications hydrate
 the same UUID; observer failure is exposed, not treated as a successful refresh.
+
+## Reviewing a file conflict
+
+Pass the exact `Hold` the user reviewed to `resolveHold`. Keep any hand-edited
+replacement text in a separate draft. A later save or another view answering
+the prompt can change the choice while the dialog is open.
+
+```ts
+import { isMdbaseError, type Hold, type MdbaseClient } from "@mdbase-dev/sdk";
+
+async function takeTheirs(db: MdbaseClient, shown: Hold) {
+  try {
+    return await db.resolveHold(shown, "take_theirs");
+  } catch (error) {
+    if (isMdbaseError(error, "not_found") ||
+        (isMdbaseError(error, "conflict") && error.reason === "hold_changed")) {
+      showChoices(await db.listHolds());
+      return;
+    }
+    throw error;
+  }
+}
+```
+
+Use the object from `listHolds()` or `onHolds()`. Passing only `shown.id`
+keeps the legacy behavior and applies to whichever choice is open. If an
+older replica rejects the guarded request, update it before trying again.
+A returned write can still be pending. Follow its receipt before showing
+that the answer has synced.
 
 ## Writer lease mapping
 

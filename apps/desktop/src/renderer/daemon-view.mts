@@ -93,7 +93,7 @@ interface CollectionLike {
   mode: "local" | "synced" | "synced_e2e" | string;
   state: string;
   reason?: string;
-  sync?: { pending: number; holds: number; unresolved: number; connection: string; resyncing?: boolean; last_error?: string };
+  sync?: SyncCounters;
   other_devices_online?: number;
   approval_loading?: boolean;
   notices?: ReadonlyArray<{ code: string; message: string }>;
@@ -237,7 +237,7 @@ export function presentCollection(collection: CollectionLike, running = true): C
   // Work in progress and a lost connection come first; "Up to date" only when nothing is left to do.
   const [status, glyph]: [string, StatusGlyphState | undefined] = sync.connection === "connecting" ? [t(i18n)({ message: "Connecting…", context: "Local connection status" }), "connecting"]
     : sync.connection !== "online" ? [t(i18n)({ message: "Offline", context: "Local connection status" }), "offline"]
-      : sync.resyncing ? [t(i18n)({ message: "Catching up…", context: "Local connection status" }), "connecting"]
+      : sync.resyncing || sync.confirmed_through < sync.head_known ? [t(i18n)({ message: "Catching up…", context: "Local connection status" }), "connecting"]
         : sync.pending > 0 ? [t(i18n)({ message: "Syncing…", context: "Local connection status" }), "connecting"]
           : review ? [t(i18n)({ message: "Needs review", context: "Local connection status" }), "attention"]
             : sync.last_error ? [t(i18n)({ message: "Needs attention", context: "Local connection status" }), "attention"]

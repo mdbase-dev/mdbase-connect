@@ -110,6 +110,8 @@ export class RecordSet {
   private again: (() => void) | undefined;
   private delay = RETRY_MIN_MS;
   private pending: number;
+  private readonly pendingIds = new Set<Uuid>();
+  private settled = false;
   private readonly signal: AbortSignal | undefined;
 
   /** @internal `MdbaseClient.recordSet`. */
@@ -126,7 +128,7 @@ export class RecordSet {
       const settled = s.pending < this.pending;
       this.pending = s.pending;
       if (!settled) return;
-      for (const r of this.byId.values()) if (r.state.state === "pending") this.queued.add(r.id);
+      this.settled = true;
       void this.work();
     });
     this.startWatch();
@@ -200,9 +202,11 @@ export class RecordSet {
     if (batch.reset) this.dirty = true;
     for (const c of batch.changes) {
       if (c.entity === "file") continue;
-      // A record of other types that the set does not hold cannot belong to it.
-      if (c.kind === "put" && this.types && c.types && !this.byId.has(c.id) && !this.member(c.types)) continue;
-      if (c.kind === "remove" && !this.byId.has(c.id)) continue;
+      // An in-flight page or find can still insert an older version of an
+      // absent record. Only discard irrelevant changes between reads.
+      if (!this.working && !this.byId.has(c.id)) {
+        if (c.kind === "remove" || (c.kind === "put" && this.types && c.types && !this.member(c.types))) continue;
+      }
       this.queued.add(c.id);
     }
     void this.work();
@@ -217,7 +221,14 @@ export class RecordSet {
     if (this.working || this.timer !== undefined) return;
     this.working = true;
     try {
-      while (this.state !== "closed" && this.state !== "failed" && this.watch.state === "active" && (this.dirty || this.queued.size)) {
+      while (this.state !== "closed" && this.state !== "failed" && this.watch.state === "active") {
+        // A confirmation can precede the page or find returning the pending
+        // record. Pick the IDs after the in-flight read has been applied.
+        if (this.settled) {
+          this.settled = false;
+          for (const id of this.pendingIds) this.queued.add(id);
+        }
+        if (!this.dirty && !this.queued.size) break;
         if (!this.dirty && this.queued.size <= REREAD_MAX) await this.reread();
         else if (!(await this.load())) {
           // The collection is still arriving on this device (`complete: false`,
@@ -278,22 +289,27 @@ export class RecordSet {
     this.dirty = false;
     this.queued.clear();
     this.publish(this.loaded ? "stale" : "loading");
-    const next = new Map<Uuid, RecordView>();
+    // Only reloads need to buffer the new view. On a first read (including
+    // retries), pages are already visible when the last page arrives.
+    const next = this.loaded ? new Map<Uuid, RecordView>() : undefined;
+    const missing = new Set(this.byId.keys());
     let complete = true;
     try {
       const query = { ...(this.types ? { types: [...this.types] } : {}), limit: PAGE };
       for await (const page of this.client.pages(query, { include: this.include, signal })) {
-        for (const r of page.records) next.set(r.id, r);
+        for (const r of page.records) {
+          missing.delete(r.id);
+          next?.set(r.id, r);
+        }
         complete &&= page.complete;
-        // The first read shows its pages as they arrive.
-        if (!this.loaded) this.apply(page.records.map((r) => ({ record: r })), this.state);
+        if (!next) this.apply(page.records.map((r) => ({ record: r })), this.state);
       }
     } catch (e) {
       this.dirty = true;
       throw e;
     }
-    const changes = [...next.values()].map((record) => ({ record }));
-    const removed = [...this.byId.keys()].filter((id) => !next.has(id)).map((id) => ({ id }));
+    const changes = next ? Array.from(next.values(), (record) => ({ record })) : [];
+    const removed = Array.from(missing, (id) => ({ id }));
     this.loaded ||= complete;
     // Not cleared here: a reset may have arrived while this read ran.
     if (!complete) this.dirty = true;
@@ -325,6 +341,8 @@ export class RecordSet {
     for (const entry of entries) {
       const id = "record" in entry ? entry.record.id : entry.id;
       const previous = this.byId.get(id);
+      if ("record" in entry && entry.record.state.state === "pending") this.pendingIds.add(id);
+      else if (previous?.state.state === "pending") this.pendingIds.delete(id);
       if ("record" in entry) {
         this.byId.set(id, entry.record);
         if (!previous) changes.push({ kind: "put", record: entry.record });

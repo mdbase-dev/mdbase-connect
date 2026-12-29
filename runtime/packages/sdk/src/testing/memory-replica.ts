@@ -277,7 +277,7 @@ export class MemoryReplica {
   private failWrite: w.Problem | null = null;
   private failRead = new Map<string, w.Problem>();
   private paused = new Map<string, { gate: Promise<void>; release: () => void }>();
-  private holdList = new Map<w.Uuid, { hold: w.Hold; record: w.Uuid }>();
+  private holdList = new Map<w.Uuid, w.Hold>();
   private conflictList: w.ConflictEntry[] = [];
   private baseViews = new Map<w.Uuid, MemoryBaseView[]>();
   private rooms = new Map<w.Uuid, MemRoom>();
@@ -452,11 +452,11 @@ export class MemoryReplica {
   /** Put a hold on a record (as the replica does on a conflicting or suspect
    * write). Resolve it with `client.resolveHold`. */
   hold(ref: string, o: { reason?: w.HoldReason; mine?: string; theirs?: string } = {}): w.Uuid {
-    const r = this.rec(ref), id = uuidv7(), reason = o.reason ?? "conflict";
+    const r = this.rec(ref), id = r.id, reason = o.reason ?? "conflict";
     r.hold = { id, reason };
     this.holdList.set(id, {
-      record: r.id,
-      hold: { id, path: r.path, reason, since: Date.now(), mine: o.mine ?? r.body, ...(o.theirs !== undefined ? { theirs: o.theirs } : {}), saves: 0 },
+      id, path: r.path, reason, since: Date.now(), mine: o.mine ?? r.body,
+      ...(o.theirs !== undefined ? { theirs: o.theirs } : {}), saves: 0,
     });
     this.touch(r.id, r.path, "put");
     this.pushHolds();
@@ -512,7 +512,7 @@ export class MemoryReplica {
   }
 
   private pushHolds(): void {
-    const payload = list(w.hold).enc([...this.holdList.values()].map((h) => h.hold));
+    const payload = list(w.hold).enc([...this.holdList.values()]);
     for (const c of this.conns) if (c.holds) this.push(c, "holds", payload);
   }
 
@@ -1110,15 +1110,21 @@ export class MemoryReplica {
       case "account_key_status":
         return accountKeyStatus.enc(this.accountKey);
       case "list_holds":
-        return list(w.hold).enc([...this.holdList.values()].map((h) => h.hold));
+        return list(w.hold).enc([...this.holdList.values()]);
       case "resolve_hold": {
-        const id = uuidCodec.dec(m.get(0)!), how = w.holdResolution.dec(m.get(1)!), use = m.get(2) as string | undefined;
+        const target = m.get(0)!;
+        if (Array.isArray(target) && (target.length !== 3 || target[0] !== 1)) throw mdbaseError("invalid_request", "invalid hold target");
+        const id = uuidCodec.dec(Array.isArray(target) ? target[1]! : target);
+        const how = w.holdResolution.dec(m.get(1)!), use = m.get(2) as string | undefined;
         const held = this.holdList.get(id);
         if (!held) throw mdbaseError("not_found", "no such hold");
-        const r = this.records.get(held.record);
+        if (Array.isArray(target) && hashCodec.dec(target[2]!) !== hashFromBytes(sha256(encode(w.hold.enc(held))))) {
+          throw mdbaseError("conflict", "The versions changed. Review the file again before choosing.", "hold_changed");
+        }
+        const r = this.records.get(id);
         this.holdList.delete(id);
         if (r) delete r.hold;
-        const theirs = typeof held.hold.theirs === "string" ? held.hold.theirs : undefined;
+        const theirs = typeof held.theirs === "string" ? held.theirs : undefined;
         const ops: w.Op[] = !r ? []
           : how === "delete" ? [{ kind: "delete", id: r.id }]
           : how === "take_theirs" && theirs !== undefined ? [{ kind: "update", id: r.id, body: theirs }]

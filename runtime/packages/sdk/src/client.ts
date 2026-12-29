@@ -15,7 +15,8 @@ import { performanceMark } from "./performance-mark.js";
  * - The client reconnects by itself and restores every subscription. Offline is never
  *   an error.
  */
-import { Float64, type CborValue } from "./cbor.js";
+import { Float64, encode, type CborValue } from "./cbor.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { encodeAppBasesRequest, decodeAppBasesResult, type AppBasesRequest, type AppBasesResult, encodeAppBasesDiscoveryRequest, decodeAppBasesDiscoveryResult, encodeAppBasesSourceRequest, decodeAppBasesSourceResult, type AppBasesDiscoveryRequest, type AppBasesDiscoveryResult, type AppBasesSourceRequest, type AppBasesSourceResult } from "./app-host/bases-wire.js";
 import { appBasesPages, type AppBasesPagesOptions } from "./app-host/bases-pages.js";
 import { list, uint, uuid as uuidCodec, uuidFromBytes } from "./codec.js";
@@ -2339,12 +2340,16 @@ export class MdbaseClient {
     for (const fn of [...this.holdsWatch.listeners]) fn(h);
   }
 
-  /** Resolve a hold. Submits an ordinary mutation and returns its write. */
-  async resolveHold(id: Uuid, how: HoldResolution, use?: string): Promise<Write> {
+  /** Pass the hold shown to the user. A changed choice rejects with
+   * `conflict/hold_changed`; refresh the list before asking again.
+   * A bare ID resolves whatever choice is open (legacy behavior). */
+  async resolveHold(target: Hold | Uuid, how: HoldResolution, use?: string): Promise<Write> {
+    const choice = typeof target === "string" ? uuidCodec.enc(target)
+      : [1, uuidCodec.enc(target.id), sha256(encode(hold.enc(target)))];
     const r = await this.call(
       "resolve_hold",
       params([
-        [0, uuidCodec.enc(id)],
+        [0, choice],
         [1, holdResolution.enc(how)],
         [2, use],
       ]),

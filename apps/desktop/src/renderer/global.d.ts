@@ -64,6 +64,7 @@ interface DaemonCollection {
 
 /** `collection.holds` entry. */
 interface HoldSummary {
+  choice_revision: string;
   id: string;
   path: string;
   reason: string;
@@ -183,7 +184,7 @@ interface Window {
     syncFiles(collectionId: string): Promise<SyncFiles>;
     setSyncFiles(collectionId: string, files: SyncFiles): Promise<SyncFiles>;
     listHolds(collectionId: string): Promise<HoldSummary[]>;
-    resolveHold(collectionId: string, id: string, how: "keep_mine" | "take_theirs" | "keep_both" | "delete"): Promise<unknown>;
+    resolveHold(collectionId: string, id: string, how: "keep_mine" | "take_theirs" | "keep_both" | "delete", revision: string): Promise<unknown>;
     openCollectionFolder(collectionId: string): Promise<void>;
     openEditor(collectionId: string): Promise<void>;
     listApps(): Promise<{ applications: AccountApplication[] }>;

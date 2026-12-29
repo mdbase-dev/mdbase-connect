@@ -40,7 +40,8 @@ describe("a record set", () => {
     await set.ready;
     expect(set.getSnapshot()).toMatchObject({ state: "current", problem: null });
     expect(set.getSnapshot().records).toHaveLength(2_300);
-    expect(sizes).toEqual(expect.arrayContaining([1_000, 2_000, 2_300]));
+    // One notification per page, then only the change to current.
+    expect(sizes).toEqual([1_000, 2_000, 2_300, 2_300]);
   });
 
   it("follows creates, edits, renames and deletes, and says what changed", async () => {
@@ -247,15 +248,18 @@ describe("a record set", () => {
   });
 });
 
-describe("a record set whose change watch fails", () => {
+describe("a record set with a controlled change watch", () => {
   const record = (path: string) => ({ id: path, path, revision: "r1", types: [], state: { state: "confirmed", confirmedSeq: 1 } }) as unknown as RecordView;
   /** A client whose watches the test drives by hand. */
   function stub(link: "open" | "closed" = "open") {
     const watches: Array<{ cursor: string | undefined; go(state: ChangesWatchState, error?: MdbaseError): void; changes(batch: ChangesResult): void }> = [];
     const rows = new Map([["a.md", record("a.md")]]);
+    const status = { pending: 0 };
+    let pushStatus: ((value: typeof status) => void) | undefined;
     const client = {
-      link, status: { pending: 0 }, rows, watches,
-      onStatus: () => () => {},
+      link, status, rows, watches,
+      onStatus(fn: typeof pushStatus) { pushStatus = fn; return () => { pushStatus = undefined; }; },
+      pending(count: number) { status.pending = count; pushStatus?.(status); },
       async *pages() { yield { records: [...rows.values()], complete: true, asOf: 1 } as QueryResult; },
       async find(id: string) { return rows.get(id) ?? null; },
       watchChanges(changes: (batch: ChangesResult) => void, o: { cursor?: string } = {}): ChangesWatch {
@@ -269,7 +273,8 @@ describe("a record set whose change watch fails", () => {
     };
     return client;
   }
-  const make = (client: ReturnType<typeof stub>) => new RecordSet(client as unknown as ConstructorParameters<typeof RecordSet>[0]);
+  const make = (client: ReturnType<typeof stub>, types?: string[]) =>
+    new RecordSet(client as unknown as ConstructorParameters<typeof RecordSet>[0], { types });
 
   it("replaces the watch and resumes the feed where it had read to", async () => {
     const client = stub(), set = make(client);
@@ -299,6 +304,60 @@ describe("a record set whose change watch fails", () => {
     client.watches[1]!.go("active");
     await reloaded;
     expect(paths(set)).toEqual(["a.md", "b.md"]);
+    set.close();
+  });
+
+  it.each(["page", "find"])("catches a confirmation before a pending %s arrives", async (during) => {
+    const client = stub();
+    client.pending(1);
+    const pending = record("a.md");
+    pending.state.state = "pending";
+    const find = vi.spyOn(client, "find");
+    if (during === "page") {
+      client.pages = async function* () {
+        client.pending(0);
+        yield { records: [pending], complete: true, asOf: 1 } as QueryResult;
+      };
+    } else {
+      find.mockImplementationOnce(async () => {
+        client.pending(0);
+        return pending;
+      });
+    }
+    const set = make(client);
+    client.watches[0]!.go("active");
+    await set.ready;
+    if (during === "find") {
+      client.watches[0]!.changes({ cursor: "2", reset: false, changes: [
+        { id: "a.md", path: "a.md", kind: "put", version: 2 },
+      ] });
+    }
+    await vi.waitFor(() => {
+      expect(find).toHaveBeenCalledTimes(during === "page" ? 1 : 2);
+      expect(set.get("a.md")?.state.state).toBe("confirmed");
+    });
+    // Later confirmations elsewhere must not reread this record again.
+    find.mockClear();
+    client.pending(1);
+    client.pending(0);
+    expect(find).not.toHaveBeenCalled();
+    set.close();
+  });
+
+  it.each(["remove", "put"] as const)("rereads a %s that drops a note from the set before its page arrives", async (kind) => {
+    const client = stub(), set = make(client, ["note"]);
+    client.pages = async function* () {
+      const records = [{ ...record("a.md"), types: ["note"] }];
+      if (kind === "remove") client.rows.delete("a.md");
+      else client.rows.set("a.md", { ...record("a.md"), types: ["task"] });
+      client.watches[0]!.changes({ cursor: "2", reset: false, changes: [
+        { id: "a.md", path: "a.md", kind, types: kind === "put" ? ["task"] : ["note"], version: 2 },
+      ] });
+      yield { records, complete: true, asOf: 1 } as QueryResult;
+    };
+    client.watches[0]!.go("active");
+    await set.ready;
+    expect(paths(set)).toEqual([]);
     set.close();
   });
 

@@ -195,6 +195,8 @@ impl fmt::Display for ErrorCode {
 pub mod conflict_reason {
     /// `if_revision` (CAS) mismatch.
     pub const REVISION: &str = "revision";
+    /// A hold no longer matches the choice the client reviewed.
+    pub const HOLD_CHANGED: &str = "hold_changed";
     /// The explicit path is taken.
     pub const PATH_TAKEN: &str = "path_taken";
     /// An enforced unique value is taken.
@@ -1098,6 +1100,16 @@ pub trait ClientApi {
         session: SessionId,
         id: Uuid,
         how: HoldResolution,
+    ) -> ApiResult<Receipt> {
+        self.resolve_hold_if(session, id, how, None)
+    }
+    /// Resolve only the choice the client reviewed when a revision is supplied.
+    fn resolve_hold_if(
+        &mut self,
+        session: SessionId,
+        id: Uuid,
+        how: HoldResolution,
+        expected: Option<Hash>,
     ) -> ApiResult<Receipt>;
     /// Unresolved conflicts, optionally of one record.
     fn list_conflicts(

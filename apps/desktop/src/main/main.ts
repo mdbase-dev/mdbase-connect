@@ -427,8 +427,11 @@ function registerIpc(): void {
     if (typeof value.id !== "string" || !["keep_mine", "take_theirs", "keep_both", "delete"].includes(value.how as string)) {
       throw new Error("Invalid hold input.");
     }
+    if (typeof value.revision !== "string" || !/^[0-9a-f]{64}$/.test(value.revision)) {
+      throw new Error("Reload the file list with an updated mdbase daemon before choosing.");
+    }
     return requestReadyAgent("collection.resolve_hold",
-      { collection: collectionIdOf(value.collectionId), id: value.id, how: value.how }, 30_000);
+      { collection: collectionIdOf(value.collectionId), id: value.id, how: value.how, if_revision: value.revision }, 30_000);
   });
   ipcMain.handle("connect:collections:open-folder", async (event, collectionId: unknown) => {
     trustedIpc(event);

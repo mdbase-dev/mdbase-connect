@@ -1216,8 +1216,9 @@ impl<S: Store> Replica<S> {
         &mut self,
         rejected: Vec<(Uuid, Option<Uuid>, mdbn_wire::client::Problem)>,
     ) -> Result<(), StoreError> {
-        let refused = self.refused_rows(&rejected)?;
-        self.resolve_rejected_fencing(rejected, refused)
+        let mut tx = Tx::default();
+        let refused = self.refused_rows(&rejected, &mut tx)?;
+        self.resolve_rejected_fencing(rejected, refused, tx)
     }
 
     /// [`Self::resolve_rejected`] with the files to fence, in the same commit.
@@ -1225,12 +1226,12 @@ impl<S: Store> Replica<S> {
         &mut self,
         rejected: Vec<(Uuid, Option<Uuid>, mdbn_wire::client::Problem)>,
         refused: Vec<super::refused::RefusedFile>,
+        mut tx: Tx,
     ) -> Result<(), StoreError> {
         if rejected.is_empty() {
             return Ok(());
         }
         let now = self.now();
-        let mut tx = Tx::default();
         let warnings = self.warn_refused_file.map(|warn| {
             let paths: Vec<_> = refused
                 .iter()
