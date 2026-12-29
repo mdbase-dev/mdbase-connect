@@ -351,8 +351,16 @@ describe("public runtime configuration", () => {
     });
     expect(value.transactionalEmail).toEqual({
       apiKey: "re_test",
-      from: "mdbase connect <connect@example.com>"
+      from: "mdbase connect <connect@example.com>",
+      replyTo: null
     });
+    expect(legacyConfigFromEnv({
+      PUBLIC_URL: "http://localhost:8787",
+      MDBASE_CONNECT_DEV_AUTH: "1",
+      MDBASE_CONNECT_RESEND_API_KEY: "re_test",
+      MDBASE_CONNECT_EMAIL_FROM: "mdbase connect <connect@example.com>",
+      MDBASE_CONNECT_EMAIL_REPLY_TO: " support@example.com "
+    }).transactionalEmail?.replyTo).toBe("support@example.com");
     expect(() => legacyConfigFromEnv({
       PUBLIC_URL: "http://localhost:8787",
       MDBASE_CONNECT_DEV_AUTH: "1",
