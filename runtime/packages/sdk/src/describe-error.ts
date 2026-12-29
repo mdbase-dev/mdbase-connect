@@ -296,6 +296,7 @@ const ALIASES: Readonly<Record<string, ProblemCode>> = Object.assign(Object.crea
   grant_activation_timeout: "unavailable",
   request_deadline: "outcome_unknown",
   renamed: "conflict",
+  hold_changed: "conflict",
   // Relay pipe closes (pipeCloseError), published as a Private snapshot's problem. A
   // close without a known reason names no cause: an intermediary can strip the close
   // status of a real refusal (it arrives as 1005).
