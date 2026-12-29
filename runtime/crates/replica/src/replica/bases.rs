@@ -103,6 +103,16 @@ fn invalid() -> crate::api::ApiError {
 fn failure(e: EvaluationFailure) -> crate::api::ApiError {
     ErrorCode::InvalidRequest.err_with_reason(e.code(), e.detail())
 }
+/// The request ledger already retains the parsed document. Classification
+/// borrows it, so charge traversal steps without counting its entire parser
+/// allocation estimate again against the classifier's temporary allocations.
+fn charge_base_traversal(work: &mut WorkBudget, values: u64) -> Result<(), EvaluationFailure> {
+    if work.charge(values, 0) {
+        Ok(())
+    } else {
+        Err(work.failure().expect("source structure"))
+    }
+}
 impl<S: Store> Replica<S> {
     /// Synchronous actor-held capture, initially healthy keyed editor devices only.
     /// An empty size page is the ONLY completion proof. Unsupported storage,
