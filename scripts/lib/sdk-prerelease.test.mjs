@@ -93,7 +93,7 @@ test("publish both signed originals before npm latest and verify all four retain
   value.writes.length = 0;
   await ensureSdkRelease(value.options);
   assert.deepEqual(value.writes, []);
-  assert.equal(value.checked.filter(path => path.endsWith(".retained")).length, 2);
+  assert.equal(value.checked.filter(path => path.endsWith(".sigstore.retained.json")).length, 2);
   value.release().assets[0].digest = "sha256:" + "0".repeat(64);
   await assert.rejects(ensureSdkRelease(value.options), /differs/);
 });

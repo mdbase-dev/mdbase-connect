@@ -56,7 +56,8 @@ export async function ensureSdkRelease({ directory, version, commit, publication
         assert(response.ok);
         const bundle = Buffer.from(await response.arrayBuffer());
         assert.equal(hash(bundle), existing.digest);
-        const file = join(directory, name + ".retained");
+        // gh attestation verify only accepts .json or .jsonl bundle files.
+        const file = join(directory, name.slice(0, -".json".length) + ".retained.json");
         writeFileSync(file, bundle);
         verifyBundle(join(directory, name.slice(0, -".sigstore.json".length)), file, version, commit);
       } else {
