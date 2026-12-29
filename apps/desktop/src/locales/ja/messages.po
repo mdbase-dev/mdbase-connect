@@ -884,10 +884,8 @@ msgctxt "File types that sync"
 msgid "Images"
 msgstr "画像"
 
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
-#: src/renderer/main.tsx
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 msgid "Install {0}"
 msgstr "{0} をインストール"
 
@@ -1322,11 +1320,9 @@ msgid "Open"
 msgstr "開く"
 
 #. placeholder {0}: app.name
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 #: src/renderer/home-view.tsx
-#: src/renderer/main.tsx
 msgid "Open {0}"
 msgstr "{0} を開く"
 
@@ -1348,14 +1344,18 @@ msgctxt "Connect interface"
 msgid "Open navigation"
 msgstr "ナビゲーションを開く"
 
+#: src/main/update-coordinator.ts
+msgid "Open release page"
+msgstr "リリースページを開く"
+
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
+msgid "Open release page for {0}"
+msgstr "バージョン {0} のリリースページを開く"
+
 #: src/renderer/access-view.tsx
 msgid "Open the app you want to use and connect it to mdbase. You approve it in your browser, and it appears here."
 msgstr "使用したいアプリを開いて mdbase に接続してください。ブラウザーで承認すると、ここに表示されます。"
-
-#: src/main/main.ts
-#: src/renderer/main.tsx
-msgid "Open update"
-msgstr "更新を開く"
 
 #: src/renderer/main.tsx
 msgid "Open your apps and see the collections they use."
@@ -1985,8 +1985,8 @@ msgstr "このバージョンの mdbase はサポート対象外です。バー�
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel."
-msgstr "このバージョンの mdbase はサポート対象外です。バージョン {0} は署名済みパッケージチャンネルから入手できます。"
+msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "このバージョンの mdbase はサポート対象外です。バージョン {0} は署名済みパッケージチャンネルから入手できます。パッケージをダウンロードし、手動でインストールしてください。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2128,8 +2128,8 @@ msgstr "バージョン {0} は Microsoft Store から入手できます。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "Version {0} is available through the signed package channel."
-msgstr "バージョン {0} は署名済みパッケージチャンネルから入手できます。"
+msgid "Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "バージョン {0} は署名済みパッケージチャンネルから入手できます。パッケージをダウンロードし、手動でインストールしてください。"
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2137,8 +2137,8 @@ msgid "Version {0} is verified and ready to install."
 msgstr "バージョン {0} は検証済みで、インストールできます。"
 
 #: src/main/update-coordinator.ts
-msgid "Version {version} is available to early-access installations first."
-msgstr "バージョン {version} は、早期アクセスのインストールに先行して提供されています。"
+msgid "Version {version} is available to early-access installations first. Choose Check for updates to get this update now."
+msgstr "バージョン {version} は、早期アクセスのインストールに先行して提供されています。「更新を確認」を選ぶと、この更新を今すぐ入手できます。"
 
 #: src/main/update-coordinator.ts
 msgid "Version {version} is available. mdbase updates at most once a day, so it will update after {after}."

@@ -884,10 +884,8 @@ msgctxt "File types that sync"
 msgid "Images"
 msgstr "이미지"
 
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
-#: src/renderer/main.tsx
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 msgid "Install {0}"
 msgstr "{0} 설치"
 
@@ -1322,11 +1320,9 @@ msgid "Open"
 msgstr "열기"
 
 #. placeholder {0}: app.name
-#. placeholder {0}: status.target_version
-#. placeholder {0}: update.target_version
-#: src/main/main.ts
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
 #: src/renderer/home-view.tsx
-#: src/renderer/main.tsx
 msgid "Open {0}"
 msgstr "{0} 열기"
 
@@ -1348,14 +1344,18 @@ msgctxt "Connect interface"
 msgid "Open navigation"
 msgstr "탐색 메뉴 열기"
 
+#: src/main/update-coordinator.ts
+msgid "Open release page"
+msgstr "릴리스 페이지 열기"
+
+#. placeholder {0}: manifest.version
+#: src/main/update-coordinator.ts
+msgid "Open release page for {0}"
+msgstr "버전 {0} 릴리스 페이지 열기"
+
 #: src/renderer/access-view.tsx
 msgid "Open the app you want to use and connect it to mdbase. You approve it in your browser, and it appears here."
 msgstr "사용할 앱을 열어 mdbase에 연결하세요. 브라우저에서 승인하면 여기에 표시됩니다."
-
-#: src/main/main.ts
-#: src/renderer/main.tsx
-msgid "Open update"
-msgstr "업데이트 열기"
 
 #: src/renderer/main.tsx
 msgid "Open your apps and see the collections they use."
@@ -1985,8 +1985,8 @@ msgstr "이 버전의 mdbase는 더 이상 지원되지 않습니다. Microsoft 
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel."
-msgstr "이 버전의 mdbase는 더 이상 지원되지 않습니다. 서명된 패키지 채널에서 버전 {0}을(를) 사용할 수 있습니다."
+msgid "This version of mdbase is no longer supported. Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "이 버전의 mdbase는 더 이상 지원되지 않습니다. 서명된 패키지 채널에서 버전 {0}을(를) 사용할 수 있습니다. 패키지를 다운로드하여 수동으로 설치하세요."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2128,8 +2128,8 @@ msgstr "Microsoft Store에서 버전 {0}을(를) 사용할 수 있습니다."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
-msgid "Version {0} is available through the signed package channel."
-msgstr "서명된 패키지 채널에서 버전 {0}을(를) 사용할 수 있습니다."
+msgid "Version {0} is available through the signed package channel. Download and install the package manually."
+msgstr "서명된 패키지 채널에서 버전 {0}을(를) 사용할 수 있습니다. 패키지를 다운로드하여 수동으로 설치하세요."
 
 #. placeholder {0}: manifest.version
 #: src/main/update-coordinator.ts
@@ -2137,8 +2137,8 @@ msgid "Version {0} is verified and ready to install."
 msgstr "버전 {0}이(가) 검증되었으며 설치할 준비가 되었습니다."
 
 #: src/main/update-coordinator.ts
-msgid "Version {version} is available to early-access installations first."
-msgstr "버전 {version}은(는) 얼리 액세스 설치에 먼저 제공됩니다."
+msgid "Version {version} is available to early-access installations first. Choose Check for updates to get this update now."
+msgstr "버전 {version}은(는) 얼리 액세스 설치에 먼저 제공됩니다. ‘업데이트 확인’을 선택하면 지금 이 업데이트를 받을 수 있습니다."
 
 #: src/main/update-coordinator.ts
 msgid "Version {version} is available. mdbase updates at most once a day, so it will update after {after}."

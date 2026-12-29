@@ -709,9 +709,6 @@ function refreshTrayMenu(): void {
   if (!tray) return;
   const update = updater?.status();
   const actions = updateActions(update ?? { can_check: false, can_install: false });
-  const installLabel = update?.phase === "ready"
-    ? t(i18n)`Install ${update.target_version}`
-    : update?.target_version ? t(i18n)`Open ${update.target_version}` : t(i18n)`Open update`;
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: t(i18n)({ message: "Show mdbase connect", context: "Desktop application" }), click: () => mainWindow?.show() },
@@ -719,7 +716,7 @@ function refreshTrayMenu(): void {
       { label: startupFailed ? t(i18n)`mdbase needs attention` : healthLabel(session?.current ?? { phase: "starting" }), enabled: false },
       ...actions.map((option) => ({
         label: option.action === "install"
-          ? installLabel
+          ? update?.install_labels?.tray
           : t(i18n)({ message: "Check for updates", context: "Desktop application" }),
         enabled: option.enabled,
         click: () => {

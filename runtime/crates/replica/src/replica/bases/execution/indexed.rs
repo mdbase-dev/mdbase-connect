@@ -258,9 +258,7 @@ impl<S: Store> Replica<S> {
             .map_err(failure)?;
         let base = ledger
             .admit(|work| {
-                if !work.charge(footprint.values, footprint.estimated_heap_bytes) {
-                    return Err(work.failure().expect("source structure"));
-                }
+                charge_base_traversal(work, footprint.values)?;
                 discover_base_record(
                     self.bases_read_catalog(),
                     &source.path,

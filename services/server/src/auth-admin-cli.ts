@@ -99,7 +99,11 @@ function resendTransport(
     );
   }
   return apiKey && from
-    ? new ResendEmailTransport({ apiKey, from })
+    ? new ResendEmailTransport({
+        apiKey,
+        from,
+        replyTo: env.MDBASE_CONNECT_EMAIL_REPLY_TO?.trim() || null
+      })
     : null;
 }
 

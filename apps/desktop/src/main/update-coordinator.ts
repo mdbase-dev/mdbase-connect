@@ -43,6 +43,8 @@ export interface DesktopUpdateStatus {
   checked_at?: string;
   progress?: number;
   message: string;
+  /** Localized action labels when can_install is true. */
+  install_labels?: { settings: string; tray: string };
   release_url?: string;
   can_check: boolean;
   can_install: boolean;
@@ -92,7 +94,7 @@ const CHECK_TIMEOUT_MS = 60_000;
 // full release on a slow link legitimately takes longer, so it gets its own deadline.
 const STAGE_TIMEOUT_MS = 15 * 60_000;
 type UpdateCopy = string | MessageDescriptor;
-type UpdateState = Omit<DesktopUpdateStatus, "message" | "daemon_notice" | "early_access"> & {
+type UpdateState = Omit<DesktopUpdateStatus, "message" | "install_labels" | "daemon_notice" | "early_access"> & {
   message: UpdateCopy;
   daemon_notice?: UpdateCopy;
 };
@@ -120,10 +122,24 @@ export class UpdateCoordinator {
 
   status(): DesktopUpdateStatus {
     const { message, daemon_notice, ...state } = structuredClone(this.statusValue);
+    let installLabels: DesktopUpdateStatus["install_labels"];
+    if (state.can_install && this.candidate) {
+      const { manifest, target } = this.candidate;
+      if (state.phase === "external" && target.mode === "manual" && target.action_url === manifest.release_url) {
+        installLabels = {
+          settings: t(i18n)`Open release page`,
+          tray: t(i18n)`Open release page for ${manifest.version}`
+        };
+      } else {
+        const label = state.phase === "ready" ? t(i18n)`Install ${manifest.version}` : t(i18n)`Open ${manifest.version}`;
+        installLabels = { settings: label, tray: label };
+      }
+    }
     return {
       ...state,
       early_access: this.earlyAccess,
       message: typeof message === "string" ? message : i18n._(message),
+      ...(installLabels === undefined ? {} : { install_labels: installLabels }),
       ...(daemon_notice === undefined ? {} : { daemon_notice: typeof daemon_notice === "string" ? daemon_notice : i18n._(daemon_notice) }),
     };
   }
@@ -303,10 +319,10 @@ export class UpdateCoordinator {
           message: decision.required
             ? decision.target.mode === "store"
               ? msg`This version of mdbase is no longer supported. Version ${manifest.version} is available through the Microsoft Store.`
-              : msg`This version of mdbase is no longer supported. Version ${manifest.version} is available through the signed package channel.`
+              : msg`This version of mdbase is no longer supported. Version ${manifest.version} is available through the signed package channel. Download and install the package manually.`
             : decision.target.mode === "store"
               ? msg`Version ${manifest.version} is available through the Microsoft Store.`
-              : msg`Version ${manifest.version} is available through the signed package channel.`,
+              : msg`Version ${manifest.version} is available through the signed package channel. Download and install the package manually.`,
           can_check: true,
           can_install: true
         });
@@ -478,7 +494,7 @@ function deferredCopy(version: string, decision: Extract<UpdateDecision, { kind:
       return msg`Version ${version} is rolling out to ${percentage}% of installations.`;
     }
     case "early_access":
-      return msg`Version ${version} is available to early-access installations first.`;
+      return msg`Version ${version} is available to early-access installations first. Choose Check for updates to get this update now.`;
     case "held":
       return msg`Version ${version} is not rolling out yet.`;
     case "spacing": {

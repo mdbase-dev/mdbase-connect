@@ -15,7 +15,7 @@ const tick = () => {
   return { preventDefault() { prevented = true; }, get prevented() { return prevented; } };
 };
 
-async function desktop(t, hidden) {
+async function desktop(t, hidden, updateResponses = {}) {
   const root = await fs.mkdtemp(join(tmpdir(), "mdbase-main-"));
   const resources = join(root, "mdbase-next");
   await fs.mkdir(resources);
@@ -154,19 +154,23 @@ async function desktop(t, hidden) {
   }
   loadMain("entry", {
     electron, "node:net": transport.net, "node:child_process": childProcess,
-    "node:fs/promises": reportFilesystem
+    "node:fs/promises": reportFilesystem,
+    "./update-signature": { verify: async () => {} }
   }, {
     ...clock.globals,
     process: {
-      ...process, platform: "win32", resourcesPath: root,
+      ...process, platform: "win32", arch: "x64", resourcesPath: root,
       env: {}, argv: hidden ? ["app", "--hidden"] : ["app"],
       stdout: new EventEmitter(), stderr: new EventEmitter()
     },
     async fetch(url) {
-      assert.match(String(url), /\/git-upload-pack$/);
-      fetches.push(online);
-      if (!online) throw new TypeError("fetch failed");
-      const response = new Response("0000");
+      const body = updateResponses[String(url)];
+      if (body === undefined) {
+        assert.match(String(url), /\/git-upload-pack$/);
+        fetches.push(online);
+        if (!online) throw new TypeError("fetch failed");
+      }
+      const response = body === null ? new Response(null, { status: 404 }) : new Response(body ?? "0000");
       Object.defineProperty(response, "url", { value: url });
       return response;
     }
@@ -192,6 +196,38 @@ async function desktop(t, hidden) {
     }
   };
 }
+
+test("the tray names the release page and version for a manual package update", { timeout: 10_000 }, async (t) => {
+  const version = "0.2.1";
+  const tag = `v${version}`;
+  const repo = "https://github.com/mdbase-dev/mdbase-connect";
+  const releasePage = `${repo}/releases/tag/${tag}`;
+  const manifestUrl = `${repo}/releases/download/${tag}/mdbase-connect-channel-v1.json`;
+  const ref = `${"a".repeat(40)} refs/tags/${tag}\n`;
+  const packetLength = (Buffer.byteLength(ref) + 4).toString(16).padStart(4, "0");
+  const artifactUrl = `${repo}/releases/download/${tag}/fixture.exe`;
+  const d = await desktop(t, false, {
+    [`${repo}.git/git-upload-pack`]: `${packetLength}${ref}0000`,
+    [`${manifestUrl}.sigstore.json`]: "{}",
+    [`https://updates.mdbase.dev/desktop/v1/rollout/${tag}.json`]: null,
+    [manifestUrl]: JSON.stringify({
+      schema_version: 1, version, tag, channel: "stable", published_at: "2026-12-01T00:00:00.000Z",
+      release_url: releasePage, notes: "Synthetic release.", rollout: { percentage: 100, seed: tag }, blocked_versions: [],
+      targets: { "win32-x64": { mode: "manual", action_url: releasePage, artifacts: [
+        { name: "fixture.exe", kind: "exe", url: artifactUrl, sigstore_url: `${artifactUrl}.sigstore.json`, sha256: "c".repeat(64), size: 42 }
+      ] } }
+    })
+  });
+  d.finishStartup();
+  await d.boot;
+  const offer = await d.api.checkForUpdates();
+  assert.equal(offer.phase, "external", offer.message);
+  const open = d.menu.find((entry) => entry.label === `Open release page for ${version}`);
+  assert.ok(open?.enabled);
+  open.click();
+  await setImmediate();
+  assert.deepEqual(d.opened, [releasePage]);
+});
 
 for (const seed of seeds) {
   test(`preload and IPC admission under concurrent requests (seed ${seed.toString(16)})`, { timeout: 10_000 }, async (t) => {

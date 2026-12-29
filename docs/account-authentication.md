@@ -315,7 +315,9 @@ HTTPS outside loopback development.
 
 Password recovery and public password registration additionally require
 `MDBASE_CONNECT_RESEND_API_KEY` and `MDBASE_CONNECT_EMAIL_FROM` on the Connect
-runtime and `email_delivery_enabled` in the audited database policy. The portal
+runtime and `email_delivery_enabled` in the audited database policy. Set
+`MDBASE_CONNECT_EMAIL_REPLY_TO` too when the sender address doesn't accept mail,
+so that replies to account emails reach a monitored inbox. The portal
 does not advertise either capability unless its complete dependency set is
 active.
 

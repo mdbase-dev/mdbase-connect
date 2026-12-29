@@ -1047,3 +1047,44 @@ fn a_base_over_half_a_page_is_still_a_named_budget_refusal() {
     let problem = format!("{error:?}");
     assert!(problem.contains("query_budget_exceeded"), "{problem}");
 }
+
+#[test]
+fn large_canvas_layout_keeps_discovery_exact_source_and_sibling_table_available() {
+    use std::fmt::Write;
+    let mut source =
+        String::from("views:\n  - type: canvas-bases\n    canvasBasesNodePositions:\n");
+    for n in 0..162 {
+        writeln!(
+            source,
+            "      node-{n}:\n        x: {n}\n        y: 0\n        width: 320\n        height: 200"
+        )
+        .unwrap();
+    }
+    source.push_str("  - type: table\n    name: Tasks\n    order: [file.name]\n");
+    let (_, footprint) = Document::parse_at_bounded("Views/actual.base", &source).unwrap();
+    assert!(footprint.estimated_heap_bytes > 1 << 20);
+    let (mut r, session) = discovery_actor(&source);
+    let id = B16([11; 16]);
+    assert_eq!(
+        report_all(&mut r, session),
+        (vec![(id, 0), (id, 1)], vec![])
+    );
+    let original = r
+        .encode_bases_view_source(
+            session,
+            selection(&source, 0),
+            Some("UTC"),
+            |_, source, _| Ok(source.source.clone()),
+        )
+        .unwrap();
+    assert_eq!(original, source);
+    r.encode_indexed_bases_read(
+        session,
+        selection(&source, 1),
+        &BTreeMap::new(),
+        "UTC",
+        |_| Ok(1),
+        |_, _| Ok(vec![0]),
+    )
+    .unwrap();
+}
