@@ -254,12 +254,18 @@ export class ApplicationWorkerHost {
   }
   private detach(client:HostClient):void {
     if(client.gone||client.primary)return;
+    const waiting=this.queue.findIndex(item=>item.client===client);
+    if(waiting>=0){const {request}=this.queue.splice(waiting,1)[0]!;wipeUnlockSecret(request);if(request)this.fence(client,request);if(client.gone)return;}
     client.gone=true;this.clients.delete(client.binding);
     if(this.nativeWait?.client===client){const slot=this.nativeWait;this.nativeWait=null;slot.reject(new ApplicationWorkerError("application_worker_fenced"));}
-    for(let i=this.queue.length-1;i>=0;i--)if(this.queue[i]!.client===client){wipeUnlockSecret(this.queue[i]!.request);this.queue.splice(i,1);}
     this.leave(client);this.releaseSource(client);
     client.port.removeEventListener("message",client.onMessage);client.port.removeEventListener("messageerror",client.onMessageError);client.port.close();
     this.applyForeground();this.collect();
+  }
+  /** Refuse a request that will not run. It always gets an answer: a client's
+   * close drains its own request before it lets go of the tab (#2815). */
+  private fence(client:HostClient,request:ApplicationWorkerRequest):void {
+    try{this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"reply",request[2],{ok:false,problem:{code:"application_worker_fenced"}}]);}catch{/* stop already owns cleanup */}
   }
   /** The tab stops showing its collection: its follower ports go (the
    * collection stays open while another tab shows it). */
@@ -503,7 +509,7 @@ export class ApplicationWorkerHost {
     }
     if(this.stopping){
       wipeUnlockSecret(request);
-      try{this.post(client,[APPLICATION_WORKER_PROTOCOL,client.binding,"reply",request[2],{ok:false,problem:{code:"application_worker_fenced"}}]);}catch{/* stop already owns cleanup */}return;
+      this.fence(client,request);return;
     }
     // Each tab holds one request at a time; tabs take turns, in arrival order.
     if(this.queue.some(item=>item.client===client)||this.active?.client===client){
@@ -605,14 +611,15 @@ export class ApplicationWorkerHost {
   stop(detach=true):Promise<void>{
     if(this.stopping)return this.stopping;
     if(this.listTimer!==null)clearTimeout(this.listTimer);this.listTimer=null;
-    const pending=this.pending;for(const item of this.queue)wipeUnlockSecret(item.request);this.queue.length=0;
+    const pending=this.pending,waiting=this.queue.find(item=>item.client===this.primary)?.request;
+    for(const item of this.queue)wipeUnlockSecret(item.request);this.queue.length=0;
     this.stopping=Promise.resolve().then(async()=>{
       const unsynced=this.unsynced;this.unsynced=null;
       await Promise.all([this.session.close(),unsynced?.close()]);await pending;
       this.unsubscribe?.();this.unsubscribe=null;
       if(detach)this.detachAll();
     });
-    this.lifetime.abort();return this.stopping;
+    this.lifetime.abort();if(waiting)this.fence(this.primary,waiting);return this.stopping;
   }
   private detachAll():void {
     for(const client of [...this.clients.values()]){
