@@ -4661,7 +4661,7 @@ MdbaseClient@client.ts
   replaceDocument: (target: RecordRef, document: string, o?: WriteOptions & { ifRevision?: string; }) => Promise<Write>
   reportFence: (open: FenceReportEntry[]) => Promise<void>
   resolveConflict: (entry: ConflictEntry, field: string, chosen: PlainValue, o?: WriteOptions) => Promise<Write>
-  resolveHold: (id: Uuid, how: HoldResolution, use?: string) => Promise<Write>
+  resolveHold: (target: Hold | Uuid, how: HoldResolution, use?: string) => Promise<Write>
   resolveLinks: (from: string, links: readonly string[], o?: { signal?: AbortSignal; }) => Promise<ResolveLinksResult>
   readonly resources: { get: (path: string, o?: ReadOptions) => Promise<ResourceView>; list: (o?: { folder?: string; text?: boolean; cursor?: string; limit?: number; signal?: AbortSignal; }) => Promise<{ resources: { path: string; revision: import("src/wire").Hash; size: number; state: 'confirmed' | 'pending'; text?: string | undefined; }[]; complete: boolean; cursor?: string | undefined; }>; put: (path: string, doc: string, o?: WriteOptions & { baseRevision?: string; mustNotExist?: boolean; }) => Promise<Write>; delete: (path: string, o?: WriteOptions & { baseRevision?: string; }) => Promise<Write>; }
   settle: (write: Write | Promise<Write> | Uuid, options?: SettleOptions) => Promise<Settlement>

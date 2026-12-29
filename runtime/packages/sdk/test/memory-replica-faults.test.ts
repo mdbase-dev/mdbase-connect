@@ -44,6 +44,22 @@ describe("MemoryReplica fault parity", () => {
     expect(seen.every((ch) => ch.types?.[0] === "task")).toBe(true);
   });
 
+  it("protects the second conflict on a record from a delayed answer in another view", async () => {
+    const replica = new MemoryReplica({ confirmDelayMs: 0 });
+    const note = replica.seed({ path: "n.md", body: "lemon" });
+    const first = await client(replica), second = await client(replica);
+    replica.hold(note.id, { theirs: "apple" });
+    const old = (await second.listHolds())[0]!;
+    await first.resolveHold((await first.listHolds())[0]!, "take_theirs");
+    replica.hold(note.id, { mine: "plum", theirs: "orange" });
+    await expect(second.resolveHold(old, "take_theirs")).rejects.toMatchObject({ code: "conflict", reason: "hold_changed" });
+    const current = (await second.listHolds())[0]!;
+    expect(current).toMatchObject({ id: old.id, mine: "plum", theirs: "orange" });
+    await second.resolveHold(current, "use", "reviewed");
+    expect(await first.listHolds()).toEqual([]);
+    expect((await first.get(note.id, { include: { body: true } })).body).toBe("reviewed");
+  });
+
   it("holds and conflicts round trip; describe lists seeded types; Bases reads decode", async () => {
     const replica = new MemoryReplica({ confirmDelayMs: 0 });
     const r = replica.seed({ path: "n.md", types: ["note"], frontmatter: { title: "N" }, body: "mine" });
