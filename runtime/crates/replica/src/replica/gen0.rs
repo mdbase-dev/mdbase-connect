@@ -34,7 +34,7 @@ use mdbn_wire::unindexed_markdown::{UnindexedMarkdownFileRowV1, UnindexedMarkdow
 use sha2::{Digest, Sha256};
 
 use super::ref_index::index_refs;
-use super::snapshot::{TARGET_CHUNK, ceil_log2, enc, object_item, split};
+use super::snapshot::{ceil_log2, enc, object_item, split};
 use crate::crypto::CsprngEntropy;
 use crate::seal::Sealer;
 use crate::store::bucket16;
@@ -61,10 +61,14 @@ pub enum Gen0Error {
 
 /// The most rows one call/window takes.
 pub const MAX_CALL_ROWS: usize = 10_000;
-/// The most decoded row text one call takes: sixteen times the target chunk, so a
-/// bucket chosen by [`bucket_bits`] never reaches it, and a skewed one is refused
-/// before it is held.
-pub const MAX_CALL_BYTES: u64 = 16 * TARGET_CHUNK;
+/// The most decoded row text one call takes: sixteen times [`FOLDER_BUCKET`], so
+/// a bucket chosen by [`bucket_bits`] all but never reaches it, and a skewed one
+/// is refused before it is held.
+pub const MAX_CALL_BYTES: u64 = 16 * FOLDER_BUCKET;
+/// Record text per bucket in a folder base's starting layout. Finer than an
+/// ordinary snapshot's chunks, so that several notes near the record cap can share
+/// a bucket within [`MAX_CALL_BYTES`]. The folder planner then combines buckets.
+const FOLDER_BUCKET: u64 = 512 << 10;
 
 /// The most storage-object refs one [`Gen0Writer::bucket`] call may hand over: one
 /// ref-index object's worth.
@@ -138,10 +142,10 @@ pub struct Gen0Manifest {
     pub base_refs: Vec<B32>,
 }
 
-/// The number of bucket bits for `total_doc_bytes` of record text, as an ordinary
-/// snapshot build chooses it.
+/// The number of bucket bits a folder base of `total_doc_bytes` of record text
+/// starts from.
 pub fn bucket_bits(total_doc_bytes: u64) -> u64 {
-    ceil_log2(total_doc_bytes.div_ceil(TARGET_CHUNK).max(1)).min(16)
+    ceil_log2(total_doc_bytes.div_ceil(FOLDER_BUCKET).max(1)).min(16)
 }
 
 /// The bounded generation-0 writer. See the module docs.
