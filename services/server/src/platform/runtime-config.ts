@@ -25,6 +25,7 @@ export interface AuthenticationLegalDocuments {
 export interface TransactionalEmailConfig {
   apiKey: string;
   from: string;
+  replyTo: string | null;
 }
 
 export interface RuntimeConfig {
@@ -164,6 +165,7 @@ export function validateRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       !config.transactionalEmail.apiKey.trim()
       || !config.transactionalEmail.from.trim()
       || /[\r\n]/u.test(config.transactionalEmail.from)
+      || /[\r\n,]/u.test(config.transactionalEmail.replyTo ?? "")
     ) {
       throw new Error("Transactional email configuration is invalid.");
     }
@@ -296,7 +298,11 @@ export function runtimeConfigFromEnv(env: NodeJS.ProcessEnv): RuntimeConfig {
     );
   }
   const transactionalEmail = resendApiKey && emailFrom
-    ? { apiKey: resendApiKey, from: emailFrom }
+    ? {
+        apiKey: resendApiKey,
+        from: emailFrom,
+        replyTo: env.MDBASE_CONNECT_EMAIL_REPLY_TO?.trim() || null
+      }
     : null;
   const resendWebhookSecret =
     env.MDBASE_CONNECT_RESEND_WEBHOOK_SECRET?.trim() || null;

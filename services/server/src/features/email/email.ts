@@ -21,6 +21,8 @@ export interface EmailTransport {
 export interface ResendEmailTransportOptions {
   apiKey: string;
   from: string;
+  /** Where replies go; the sender address may not accept mail. */
+  replyTo?: string | null;
   fetch?: typeof fetch;
   endpoint?: string;
 }
@@ -47,17 +49,22 @@ export class EmailDeliveryError extends Error {
 export class ResendEmailTransport implements EmailTransport {
   private readonly apiKey: string;
   private readonly from: string;
+  private readonly replyTo: string | null;
   private readonly fetch: typeof fetch;
   private readonly endpoint: string;
 
   constructor(options: ResendEmailTransportOptions) {
     this.apiKey = options.apiKey.trim();
     this.from = options.from.trim();
+    this.replyTo = options.replyTo?.trim() || null;
     this.fetch = options.fetch ?? fetch;
     this.endpoint = options.endpoint ?? "https://api.resend.com/emails";
     if (!this.apiKey) throw new TypeError("Resend API key is required.");
     if (!this.from || /[\r\n]/u.test(this.from)) {
       throw new TypeError("Transactional email sender is invalid.");
+    }
+    if (this.replyTo !== null && /[\r\n,]/u.test(this.replyTo)) {
+      throw new TypeError("Transactional email reply address is invalid.");
     }
     const endpoint = new URL(this.endpoint);
     if (
@@ -89,6 +96,7 @@ export class ResendEmailTransport implements EmailTransport {
         },
         body: JSON.stringify({
           from: this.from,
+          ...(this.replyTo ? { reply_to: this.replyTo } : {}),
           to: [message.to],
           subject: message.subject,
           text: message.text,

@@ -48,6 +48,25 @@ describe("Resend transactional email transport", () => {
     });
   });
 
+  it("sends replies to the configured reply address", async () => {
+    const request = vi.fn(async () => new Response(
+      JSON.stringify({ id: "email_456" }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    ));
+    const transport = new ResendEmailTransport({
+      apiKey: "re_test_secret",
+      from: "mdbase connect <connect@mail.mdbase.dev>",
+      replyTo: "support@mdbase.dev",
+      fetch: request
+    });
+    await transport.send(message, "welcome/example");
+    const [, init] = request.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      from: "mdbase connect <connect@mail.mdbase.dev>",
+      reply_to: "support@mdbase.dev"
+    });
+  });
+
   it("classifies retryable provider and network failures without exposing response text", async () => {
     const provider = new ResendEmailTransport({
       apiKey: "re_test_secret",
@@ -97,6 +116,11 @@ describe("Resend transactional email transport", () => {
       apiKey: "re_test",
       from: "hello@mdbase.dev\r\nBcc: other@example.com"
     })).toThrow(/sender/);
+    expect(() => new ResendEmailTransport({
+      apiKey: "re_test",
+      from: "hello@mdbase.dev",
+      replyTo: "support@mdbase.dev\r\nBcc: other@example.com"
+    })).toThrow(/reply address/);
     const transport = new ResendEmailTransport({
       apiKey: "re_test",
       from: "hello@mdbase.dev",
