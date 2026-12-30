@@ -401,3 +401,16 @@ test("a pump within its budget, or with none, never stops early", async (t) => {
     assert.deepEqual({ yielded: report.yielded, drained: report.drained, calls: report.calls }, { yielded: false, drained: true, calls: 4 }, `budget ${budgetMs}`);
   }
 });
+
+test("out of rounds while uploading, the pump yields; out of rounds on anything else, it does not (connect#1993)", async () => {
+  const run = async (method, status = 200) => {
+    const report = new PumpReport();
+    const e = pumpEngine([[{ id: 1, frame: frame(method) }], [{ id: 2, frame: frame(method) }], [{ id: 3, frame: frame(method) }]]);
+    await pumpLog(logWith(async () => new Response(new Uint8Array([1]), { status })), e, async () => "t", () => true, new StaleAppendStore(), 2, undefined, undefined, undefined, { report, budgetMs: 3_000 });
+    assert.equal(report.calls, 2);
+    return report.yielded;
+  };
+  assert.equal(await run("put_object"), true, "the snapshot's next upload goes out at once");
+  assert.equal(await run("put_object", 503), false, "a failing upload waits for the engine's own retry");
+  assert.equal(await run("read"), false, "a read loop never spins");
+});

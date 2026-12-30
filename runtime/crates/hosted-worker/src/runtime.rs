@@ -1017,12 +1017,13 @@ impl<S: Store> Engine<S> {
     }
 
     /// Log calls to send, each with its scope captured before it leaves. None
-    /// until a session is bound: calls wait queued for genuine admission.
+    /// until a session is bound: calls wait queued for genuine admission. Snapshot
+    /// uploads come one at a time, once nothing else is queued.
     pub fn take_log_calls(&mut self) -> Vec<LogCall> {
         let Some(session) = self.log_session.clone() else {
             return Vec::new();
         };
-        match self.replica.take_authenticated_log_calls(&session) {
+        match self.replica.take_hosted_log_calls(&session) {
             Ok(calls) => calls
                 .into_iter()
                 .map(|(call, scope)| {
