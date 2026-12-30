@@ -1,10 +1,30 @@
 # Portable HTML applications
 
-mdbase Connect v1 supports a single downloaded HTML file without a web origin,
-redirect URI, build step, or application backend. This profile remains labelled
-v1 while Connect is pre-release.
+## Synced collections
 
-## Manifest
+A downloaded HTML file needs a client that supports **key-bound portable
+device authorization** to request a Private or Cloud Copy collection.
+Matching the code in the file with the code in Connect confirms that the
+request reached Connect. The collection picker can still be empty.
+
+The client must register a `portable` manifest, use the device code flow with
+PKCE, and send a signed `application_authorization` with a supported operation
+transport and an attested `client_noise_key`. Connect checks the key before
+offering synced collections. For a downloaded file, approval is bound to the
+opaque origin (`Origin: null`) with no redirect URI or companion app.
+The user still needs permission to grant access to the chosen collection.
+
+The retired `@mdbase-dev/connect` browser client (including 0.1.37) omits
+`client_noise_key` in this flow. Changing the bundle version cannot add that
+support. This guide has no verified released standalone client to recommend.
+
+## Historical v1 client
+
+The following notes describe the retired browser API. They are retained for
+readers maintaining older integrations and do not describe a supported setup
+for synced collections.
+
+### Manifest
 
 A portable application bundles its declaration inline:
 
@@ -39,7 +59,7 @@ specifically needs a durable cloud collection (a hosted collection or a cloud
 copy); omit it to let the user choose
 any compatible local or hosted collection.
 
-## Authorization
+### Authorization
 
 The SDK uses OAuth device authorization with PKCE:
 
@@ -84,7 +104,7 @@ credential and provider capability. A copied bearer or refresh token is
 therefore insufficient, and CORS permission alone is never an operation
 capability.
 
-## Browser extensions and hosted access
+### Browser extensions and hosted access
 
 Browser extensions may use the same portable manifest and device-code flow.
 The SDK and hosted provider preserve their exact `chrome-extension://<id>` or
@@ -100,7 +120,7 @@ explicit storage/key/identity adapters if credentials should survive reopening.
 Previously stored opaque-origin credentials cannot substitute for an exact
 extension-origin grant; authorize again rather than migrating that authority.
 
-## Storage and `file://`
+### Storage and `file://`
 
 All local files have an opaque browser origin serialized as `null`. A portable
 SDK instance therefore uses process-memory token storage and non-extractable
@@ -124,80 +144,3 @@ or `custom`.
 Code running inside an already approved page has the page's authorized access,
 as it would for a website application. A portable app must therefore avoid
 untrusted scripts and should pin every CDN resource with Subresource Integrity.
-
-## Version-pinned browser bundle
-
-The npm package includes a dependency-free IIFE bundle:
-
-```text
-dist/browser/mdbase-connect.min.js
-dist/browser/integrity.json
-dist/browser/mdbase-connect.min.js.sha384
-```
-
-Use an exact package version, copy the SHA-384 value from that version's
-`integrity.json`, and keep `crossorigin="anonymous"`:
-
-```html
-<script
-  src="https://cdn.jsdelivr.net/npm/@mdbase-dev/connect@0.1.0-beta.12/dist/browser/mdbase-connect.min.js"
-  integrity="sha384-59o+Qu3oMjMb1kcDBWnSLTqTE3mf1sTMQEjsGN/KckEDkO/M6nTW6AgKghiJFh14"
-  crossorigin="anonymous"></script>
-```
-
-The global namespace is `MdbaseConnect`; the manager constructor is
-`MdbaseConnect.MdbaseConnect`. Do not use an unversioned CDN URL, a moving tag,
-or omit SRI in a downloaded application.
-
-```html
-<button id="connect">Connect a collection</button>
-<output id="code" aria-live="polite"></output>
-<script>
-  const manifest = {
-    manifest_version: 1,
-    distribution: "portable",
-    id: "dev.example.portable-notes",
-    name: "Portable notes",
-    requirements: { access: "full_collection", contracts: [] }
-  };
-  const connect = new MdbaseConnect.MdbaseConnect({
-    serverUrl: "https://connect.mdbase.dev",
-    manifest
-  });
-
-  document.querySelector("#connect").onclick = async () => {
-    const authorization = await connect.authorize({
-      capabilities: ["collection.read"],
-      onDeviceCode: ({ userCode }) => {
-        document.querySelector("#code").textContent =
-          `Confirm ${userCode} in mdbase Connect`;
-      }
-    });
-    if (!authorization.ok) {
-      console.error(authorization.problem);
-      return;
-    }
-    if (authorization.value.kind !== "connected") return;
-    const description = await authorization.value.connection.describe();
-    if (!description.ok) {
-      console.error(description.problem);
-      return;
-    }
-    console.log(description.value);
-  };
-</script>
-```
-
-The application code does not choose a transport. The returned connection uses
-the local connector, relay, or hosted provider as required; `describe`,
-`query`, `create`, and the other collection methods remain the same. The
-read-only `connection.route` property can be used for diagnostics.
-
-Authorization must start from a user gesture so browsers permit the approval
-popup. If a caller supplies `openVerification`, it is responsible for showing
-or opening the verification URL. If the default popup is blocked, the SDK
-returns an `approval_window_blocked` problem with the verification details.
-An opaque `file://` application uses an in-memory installation identity unless
-its host supplies a durable `identityStore`; in that mode, a new process is a
-new application installation and requires approval again. Packaged native hosts
-should provide durable OS-protected identity and grant-key storage.
