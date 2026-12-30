@@ -1,5 +1,5 @@
 import { ensureDevelopmentEntitlement } from "../account/entitlements.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, sign, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { localGrantFixture } from "./next-fixtures.test-helper.js";
 import { nativeReadApp } from "./test/native-grant.js";
@@ -10,7 +10,11 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDatabase, type DatabasePool } from "../../db.js";
 import { LocalRelayBroker, type RelayBrokerReply } from "../relay/relay-broker.js";
-import { tokenHash } from "../../security.js";
+import formbody from "@fastify/formbody";
+import { registerApplicationRoutes } from "../applications/routes.js";
+import { createTestApplicationIdentity, testApplicationAuthorization } from "../../application-authorization.test-helper.js";
+import { clientNoiseKeyMessage } from "./client-key.js";
+import { pkceChallenge, tokenHash } from "../../security.js";
 import { grantApprovalTerms, grantDeviceApproval } from "./grant-approval.js";
 import { nativeAdmission } from "./native-grant-target.js";
 import { queueNextPolicy, registerNextCollection } from "./policy-outbox.js";
@@ -64,6 +68,8 @@ describePostgres("Private native collection grants", () => {
     registerConnectorGrantRoutes(app, { db, relay: { pushPolicy: async () => {} } as unknown as RelayHub });
     registerPeopleRoutes(app, { db, issuer: "https://connect.example", publicUrl: "https://connect.example" });
     await portal.register(cookie);
+    await portal.register(formbody);
+    registerApplicationRoutes(portal, { db });
     registerErrorHandler(portal);
     const relay = {
       registerAuthorizationHandler: () => {}, authorizationOffers: async (connector: string) => offers(connector),
@@ -394,6 +400,65 @@ describePostgres("Private native collection grants", () => {
     const stranger = await user();
     const strangerDesktop = await device(stranger);
     expect(await grantApprovalTerms(db, { id: strangerDesktop.connector, user_id: stranger }, g.logGrant)).toBeNull();
+  });
+
+  it.each(["private", "cloud_copy"] as const)("exchanges a downloaded file device code for a keyed %s grant", async sync => {
+    const owner = await user(), desktop = await device(owner);
+    const collection = sync === "private" ? await privateCollection(owner, [desktop]) : await cloudCopyCollection(owner, [desktop], true);
+    const files = { required: ["list", "read"] as const, scope: { kind: "collection" as const } };
+    const manifest = { manifest_version: 1, distribution: "portable", id: "dev.example.download", name: "Downloaded view",
+      requirements: { access: "full_collection", contracts: [], files, capabilities: { contract_version: 2, required: ["collection.read"] } } };
+    const registered = await portal.inject({ method: "POST", url: "/v1/apps/register", payload: { manifest } });
+    expect(registered.statusCode, registered.body).toBe(200);
+    const { id, manifest_digest } = registered.json().application;
+    const signing = createTestApplicationIdentity(), verifier = randomBytes(32).toString("base64url");
+    const proof = await testApplicationAuthorization({ applicationId: id, applicationDeclarationId: manifest.id,
+      applicationManifestDigest: manifest_digest, flow: "device_code", codeChallenge: pkceChallenge(verifier),
+      requestedOperations: [...capabilityOperations("collection.read")], semanticCapabilityContractVersion: 2,
+      grantSigningPublicKey: signing.publicKey, requestedFiles: { actions: [...files.required], scope: files.scope } });
+    const key = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+    const signature = sign("sha256", clientNoiseKeyMessage(proof.binding.authorization_id, key), { key: signing.privateKey, dsaEncoding: "ieee-p1363" });
+    const post = (url: string, body: Record<string, string>) => portal.inject({ method: "POST", url,
+      headers: { origin: "null", "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(body).toString() });
+    const deviceResponse = await post("/oauth/device_authorization", {
+      client_id: id, operations: OPERATIONS.join(","), code_challenge: pkceChallenge(verifier), code_challenge_method: "S256",
+      application_authorization: JSON.stringify(proof),
+      client_noise_key: JSON.stringify({ public_key: key.toString("base64url"), signature: signature.toString("base64url") })
+    });
+    expect(deviceResponse.statusCode, deviceResponse.body).toBe(200);
+    const { user_code, device_code } = deviceResponse.json();
+    const session = randomUUID();
+    await db.query("INSERT INTO sessions (id,user_id,token_hash,provider,account_session_epoch,expires_at) SELECT $1,id,$2,'password',session_epoch,now()+interval '1 day' FROM users WHERE id=$3", [randomUUID(), tokenHash(session), owner]);
+    const headers = { cookie: `mdbase_session=${session}` };
+    const lookup = await portal.inject({ method: "POST", url: "/v1/device-authorization-requests/lookup", headers, payload: { user_code } });
+    expect(lookup.statusCode, lookup.body).toBe(200);
+    const url = `/v1/authorization-requests/${lookup.json().request_id}/approve`;
+    const approval = await portal.inject({ method: "POST", url, headers, payload: { collection_id: collection, operations: OPERATIONS, file_actions: files.required } });
+    expect(approval.statusCode, approval.body).toBe(200);
+    const exchange = () => post("/oauth/token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: id, device_code, code_verifier: verifier });
+    // A changed request origin must never issue tokens or consume the original code.
+    const changeOrigin = (origin: string) => db.query("UPDATE authorization_requests SET device_origin=$1, last_polled_at=NULL WHERE id=$2", [origin, lookup.json().request_id]);
+    await changeOrigin("https://other.example");
+    const refused = await exchange();
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error.message).toContain("original approved authorization");
+    await changeOrigin("null");
+    const token = await exchange();
+    expect(token.statusCode, token.body).toBe(200);
+    expect(token.json()).toMatchObject({ collection_id: collection, application_origin: "null" });
+    expect((await exchange()).statusCode).toBe(400);
+    const grants = await db.query("SELECT next_collection_sync,client_pk FROM grants JOIN next_grant_client_keys ON grant_id=grants.id WHERE next_collection_id=$1", [collection]);
+    expect(grants.rows).toEqual([{ next_collection_sync: sync, client_pk: key }]);
+    const route = await hostedApp.inject({ method: "GET", url: `/v1/next/collections/${collection}/route`,
+      headers: { origin: "null", authorization: `Bearer ${token.json().access_token}` } });
+    expect(route.statusCode, route.body).toBe(200);
+    if (sync === "cloud_copy") {
+      expect(route.json().availability.state).toBe("available");
+      expect(route.json().targets[0].kind).toBe("hosted");
+    } else {
+      expect(route.json().availability.state).toBe("unavailable");
+      expect((await grantDeviceApproval(db, token.json().grant_id)).required).toBe(true);
+    }
   });
 
   const webApp = (legacy = false, setup = false) => nativeReadApp(db, portal, legacy, setup ? JOURNAL_SETUP : undefined);
