@@ -47,6 +47,8 @@ export async function nativeTokenCompletion(
     request_agreement_key: string | null;
     request_collection_id: string | null;
     request_flow: string;
+    distribution: string;
+    device_origin: string | null;
     request_redirect_uri: string | null;
     request_state: string | null;
     request_code_challenge: string | null;
@@ -64,12 +66,13 @@ export async function nativeTokenCompletion(
             ar.application_authorization AS request_authorization,
             ar.application_signing_public_key AS request_signing_key,
             ar.application_agreement_public_key AS request_agreement_key,
-            ar.collection_id AS request_collection_id, ar.flow AS request_flow,
+            ar.collection_id AS request_collection_id, ar.flow AS request_flow, app.distribution, ar.device_origin,
             ar.redirect_uri AS request_redirect_uri, ar.state AS request_state,
             ar.code_challenge AS request_code_challenge,
             ck.client_pk AS request_noise_key, ck.signature AS request_attestation,
             gk.client_pk AS grant_noise_key, gk.signature AS grant_attestation
      FROM grants g
+     JOIN applications app ON app.id = g.application_id
      JOIN authorization_requests ar ON ar.grant_id = g.id
        AND ar.id::text = g.application_authorization->'binding'->>'authorization_id'
      LEFT JOIN installation_native_authorizations na ON na.authorization_request_id = ar.id AND na.grant_id = g.id
@@ -91,6 +94,13 @@ export async function nativeTokenCompletion(
     const requestProof = parseApplicationAuthorization(row.request_authorization);
     const binding = proof.binding;
     const origin = normalizedApplicationOrigin(row.application_origin);
+    if (binding.flow === "device_code") {
+      if (row.distribution !== "portable" || row.device_origin !== "null" || origin !== row.device_origin
+          || row.paired_origin !== null || binding.redirect_uri !== undefined || binding.state !== undefined) throw fail();
+    } else if (row.distribution !== "web" || !binding.redirect_uri || origin === "null"
+        || origin !== applicationOriginForRedirect(binding.redirect_uri, binding.redirect_uri, row.paired_origin ?? undefined)) {
+      throw fail();
+    }
     if (
       row.user_id !== expected.accountId || row.request_user_id !== row.user_id
       || row.application_id !== row.request_application_id || binding.application_id !== row.application_id
@@ -105,11 +115,11 @@ export async function nativeTokenCompletion(
       || row.next_collection_id !== expected.collectionId
       || row.request_collection_id !== (binding.collection_id ?? null)
       || (binding.collection_id !== undefined && binding.collection_id !== row.next_collection_id)
-      || row.request_flow !== "authorization_code" || binding.flow !== row.request_flow
-      || !binding.redirect_uri || row.request_redirect_uri !== binding.redirect_uri
+      || binding.flow !== row.request_flow
+      || row.request_redirect_uri !== (binding.redirect_uri ?? null)
       || row.request_state !== (binding.state ?? null)
       || row.request_code_challenge !== binding.code_challenge
-      || origin === "null" || origin !== expected.origin || origin !== applicationOriginForRedirect(binding.redirect_uri, binding.redirect_uri, row.paired_origin ?? undefined)
+      || origin !== expected.origin
       || !row.request_noise_key || !row.grant_noise_key
       || !row.request_attestation || !row.grant_attestation
       || !row.request_noise_key.equals(row.grant_noise_key)

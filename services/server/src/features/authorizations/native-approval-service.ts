@@ -145,8 +145,17 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
     if (requiresHostedCollection(pending.requirements) && input.sync !== "cloud_copy") {
       throw new RequestValidationError("This application requires an mdbase cloud collection.");
     }
-    if (pending.flow !== "authorization_code" || pending.distribution !== "web") {
-      throw new RequestValidationError("Synced collections are available to web applications through this approval.");
+    // A downloaded file has no redirect. Preserve the exact opaque origin
+    // captured at device authorization, never the approving browser's origin.
+    let applicationOrigin: string;
+    if (pending.flow === "authorization_code" && pending.distribution === "web" && pending.redirect_uri) {
+      applicationOrigin = applicationOriginForRedirect(pending.redirect_uri, pending.application_homepage, companion?.app_origin);
+    } else if (pending.flow === "device_code" && pending.distribution === "portable" &&
+        pending.device_origin === "null" && pending.redirect_uri === null && !companion &&
+        pending.application_authorization?.binding.flow === "device_code") {
+      applicationOrigin = pending.device_origin;
+    } else {
+      throw new RequestValidationError("This application cannot request synced access through this approval.");
     }
     if (!isSupportedOperationTransport(pending.operation_transport_protocol ?? 0)
         || !pending.application_signing_public_key || !pending.application_authorization || !pending.has_client_key) {
@@ -179,7 +188,6 @@ export async function approveNativeAuthorizationInTransaction(connection: Databa
       requirements: pending.requirements,
       access
     });
-    const applicationOrigin = applicationOriginForRedirect(pending.redirect_uri!, pending.application_homepage, companion?.app_origin);
     const installation = pending.application_authorization.binding.application_installation_id;
     // One live grant per installation and collection: an earlier one is replaced
     // (its log grant is revoked by the grant lifecycle trigger).
