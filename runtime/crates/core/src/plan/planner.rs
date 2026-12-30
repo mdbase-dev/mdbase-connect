@@ -155,7 +155,7 @@ impl Ctx<'_> {
                 target,
                 id: inc.id,
                 path: now.path,
-                field: inc.link.field.as_ref().map(|(f, _)| f.clone()),
+                field: inc.link.field.as_ref().map(|p| p.field.clone()),
                 value: inc.link.raw.clone(),
             });
         }

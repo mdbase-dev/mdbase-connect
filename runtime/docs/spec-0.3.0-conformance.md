@@ -7,7 +7,7 @@ The full v0.3 suite and its referenced artifacts are vendored from
 `0f10c9eed906adf8312a33e91baa6e51744f6a03`**, not a PR head. This includes
 the six collection-timezone matching cases added before PR #69 merged.
 `conformance/spec/SOURCE` records the revision and every vendored file hash.
-The runtime declares spec 0.3.0 and planner semantics 1.3 in
+The runtime declares spec 0.3.0 and planner semantics 1.4 in
 `crates/core/src/semantics.rs`.
 
 | Measurement | Pass | Total | Remaining |

@@ -1,6 +1,6 @@
 {
   "source": {
-    "commit": "a6cf62975e2445bc9dba006d753d5d942f4d3fa0",
+    "commit": "6d03c00fb5651cfaa7f6bd4d56a4e512cb85a699",
     "path": "runtime/crates/replica/src/frames.rs"
   },
   "methods": [

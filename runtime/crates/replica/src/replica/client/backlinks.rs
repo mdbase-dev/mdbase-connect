@@ -107,7 +107,7 @@ impl<S: Store> Replica<S> {
                             raw: link.raw,
                             embed: link.embed,
                             resolution: resolution.clone(),
-                            field: link.field.map(|(field, _)| field),
+                            field: link.field.map(|place| place.field),
                         })
                         .collect();
                     backlinks.push(Backlink { record, links });

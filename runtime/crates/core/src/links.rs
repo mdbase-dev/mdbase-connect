@@ -20,7 +20,7 @@ use crate::doc::Document;
 use crate::ids::{RecordId, Uuid};
 use crate::paths::path_key;
 use crate::state::{PathHolder, StateView};
-use crate::types::Catalog;
+use crate::types::{Catalog, FieldStep, locate, parse_field_ref};
 use crate::value::{Map, Value};
 use crate::writer::{self, Change};
 
@@ -54,8 +54,28 @@ pub struct Link {
     pub angle: bool,
     /// Byte span of `raw` in the body (body links only).
     pub span: Option<(u64, u64)>,
-    /// The top-level frontmatter field holding it, and the list index.
-    pub field: Option<(String, Option<u64>)>,
+    /// Where it is in the frontmatter (frontmatter links only).
+    pub field: Option<LinkPlace>,
+}
+
+/// Where a frontmatter link is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkPlace {
+    /// The field: a top-level name (`assignee`, also for its list items), or
+    /// the declared reference of a nested one (`cards[].record`).
+    pub field: String,
+    /// The exact place: a top-level key, then object keys and list indices.
+    pub at: Vec<FieldStep>,
+}
+
+impl LinkPlace {
+    /// Whether the link is below a top-level field's own value or list items.
+    pub(crate) fn is_nested(&self) -> bool {
+        !matches!(
+            self.at.as_slice(),
+            [FieldStep::Key(_)] | [FieldStep::Key(_), FieldStep::Index(_)]
+        )
+    }
 }
 
 impl Link {
@@ -351,49 +371,63 @@ fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Frontmatter links (spec 08 `file.links` order): values of fields the
-/// matched `types` declare in `collection.links` (wikilink, Markdown or bare
-/// path; strings or list items), in declaration order, then every other
-/// top-level string or list item whose complete value is a wikilink, in
-/// frontmatter order.
-pub fn frontmatter_links(catalog: &Catalog, types: &[String], frontmatter: &Map) -> Vec<Link> {
-    let mut declared: Vec<&str> = Vec::new();
-    for t in types.iter().filter_map(|n| catalog.type_named(n)) {
-        for f in t.link_fields.keys() {
-            if !declared.contains(&f.as_str()) {
-                declared.push(f);
-            }
-        }
+/// The name a declared link field is reported and matched under: its key when
+/// it names a top-level field or its items, otherwise the reference itself.
+pub(crate) fn link_field_name(reference: &str, steps: &[FieldStep]) -> String {
+    match steps {
+        [FieldStep::Key(k)] | [FieldStep::Key(k), FieldStep::Each] => k.clone(),
+        _ => reference.to_owned(),
     }
+}
+
+/// Frontmatter links (spec 08 `file.links` order): values of fields the
+/// matched `types` declare in `collection.links`, at any depth (wikilink,
+/// Markdown or bare path; strings or list items), in declaration order, then
+/// every other top-level string or list item whose complete value is a
+/// wikilink, in frontmatter order.
+pub fn frontmatter_links(catalog: &Catalog, types: &[String], frontmatter: &Map) -> Vec<Link> {
     let mut out = Vec::new();
-    let push = |field: &str, allow_bare: bool, out: &mut Vec<Link>| {
-        let mut add = |s: &str, idx: Option<u64>| {
-            if let Some(mut l) = parse_value(s, allow_bare)
-                && (allow_bare || l.syntax == LinkSyntax::Wikilink)
-            {
-                l.field = Some((field.to_owned(), idx));
-                out.push(l);
-            }
-        };
-        match frontmatter.get(field) {
-            Some(Value::Text(s)) => add(s, None),
-            Some(Value::List(items)) => {
-                for (i, item) in items.iter().enumerate() {
-                    if let Value::Text(s) = item {
-                        add(s, Some(to_u64(i)));
-                    }
-                }
-            }
-            _ => {}
+    // Two declarations may select one value; it still holds one link.
+    let mut seen: BTreeSet<Vec<FieldStep>> = BTreeSet::new();
+    let mut add = |field: &str, at: Vec<FieldStep>, s: &str, allow_bare: bool| {
+        if let Some(mut l) = parse_value(s, allow_bare)
+            && (allow_bare || l.syntax == LinkSyntax::Wikilink)
+            && seen.insert(at.clone())
+        {
+            l.field = Some(LinkPlace {
+                field: field.to_owned(),
+                at,
+            });
+            out.push(l);
         }
     };
-    for f in &declared {
-        push(f, true, &mut out);
-    }
-    for (k, _) in frontmatter.iter() {
-        if !declared.contains(&k) {
-            push(k, false, &mut out);
+    let mut visit = |field: &str, at: Vec<FieldStep>, value: &Value, allow_bare: bool| match value {
+        Value::Text(s) => add(field, at, s, allow_bare),
+        Value::List(items) => {
+            for (i, item) in (0u64..).zip(items) {
+                if let Value::Text(s) = item {
+                    let mut at = at.clone();
+                    at.push(FieldStep::Index(i));
+                    add(field, at, s, allow_bare);
+                }
+            }
         }
+        _ => {}
+    };
+    for t in types.iter().filter_map(|n| catalog.type_named(n)) {
+        for reference in t.link_fields.keys() {
+            let Some(steps) = parse_field_ref(reference) else {
+                continue;
+            };
+            let field = link_field_name(reference, &steps);
+            locate(frontmatter, &steps, &mut |at, value| {
+                let at = at.iter().map(|s| s.as_ref().clone()).collect();
+                visit(&field, at, value, true);
+            });
+        }
+    }
+    for (k, value) in frontmatter.iter() {
+        visit(k, vec![FieldStep::Key(k.to_owned())], value, false);
     }
     out
 }
@@ -909,33 +943,25 @@ pub fn plan_reference_updates(
         };
         for l in &fm_links {
             let Some(new_raw) = decide(l) else { continue };
-            let Some((field, idx)) = &l.field else {
+            let Some(place) = &l.field else { continue };
+            let Some((FieldStep::Key(top), below)) = place.at.split_first() else {
                 continue;
             };
-            let current = field_changes
-                .get(field)
-                .cloned()
-                .or_else(|| values.get(field).cloned());
-            let new_value = match (current, idx) {
-                (Some(Value::List(mut items)), Some(i)) => {
-                    if let Some(slot) = usize::try_from(*i).ok().and_then(|i| items.get_mut(i)) {
-                        *slot = Value::string(replace_link(
-                            slot.as_str().unwrap_or(""),
-                            &l.raw,
-                            &new_raw,
-                        ));
-                    }
-                    Value::List(items)
-                }
-                (Some(Value::Text(s)), None) => Value::string(replace_link(&s, &l.raw, &new_raw)),
-                _ => continue,
+            let Some(mut changed) = field_changes
+                .remove(top)
+                .or_else(|| values.get(top).cloned())
+            else {
+                continue;
             };
-            field_changes.insert(field.clone(), new_value);
-            rewritten.push(RewrittenLink {
-                field: Some(field.clone()),
-                old_value: l.raw.clone(),
-                new_value: new_raw,
-            });
+            if let Some(Value::Text(slot)) = value_at_mut(&mut changed, below) {
+                *slot = replace_link(slot, &l.raw, &new_raw);
+                rewritten.push(RewrittenLink {
+                    field: Some(place.field.clone()),
+                    old_value: l.raw.clone(),
+                    new_value: new_raw,
+                });
+            }
+            field_changes.insert(top.clone(), changed);
         }
         let mut body = doc.body().to_owned();
         let mut body_rewrites: Vec<(usize, usize, String)> = Vec::new();
@@ -980,6 +1006,15 @@ pub fn plan_reference_updates(
         );
     }
     out.into_values().collect()
+}
+
+/// The value at an exact place (keys and indices) below `root`.
+fn value_at_mut<'a>(root: &'a mut Value, at: &[FieldStep]) -> Option<&'a mut Value> {
+    at.iter().try_fold(root, |value, step| match (step, value) {
+        (FieldStep::Key(k), Value::Map(m)) => m.get_mut(k),
+        (FieldStep::Index(i), Value::List(l)) => l.get_mut(usize::try_from(*i).ok()?),
+        _ => None,
+    })
 }
 
 /// Replace the link text `old` with `new` in a frontmatter string whose
