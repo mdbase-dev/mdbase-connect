@@ -1,4 +1,4 @@
-FROM nats:2.12.7-alpine@sha256:e602ceca19bddc3dd7197b4b1afde53a16cd9d31a5500a8ae5620f36cb01963c
+FROM nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 
 COPY deploy/nats/nats.conf /etc/nats/mdbase-connect.conf
 COPY deploy/nats/start-nats.sh /usr/local/bin/start-mdbase-connect-nats
