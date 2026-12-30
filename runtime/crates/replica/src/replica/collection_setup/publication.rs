@@ -134,8 +134,7 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(super::super::submit::store_err(e));
             }
-            super::super::check_paths(planned)
-                .map_err(|r| super::super::submit::rejection_problem(&r))?
+            planned.map_err(|r| super::super::submit::rejection_problem(&r))?
         };
         super::super::attachment_upload::entry_plain(body.clone(), &planned, None)?;
         self.recheck_prepared_collection_setup(&plan)?;

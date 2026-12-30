@@ -355,8 +355,7 @@ impl<S: Store> Replica<S> {
             if let Some(e) = view.error() {
                 return Err(store_err(e));
             }
-            super::check_paths(p)
-                .map_err(|r| crate::api::ApiError::from(super::submit::rejection_problem(&r)))?
+            p.map_err(|r| crate::api::ApiError::from(super::submit::rejection_problem(&r)))?
         };
         let payload = super::attachment_upload::entry_payload(m.clone(), &planned, None)?;
         if payload.effects.len() != 1
