@@ -35,7 +35,7 @@ Git history is the archive for finished phases, campaigns and superseded designs
 - [native-app-platform.md](native-app-platform.md) — native application platform declarations.
 - [native-approval-delivery.md](native-approval-delivery.md) — pushing Private approvals to Native.
 - [device-approval-peer-metadata.md](device-approval-peer-metadata.md) — signed device-approval candidate metadata.
-- [portable-apps.md](portable-apps.md) — portable HTML applications.
+- [portable-apps.md](portable-apps.md) — downloaded HTML prerequisites for synced collections and historical v1 client notes.
 - [chatgpt-plugin.md](chatgpt-plugin.md) — ChatGPT and Codex plugin.
 - [claude-plugin.md](claude-plugin.md) — Claude plugin.
 - [mcp-gateway.md](mcp-gateway.md) — hosted MCP gateway.
