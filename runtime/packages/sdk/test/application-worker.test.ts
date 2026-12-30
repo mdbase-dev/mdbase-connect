@@ -7,7 +7,7 @@ import {ApplicationWorkerHost,applicationWorkerReplyProblem} from "../src/applic
 import {AppCloudCopyBootstrapError} from "../src/app-host/cloud-copy-bootstrap.js";
 import {AppCollectionSetupError} from "../src/app-host/collection-setup-journal.js";
 import {describeError} from "../src/describe-error.js";
-import {ApplicationWorkerReplyError} from "../src/application/worker-client.js";
+import {ApplicationWorkerClient,ApplicationWorkerReplyError} from "../src/application/worker-client.js";
 import * as WorkerSession from "../src/application/worker-session.js";
 import type {ApplicationWorkerSessionHost} from "../src/application/worker-session.js";
 import {APPLICATION_WORKER_PROTOCOL as schema,APPLICATION_WORKER_MAX_ID,APPLICATION_WORKER_MAX_SECRET_BYTES,ApplicationWorkerError,applicationWorkerRequest,applicationWorkerProblem,type ApplicationWorkerEvent,type ApplicationWorkerAction} from "../src/application/worker-protocol.js";
@@ -187,6 +187,29 @@ describe("private SDK Worker bounded lifecycle",()=>{
     expect(detach).toHaveBeenCalledOnce();
     await vi.waitFor(()=>expect(setForeground).toHaveBeenLastCalledWith(false));
     f.send(2,"refreshCollections");expect((await f.event("reply",2))[4]).toMatchObject({ok:true});
+  });
+  // A client's close drains its own request, so one that never got its turn needs an answer too (#2815).
+  it.each(["follower","leader"] as const)("a %s closing with a request still waiting its turn finishes its close",async closing=>{
+    const f=fixture(),held=deferred<void>(),entered=deferred<void>();await f.event("nativeSnapshot",0);
+    vi.spyOn(f.host.session,"start").mockImplementation(async()=>{entered.resolve();await held.promise;return f.host.session.getSnapshot();});
+    const refresh=vi.spyOn(f.host.session,"refreshCollectionList");
+    const connect=(port:MessagePort,binding:string)=>{const releaseWorker=vi.fn();
+      return{releaseWorker,client:new ApplicationWorkerClient(port,binding,{snapshot:()=>{},handoff:async()=>{},releaseWorker})};};
+    const channel=new MessageChannel(),fb="follower_binding_0001";f.host.attach(channel.port1,fb);
+    const follower=connect(channel.port2,fb),leader=connect(ports.at(-1)!,binding);
+    const [busy,waiting]=closing==="follower"?[leader,follower]:[follower,leader],signal=new AbortController().signal;
+    const internals=f.host as unknown as {queue:unknown[];stopping:Promise<void>|null};
+    try{
+      const running=busy.client.request("start",null,signal).catch(()=>{});await entered.promise;
+      const queued=expect(waiting.client.request("refreshCollections",null,signal)).rejects.toMatchObject({code:"application_worker_fenced"});
+      await vi.waitFor(()=>expect(internals.queue).toHaveLength(1));
+      const closed=waiting.client.close();await queued;
+      // Another tab's work never holds a follower's close. The leader's stops the Worker, which drains that work first.
+      if(closing==="leader"){await vi.waitFor(()=>expect(internals.stopping).not.toBeNull());held.resolve();}
+      await vi.waitFor(()=>expect(waiting.releaseWorker).toHaveBeenCalledOnce());await closed;
+      expect(refresh).not.toHaveBeenCalled();
+      if(closing==="follower"){held.resolve();await running;}
+    }finally{held.resolve();}
   });
   it("validates the unlock frame: canonical collection, secret kind and bounded bytes, keeping the caller's own byte array",()=>{
     const bytes=new TextEncoder().encode("correct horse battery staple");
