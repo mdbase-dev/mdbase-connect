@@ -1908,3 +1908,29 @@ impl<S: Store> Replica<S> {
         self.after_local_change()
     }
 }
+
+// Kept at the end of the file: inserting above would shift the panic locations
+// that end up in the app runtime WASM, and with them its SDK pin.
+impl<S: Store> Replica<S> {
+    /// [`Self::take_authenticated_log_calls`] for a hosted Worker, which sends calls
+    /// one at a time: a periodic snapshot's uploads wait until nothing else is
+    /// queued, then leave one per take (connect#1993). In queue order, a new
+    /// device's key grant (head, read, append) waited behind up to eight of them at
+    /// each step. The rest stay queued here, not in the host, so retiring the
+    /// session never answers an unsent upload and fails the build.
+    pub fn take_hosted_log_calls(
+        &mut self,
+        session: &super::AuthenticatedLogSession,
+    ) -> Result<Vec<(crate::log::LogCall, super::LogReplyScope)>, super::LogSessionError> {
+        let (mut uploads, mut calls): (Vec<_>, Vec<_>) = std::mem::take(&mut self.calls)
+            .into_iter()
+            .partition(|call| self.inflight.get(&call.id) == Some(&Inflight::SnapPut));
+        if calls.is_empty() && !uploads.is_empty() {
+            calls.push(uploads.remove(0));
+        }
+        self.calls = calls;
+        let taken = self.take_authenticated_log_calls(session);
+        self.calls.append(&mut uploads);
+        taken
+    }
+}

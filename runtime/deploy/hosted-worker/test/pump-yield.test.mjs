@@ -145,3 +145,50 @@ test("a single round longer than the budget is never cut, and its continuation f
   assert.equal(e.state.replies.length, ROUND, "nothing sent twice");
   assert.ok(t.alarm() > t.now() + 1_000, `then the ordinary poll (${t.alarm() - t.now()} ms)`);
 });
+
+/** The engine since connect#1993: `count` snapshot uploads leave one per round, once
+ * nothing else is queued, and an enrolled device's grant takes three calls in turn
+ * after the activation's refresh. The engine's own test of that order is
+ * `a_key_grant_does_not_wait_for_snapshot_uploads`. */
+function snapshotUploads(count, onGranted) {
+  const steps = ["head", "read", "append"];
+  const e = uploads(0);
+  const state = Object.assign(e.state, { sent: 0, uploaded: [], step: null });
+  return Object.assign(e, {
+    refresh() { if (state.enrolled && !state.granted) { state.granted = true; state.step = 0; } },
+    logCalls() {
+      if (state.step !== null) return [{ id: GRANT + state.step, frame: frame(steps[state.step]) }];
+      return state.sent < count ? [{ id: ++state.sent, frame: frame("put_object") }] : [];
+    },
+    logReply(id) {
+      if (id < GRANT) return void state.uploaded.push(id);
+      state.step = state.step + 1 < steps.length ? state.step + 1 : null;
+      if (state.step === null) onGranted();
+    },
+  });
+}
+
+test("a device that enrols during a snapshot's uploads gets its grant within a turn (connect#1993)", async (ctx) => {
+  let queuedAt = null, grantedAt = null, activations = [];
+  const e = snapshotUploads(200, () => { grantedAt = t.now(); });
+  const t = actor(ctx, () => {
+    // One open activates more than once, all while the alarm's pump is three uploads in.
+    if (e.state.uploaded.length === 2 && queuedAt === null) {
+      queuedAt = t.now();
+      e.state.enrolled = true;
+      activations = [activate(t.o), activate(t.o)];
+    }
+  });
+  t.o.engine = e;
+  t.o.ready = async () => e;
+  await t.o.alarm();
+  for (const activation of activations) assert.equal((await activation).status, 200);
+  assert.ok(e.state.uploaded.length < 50, "the snapshot was still uploading");
+  assert.ok(grantedAt - queuedAt <= TURN_MS + 3 * PUT_MS, `the rest of the running turn, then the grant's three calls (${grantedAt - queuedAt} ms)`);
+  for (let i = 0; i < 200 && e.state.uploaded.length < 200; i++) {
+    assert.ok(t.alarm() !== null && t.alarm() <= t.now() + 100, "the uploads continue at once");
+    t.fired();
+    await t.o.alarm();
+  }
+  assert.deepEqual(e.state.uploaded, Array.from({ length: 200 }, (_, i) => i + 1), "each upload once, in order");
+});

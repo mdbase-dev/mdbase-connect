@@ -354,8 +354,9 @@ export class PumpReport {
   /** The slowest call's wall time and LS method. */
   slowestMs = 0;
   slowestMethod: string | null = null;
-  /** The pump ended at a round boundary past its wall-time budget (`hooks.budgetMs`)
-   * with calls possibly still queued: the caller continues it at once. */
+  /** The pump ended at a round boundary past its wall-time budget (`hooks.budgetMs`),
+   * or out of rounds while uploading, with calls possibly still queued: the caller
+   * continues it at once. */
   yielded = false;
   /** True when the pump sent no work and nothing failed. */
   get quiet(): boolean { return this.work === 0 && this.failed === 0; }
@@ -378,7 +379,9 @@ export interface PumpHooks {
  * that round fails to the engine and the next round mints a fresh token, once:
  * a second refusal in the same pump ends it. Past `hooks.budgetMs` the pump stops
  * before taking another round from the engine, so no call is left half-sent and
- * the engine keeps the rest queued in order (`report.yielded`). */
+ * the engine keeps the rest queued in order (`report.yielded`). The engine hands out
+ * a snapshot's uploads one per round, after everything else (connect#1993), so fast
+ * ones can use up `maxRounds` first: that yields too. */
 export async function pumpLog(
   log: Fetcher,
   engine: Engine,
@@ -394,6 +397,7 @@ export async function pumpLog(
   let refreshed = false;
   const nonces = hooks.nonces ?? new SpareNonces();
   const began = Date.now();
+  let uploading = false;
   rounds: for (let i = 0; i < maxRounds; i++) {
     if (!fence()) return;
     if (i > 0 && hooks.budgetMs !== undefined && Date.now() - began >= hooks.budgetMs) {
@@ -429,6 +433,7 @@ export async function pumpLog(
       const method = hooks.report || timings ? methodOf(c.frame) : "";
       const outcome = await sendCall(log, engine, t, c, fence, stale, observeAppend, MAX_REPLY_BYTES, hooks.objectOrigins, nonces);
       note(timings, method, started);
+      uploading = method === "put_object" && outcome === "sent";
       if (hooks.report) {
         const report = hooks.report;
         const ms = Date.now() - started;
@@ -454,6 +459,7 @@ export async function pumpLog(
       }
     }
   }
+  if (hooks.report && uploading) hooks.report.yielded = true;
 }
 
 function refusedNonce(reply: Uint8Array): boolean {

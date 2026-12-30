@@ -92,6 +92,10 @@ fn world() -> FakeLogService {
 }
 
 fn world_with_device_order(reverse: bool) -> FakeLogService {
+    world_with_cp(reverse).0
+}
+
+fn world_with_cp(reverse: bool) -> (FakeLogService, TestControlPlane) {
     let svc = FakeLogService::new();
     let mut cp = TestControlPlane::new(COL);
     let mut devices = vec![
@@ -144,7 +148,7 @@ fn world_with_device_order(reverse: bool) -> FakeLogService {
             OWNER_DEV,
         );
     }
-    svc
+    (svc, cp)
 }
 
 struct Hosted {
@@ -1118,6 +1122,79 @@ fn hosted_snapshot_is_built_and_installed_in_a_cloud_copy() {
     h.pump();
     assert_eq!(h.r.stats.snapshots_installed, 1);
     assert_eq!(h.r.confirmed_records().unwrap(), records);
+}
+
+/// connect#1993: a new device's key grant takes three calls in turn (head, read,
+/// append), and the Worker sends calls one at a time. While a snapshot uploads,
+/// none of the three waits for its objects, and the build still completes.
+#[test]
+fn a_key_grant_does_not_wait_for_snapshot_uploads() {
+    const JOINING: B16 = B16([0x5e; 16]);
+    let (svc, mut cp) = world_with_cp(false);
+    let mut h = open(&svc, MemStore::new());
+    h.pump();
+    let app = h.session(G1);
+    for id in 1..=30 {
+        let mut note = create(id, &format!("{id}.md"), None);
+        let Op::Create(c) = &mut note.ops[0] else {
+            unreachable!()
+        };
+        c.document = Some(Text::Inline("x".repeat(400 << 10)));
+        let ticket = h.r.submit_logged(app, note).unwrap();
+        h.pump();
+        assert_eq!(h.ack(ticket).state, ReceiptState::Confirmed);
+    }
+    let endpoint = EndpointId(1);
+    let mut session = h.r.bind_authenticated_log(endpoint, COL).unwrap();
+    h.r.build_snapshot_now().unwrap();
+
+    // The Worker's pump: take a round, send it in order, take the next.
+    let mut sent: Vec<&'static str> = Vec::new();
+    let mut enrolled_at = None;
+    loop {
+        let round = h.r.take_hosted_log_calls(&session).unwrap();
+        if round.is_empty() {
+            break;
+        }
+        for (call, scope) in round {
+            sent.push(call.request.method());
+            let reply = h.log.call(call.request);
+            h.r.on_authenticated_log_reply(scope, |_, _| reply).unwrap();
+        }
+        let uploads = sent.iter().filter(|m| **m == "put_object").count();
+        if enrolled_at.is_none() && uploads >= 3 {
+            enrolled_at = Some(sent.len());
+            cp.enrol(
+                &svc,
+                TestDevice {
+                    device: JOINING,
+                    account: TEST_OWNER,
+                    kind: DeviceKind::Desktop,
+                },
+            );
+            // The new device's activation: a wake, then a fresh log session.
+            h.r.tick();
+            h.r.retire_authenticated_log(&session);
+            session = h.r.bind_authenticated_log(endpoint, COL).unwrap();
+        }
+    }
+    let after = &sent[enrolled_at.expect("the device enrolled during the uploads")..];
+    let grant = after.iter().position(|m| *m == "append").expect("granted");
+    assert!(
+        !after[..grant].contains(&"put_object"),
+        "calls before the grant: {:?}",
+        &after[..=grant]
+    );
+    assert!(h.r.policy.devices[&JOINING].keyed);
+    assert!(
+        after[grant..]
+            .iter()
+            .filter(|m| **m == "put_object")
+            .count()
+            >= 8,
+        "most of the snapshot was still to upload: {after:?}"
+    );
+    assert_eq!(h.r.stats.snapshots_built, 1, "the build survived the wake");
 }
 
 #[test]
