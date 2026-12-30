@@ -23,6 +23,7 @@
 //! `TypeDef::merge` keeps the declarations as written, and the catalog feeds
 //! them to the merge through `merge::MergeTypes`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::doc::{Document, RecordFormat};
@@ -1154,7 +1155,7 @@ fn is_field_path_segment(s: &str) -> bool {
 }
 
 /// One step of a parsed field reference (spec 07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FieldStep {
     /// An object key.
     Key(String),
@@ -1196,36 +1197,82 @@ pub fn parse_field_ref(reference: &str) -> Option<Vec<FieldStep>> {
 
 /// Every value a field reference selects in `root`.
 pub fn select<'a>(root: &'a Map, reference: &str) -> Vec<&'a Value> {
-    let Some(steps) = parse_field_ref(reference) else {
-        return Vec::new();
-    };
-    let mut cur: Vec<&Value> = Vec::new();
-    for (i, step) in steps.iter().enumerate() {
-        if i == 0 {
-            // The first step always names a top-level key.
-            let key = match step {
-                FieldStep::Key(k) => k.clone(),
-                FieldStep::Index(n) => n.to_string(),
-                FieldStep::Each => return Vec::new(),
-            };
-            cur.extend(root.get(&key));
-            continue;
-        }
-        let mut next = Vec::new();
-        for v in cur {
-            match (step, v) {
-                (FieldStep::Key(k), Value::Map(m)) => next.extend(m.get(k)),
-                (FieldStep::Index(n), Value::Map(m)) => next.extend(m.get(&n.to_string())),
-                (FieldStep::Index(n), Value::List(l)) => {
-                    next.extend(usize::try_from(*n).ok().and_then(|n| l.get(n)));
-                }
-                (FieldStep::Each, Value::List(l)) => next.extend(l.iter()),
-                _ => {}
-            }
-        }
-        cur = next;
+    let mut out = Vec::new();
+    if let Some(steps) = parse_field_ref(reference) {
+        locate(root, &steps, &mut |_, v| out.push(v));
     }
-    cur
+    out
+}
+
+/// Visit every value `steps` selects in `root`, in document order, with its
+/// exact place: object keys and list indices, never [`FieldStep::Each`].
+pub(crate) fn locate<'a>(
+    root: &'a Map,
+    steps: &[FieldStep],
+    visit: &mut dyn FnMut(&[Cow<'_, FieldStep>], &'a Value),
+) {
+    fn walk<'a, 's>(
+        value: &'a Value,
+        rest: &'s [FieldStep],
+        at: &mut Vec<Cow<'s, FieldStep>>,
+        visit: &mut dyn FnMut(&[Cow<'_, FieldStep>], &'a Value),
+    ) {
+        let Some((step, rest)) = rest.split_first() else {
+            visit(at, value);
+            return;
+        };
+        let mut enter = |place: Cow<'s, FieldStep>, next: Option<&'a Value>| {
+            if let Some(next) = next {
+                at.push(place);
+                walk(next, rest, at, visit);
+                at.pop();
+            }
+        };
+        match (step, value) {
+            (FieldStep::Key(k), Value::Map(m)) => enter(Cow::Borrowed(step), m.get(k)),
+            (FieldStep::Index(n), Value::Map(m)) => {
+                let key = n.to_string();
+                let next = m.get(&key);
+                enter(Cow::Owned(FieldStep::Key(key)), next);
+            }
+            (FieldStep::Index(n), Value::List(l)) => enter(
+                Cow::Borrowed(step),
+                usize::try_from(*n).ok().and_then(|n| l.get(n)),
+            ),
+            (FieldStep::Each, Value::List(l)) => {
+                for (i, item) in (0u64..).zip(l) {
+                    enter(Cow::Owned(FieldStep::Index(i)), Some(item));
+                }
+            }
+            _ => {}
+        }
+    }
+    // The first step always names a top-level key.
+    let Some((first, rest)) = steps.split_first() else {
+        return;
+    };
+    let first = match first {
+        FieldStep::Key(_) => Cow::Borrowed(first),
+        FieldStep::Index(n) => Cow::Owned(FieldStep::Key(n.to_string())),
+        FieldStep::Each => return,
+    };
+    if let FieldStep::Key(key) = first.as_ref()
+        && let Some(value) = root.get(key)
+    {
+        walk(value, rest, &mut vec![first.clone()], visit);
+    }
+}
+
+/// The JSON Pointer of a field reference's steps (`/-` for every item).
+pub(crate) fn steps_pointer(steps: &[FieldStep]) -> String {
+    steps
+        .iter()
+        .map(|s| match s {
+            FieldStep::Key(k) => format!("/{}", k.replace('~', "~0").replace('/', "~1")),
+            FieldStep::Index(n) => format!("/{n}"),
+            FieldStep::Each => "/-".to_string(),
+        })
+        .collect()
 }
 
 /// The single value a field reference selects, if exactly one.

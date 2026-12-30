@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use crate::ids::RecordId;
 use crate::state::StateView;
-use crate::types::Catalog;
+use crate::types::{Catalog, parse_field_ref, steps_pointer};
 use crate::value::Value;
 
 /// Diagnostic severity.
@@ -263,29 +263,29 @@ pub fn cross_record_issues(state: &dyn StateView, id: crate::ids::RecordId) -> V
             )),
         );
     }
-    // Declared link rules, by top-level field.
+    // Declared link rules, by the field name their links carry.
     let mut rules: Vec<(String, &crate::types::LinkField)> = Vec::new();
     for t in types.iter().filter_map(|n| catalog.type_named(n)) {
         for (sel, rule) in &t.link_fields {
-            let field = sel
-                .trim_start_matches('/')
-                .trim_end_matches("[]")
-                .to_owned();
-            rules.push((field, rule));
+            if let Some(steps) = parse_field_ref(sel) {
+                rules.push((links::link_field_name(sel, &steps), rule));
+            }
         }
     }
     let values = catalog.record_values(&rec.path, &types, fm);
     let mut all = links::frontmatter_links(&catalog, &types, &values);
     all.extend(links::parse_body(doc.body()));
     for l in &all {
-        let field = l.field.as_ref().map(|(f, _)| f.clone());
-        let at = |i: Issue| match &field {
-            Some(f) => i.at(format!("/{f}")),
+        let at = |i: Issue| match &l.field {
+            // A top-level list reports the field, a nested link its exact place.
+            Some(p) if p.is_nested() => i.at(steps_pointer(&p.at)),
+            Some(p) => i.at(steps_pointer(&p.at[..1])),
             None => i,
         };
-        let rule = field
+        let rule = l
+            .field
             .as_ref()
-            .and_then(|f| rules.iter().find(|(rf, _)| rf == f).map(|(_, r)| *r));
+            .and_then(|p| rules.iter().find(|(rf, _)| *rf == p.field).map(|(_, r)| *r));
         match links::resolve(l, &rec.path, state) {
             Resolution::Ambiguous(c) => out.push(at(Issue::new(
                 "ambiguous_link",

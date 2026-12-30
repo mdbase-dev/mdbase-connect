@@ -64,7 +64,7 @@ pub fn resolve_link(group: Group<'_>, input: &Value) -> Result<Value, Unsupporte
     let types = catalog.membership(&rec.path, doc.frontmatter()).types;
     let link = links::frontmatter_links(&catalog, &types, doc.frontmatter())
         .into_iter()
-        .find(|l| l.field.as_ref().is_some_and(|(f, _)| f == field));
+        .find(|l| l.field.as_ref().is_some_and(|p| p.field == field));
     let Some(link) = link else {
         return Ok(json!({"valid": true, "resolved": null, "diagnostics": []}));
     };
@@ -174,10 +174,8 @@ pub fn validate(group: Group<'_>, input: &Value) -> Result<Value, Unsupported> {
     let types = catalog.membership(&rec.path, doc.frontmatter()).types;
     let mut resolved = Map::new();
     for l in links::frontmatter_links(&catalog, &types, doc.frontmatter()) {
-        if let (Some((field, _)), Some(t)) =
-            (&l.field, links::resolve(&l, &rec.path, &state).target())
-        {
-            resolved.insert(field.clone(), path_of(&state, &t));
+        if let (Some(place), Some(t)) = (&l.field, links::resolve(&l, &rec.path, &state).target()) {
+            resolved.insert(place.field.clone(), path_of(&state, &t));
         }
     }
     let mut out = json!({"valid": valid, "issues": list, "diagnostics": list, "types": types, "resolved_links": resolved});

@@ -36,7 +36,7 @@ pub struct SemInfo {
 }
 
 /// The semantics version this build plans under.
-pub const SEM: Sem = Sem { major: 1, minor: 3 };
+pub const SEM: Sem = Sem { major: 1, minor: 4 };
 
 /// Every semantics version this crate has shipped, oldest first. Only the last
 /// row has a planner; the rest are kept for diagnostics.
@@ -59,6 +59,14 @@ pub const SEMANTICS: &[SemInfo] = &[
         spec: "0.3.0-rc.6",
         tzdb: Some(crate::cel::time::tzdb::RELEASE),
     },
+    SemInfo {
+        sem: Sem { major: 1, minor: 3 },
+        spec: "0.3.0",
+        tzdb: Some(crate::cel::time::tzdb::RELEASE),
+    },
+    // Links declared below a top-level field (`cards[].record`) are links, so
+    // a rename rewrites them. Entries record the rewritten documents, so this
+    // interleaves safely with writers that leave them alone.
     SemInfo {
         sem: SEM,
         spec: "0.3.0",

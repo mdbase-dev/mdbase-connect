@@ -9,7 +9,7 @@
 use super::{RejectCode, Rejection};
 use crate::contracts::{Contract, Implementation, Version};
 use crate::ids::Hash;
-use crate::types::{Catalog, FieldStep, parse_field_ref, select_one};
+use crate::types::{Catalog, FieldStep, parse_field_ref, select_one, steps_pointer};
 use crate::validate::Issue;
 use crate::value::{Map, Value};
 
@@ -197,17 +197,6 @@ fn same_ref(a: &[FieldStep], b: &[FieldStep]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_step(x, y))
 }
 
-fn pointer(steps: &[FieldStep]) -> String {
-    steps
-        .iter()
-        .map(|s| match s {
-            FieldStep::Key(k) => format!("/{}", k.replace('~', "~0").replace('/', "~1")),
-            FieldStep::Index(n) => format!("/{n}"),
-            FieldStep::Each => "/-".to_string(),
-        })
-        .collect()
-}
-
 /// The first value in `value` (at `at`) no mapped contract field covers.
 fn first_unmapped(
     value: &Value,
@@ -241,7 +230,7 @@ fn first_unmapped(
             None
         }
         _ if at.is_empty() => None,
-        _ => Some(pointer(at)),
+        _ => Some(steps_pointer(at)),
     }
 }
 

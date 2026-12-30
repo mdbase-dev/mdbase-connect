@@ -1808,7 +1808,8 @@ pub type MetaPut = (String, Option<Vec<u8>>);
 ///
 /// 2: unique index entries for every field a `unique` rule names, with
 /// canonical value keys.
-pub const DERIVED_DATA_VERSION: u64 = 2;
+/// 3: link index entries for links declared below a top-level field.
+pub const DERIVED_DATA_VERSION: u64 = 3;
 
 /// Meta keys the replica uses. Stores treat values as opaque bytes.
 pub mod meta_keys {

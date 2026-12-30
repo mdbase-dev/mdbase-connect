@@ -1,8 +1,22 @@
 # Spec notes: gaps and interpretations
 
+## Semantics 1.4: nested link declarations
+
+`collection.links` keys are field references (Chapter 07), so `cards[].record`
+and `blockedBy[].uid` declare links as much as `assignee` does. Up to 1.3 the
+core looked the whole key up as a top-level name and ignored nested ones. They
+now take part in `file.links`, backlinks, `validate_exists`, `target_type`,
+queries and rename rewriting. Undeclared nested wikilinks are still not links
+(Chapter 08). Results name the declared reference as the `field`; a validation
+issue gives the exact JSON Pointer.
+
+Minor bump: entries carry the rewritten documents and replicas apply them as
+recorded. A 1.3 writer that renames a record leaves nested links to it alone,
+as it did before. The link index is rebuilt once (derived data version 3).
+
 ## Stable 0.3.0 and semantics 1.3
 
-The current registry entry implements mdbase 0.3.0, with fixtures pinned to
+The 1.3 registry entry implements mdbase 0.3.0, with fixtures pinned to
 `mdbase-dev/mdbase-spec` merge commit
 `0f10c9eed906adf8312a33e91baa6e51744f6a03` (PR #69). See
 [the conformance audit](spec-0.3.0-conformance.md) for measured coverage and

@@ -136,7 +136,7 @@ fn aliases_and_full_history_are_retained() {
 
 #[test]
 fn semantics_registry_names_the_embedded_release() {
-    assert_eq!(SEM, Sem { major: 1, minor: 3 });
+    assert_eq!(SEM, Sem { major: 1, minor: 4 });
     assert_eq!(SEMANTICS[2].sem, Sem { major: 1, minor: 2 });
     assert_eq!(SEMANTICS[1].sem, Sem { major: 1, minor: 1 });
     assert_eq!(SEMANTICS[0].sem, Sem { major: 1, minor: 0 });
