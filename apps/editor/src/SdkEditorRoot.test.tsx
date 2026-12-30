@@ -952,16 +952,29 @@ it("handles the refused conflict choice when the replica holds the record", asyn
   expect(replica.allRecords.find(record => record.id === id)?.body).toBe("Original");
 });
 
+/**
+ * Starts a save and holds it while it reads the note. The edit's automatic save
+ * is the same flush on a 650 ms timer, and a flush made while it runs joins it:
+ * on a slow machine it may already be past its read, so that read could never
+ * be held (#2756). Letting it end first cancels the timer, so the save started
+ * here is the one that reads.
+ */
+async function saveCheckingNote({ client, session }: Pick<Awaited<ReturnType<typeof opened>>, "client" | "session">) {
+  await session.flush();
+  const gate = deferred<void>();
+  const read = client.get.bind(client);
+  const get = vi.spyOn(client, "get").mockImplementationOnce(async (...args) => { await gate.promise; return read(...args); });
+  const saving = session.flush();
+  await waitFor(() => expect(get).toHaveBeenCalledOnce());
+  return { gate, saving };
+}
+
 it.each(["Keep my edits", "Use latest"])("applies %s once an automatic save that is still checking the note ends", async (choice) => {
   const { replica, id, body, client, session } = await opened();
   fireEvent.change(body, { target: { value: "My draft" } });
   act(() => { replica.editElsewhere(id, { body: "Peer" }); });
   const choose = await screen.findByRole("button", { name: choice });
-  const gate = deferred<void>();
-  const read = client.get.bind(client);
-  const get = vi.spyOn(client, "get").mockImplementationOnce(async (...args) => { await gate.promise; return read(...args); });
-  const saving = session.flush();
-  await waitFor(() => expect(get).toHaveBeenCalled());
+  const { gate, saving } = await saveCheckingNote({ client, session });
   fireEvent.click(choose);
   expect(screen.queryByText("Check whether this change went through before trying again.")).toBeNull();
   await act(async () => { gate.resolve(); await saving; });
@@ -975,11 +988,7 @@ it("explains a protected edit when the choice was made during an automatic save"
   fireEvent.change(body, { target: { value: "My draft" } });
   act(() => { replica.hold(id); });
   const choose = await screen.findByRole("button", { name: "Keep my edits" });
-  const gate = deferred<void>();
-  const read = client.get.bind(client);
-  const get = vi.spyOn(client, "get").mockImplementationOnce(async (...args) => { await gate.promise; return read(...args); });
-  const saving = session.flush();
-  await waitFor(() => expect(get).toHaveBeenCalled());
+  const { gate, saving } = await saveCheckingNote({ client, session });
   fireEvent.click(choose);
   await act(async () => { gate.resolve(); await saving; });
   expect(await screen.findByText("Resolve this note's protected edit before changing it.")).toBeVisible();
