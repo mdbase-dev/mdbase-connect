@@ -363,6 +363,7 @@ pub(crate) async fn run(
                 type_name,
                 fields: fields_arg(fields.as_deref())?,
                 body: body.read()?,
+                document: None,
             };
             submit(&target, profile, json, vec![op], write.dry_run).await
         }
@@ -914,6 +915,27 @@ enum WriteOp {
         #[serde(default)]
         fields: Map<String, Value>,
         body: Option<String>,
+        /// The whole file, instead of `fields` and `body`.
+        document: Option<String>,
+    },
+    /// Give a record exactly this text.
+    Document {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+    },
+    /// Write a type, contract or settings file.
+    ResourcePut {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+        #[serde(default)]
+        must_not_exist: bool,
+    },
+    /// Take a type or contract file away.
+    ResourceDelete {
+        path: String,
+        if_revision: Option<String>,
     },
     Update {
         path: String,
@@ -1026,7 +1048,8 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
-    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true).await?;
+    let (receipt, planned) =
+        submit_on(&mut t, ops, dry_run, true, include(false, false, true)).await?;
     report(receipt, &planned, json, dry_run)
 }
 
@@ -1037,6 +1060,7 @@ async fn submit_on(
     ops: Vec<WriteOp>,
     dry_run: bool,
     in_files: bool,
+    show: Include,
 ) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
     let mut wire_ops = Vec::with_capacity(ops.len());
@@ -1048,6 +1072,7 @@ async fn submit_on(
                 type_name,
                 fields,
                 body,
+                document,
             } => {
                 let id = B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy));
                 planned.push(Planned {
@@ -1060,9 +1085,61 @@ async fn submit_on(
                     id,
                     path,
                     type_name,
-                    frontmatter: Some(wire_map(&fields)),
+                    frontmatter: document.is_none().then(|| wire_map(&fields)),
                     body: body.map(Text::Inline),
-                    document: None,
+                    document: document.map(Text::Inline),
+                }));
+            }
+            WriteOp::Document {
+                path,
+                document,
+                if_revision,
+            } => {
+                let was: RecordView = decode(
+                    &t.call(
+                        Method::Get,
+                        params(vec![
+                            Cbor::Text(path.clone()),
+                            include(false, true, false).to_cbor(),
+                        ]),
+                    )
+                    .await?,
+                )?;
+                planned.push(Planned {
+                    verb: ("updated", "update"),
+                    id: was.id,
+                    path: Some(path),
+                    to: None,
+                });
+                let at = |doc| intent::DocVersion {
+                    path: was.path.clone(),
+                    doc: Text::Inline(doc),
+                };
+                wire_ops.push(intent::Op::Document(intent::Document {
+                    id: was.id,
+                    base: was.document.clone().map(at),
+                    new: Some(at(document)),
+                    if_revision: match if_revision {
+                        Some(r) => revision(Some(r))?,
+                        None => Some(was.revision),
+                    },
+                }));
+            }
+            WriteOp::ResourcePut {
+                path,
+                document,
+                if_revision,
+                must_not_exist,
+            } => wire_ops.push(intent::Op::ResourcePut(intent::ResourcePut {
+                path,
+                doc: Text::Inline(document),
+                base_revision: revision(if_revision)?,
+                must_not_exist: must_not_exist.then_some(true),
+            })),
+            WriteOp::ResourceDelete { path, if_revision } => {
+                wire_ops.push(intent::Op::ResourceDelete(intent::ResourceDelete {
+                    path,
+                    base_revision: revision(if_revision)?,
                 }));
             }
             WriteOp::Update {
@@ -1143,7 +1220,7 @@ async fn submit_on(
         allow_partial: None,
         mutation_ids: None,
         dry_run: dry_run.then_some(true),
-        include: Some(include(false, false, true)),
+        include: Some(show),
         wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {

@@ -39,8 +39,13 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
-    /// Every record with its text.
-    Load,
+    /// Every record, with its text unless `text` is false.
+    Load {
+        #[serde(default = "yes")]
+        text: bool,
+    },
+    /// Nothing. What changed before it has been said by the time it is answered.
+    Sync,
     /// Every type, contract and settings file with its text.
     Definitions,
     Read {
@@ -50,6 +55,7 @@ enum Op {
     ReadMany {
         paths: Vec<String>,
     },
+    /// Every record that matches, with the values asked for.
     Query {
         query: Value,
     },
@@ -61,7 +67,11 @@ enum Op {
         #[serde(default)]
         soon: bool,
     },
-    Validate,
+    /// Every record, or only the ones named.
+    Validate {
+        #[serde(default)]
+        paths: Option<Vec<String>>,
+    },
     Backlinks {
         path: String,
     },
@@ -95,7 +105,8 @@ fn error_json(e: ClientError) -> Value {
 
 fn full(r: &RecordView) -> Value {
     let mut v = record_json(r);
-    if let Some(e) = &r.effective {
+    // Left out when it is the same as `frontmatter`.
+    if let Some(e) = r.effective.as_ref().filter(|e| **e != r.frontmatter) {
         v["effective"] = map_json(e);
     }
     if let Some(at) = r.mtime {
@@ -104,14 +115,13 @@ fn full(r: &RecordView) -> Value {
     v
 }
 
-fn everything(document: bool, diagnostics: bool) -> Cbor {
+fn everything(document: bool, diagnostics: bool) -> Include {
     Include {
         effective: Some(true),
         body: Some(false),
         document: Some(document),
         diagnostics: Some(diagnostics),
     }
-    .to_cbor()
 }
 
 fn stale(e: &ClientError) -> bool {
@@ -121,7 +131,7 @@ fn stale(e: &ClientError) -> bool {
 pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, ClientError> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started = std::time::Instant::now();
-    let mut t = open(target, profile).await?;
+    let (mut t, mut stand_in) = take(target, profile).await?;
     // Started before the first answer, so a change made after `ready` is always seen.
     let watcher = match &t {
         Transport::InProcess { folder, .. } => {
@@ -152,10 +162,13 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
     let mut cursor = None;
     changes(&mut t, &mut cursor).await?;
     let mut told = trouble(&mut t);
+    let mut shape = definitions(&mut t).await?;
+    let mut looked = std::time::Instant::now();
     say(&json!({
         "trouble": told,
         "event": "ready",
         "daemon": watcher.is_none(),
+        "stand_in": stand_in.is_some(),
         "ms": started.elapsed().as_millis() as u64,
     }))?;
     loop {
@@ -192,7 +205,24 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             }
             _ => {}
         }
-        if let Some(event) = changes(&mut t, &mut cursor).await? {
+        let moved = changes(&mut t, &mut cursor).await?;
+        if moved.is_some() || looked.elapsed() >= IDLE {
+            looked = std::time::Instant::now();
+            let now = definitions(&mut t).await?;
+            if now != shape {
+                shape = now;
+                say(&json!({"event": "definitions"}))?;
+            }
+            if let Some(s) = &mut stand_in
+                && s.wanted(profile).await
+            {
+                drop(t);
+                s.hand_back(profile).await;
+                say(&json!({"event": "handed_back"}))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+        if let Some(event) = moved {
             say(&event)?;
         }
         let now = trouble(&mut t);
@@ -201,6 +231,178 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             told = now;
         }
     }
+}
+
+/// A registered folder the daemon isn't serving: it is off, or the collection is paused.
+/// This process holds it meanwhile, and lets go as soon as the daemon wants it.
+struct StandIn {
+    id: String,
+    was: Option<(CollectionState, Option<String>)>,
+}
+
+/// Open the folder, in the daemon's place when it is the daemon's and not being served.
+async fn take(
+    target: &Target,
+    profile: &Profile,
+) -> Result<(Transport, Option<StandIn>), ClientError> {
+    let refused = match open(target, profile).await {
+        Ok(t) => return Ok((t, None)),
+        Err(e) => e,
+    };
+    let Some(root) = target
+        .root
+        .as_ref()
+        .and_then(|r| std::fs::canonicalize(r).ok())
+    else {
+        return Err(refused);
+    };
+    let registry = Registry::load(&profile.registry_file())
+        .map_err(|e| ControlError::internal(format!("collection registry: {e}")))?;
+    let Some(entry) = registry.collections.iter().find(|e| e.root == root) else {
+        return Err(refused);
+    };
+    let mut s = StandIn {
+        id: entry.id.clone(),
+        was: None,
+    };
+    s.was = match s.status(profile).await {
+        Ok(was) => was,
+        Err(ClientError::NotRunning) => None,
+        Err(_) => return Err(refused),
+    };
+    if s.was.as_ref().is_some_and(|w| w.0.is_serving()) {
+        return Err(refused);
+    }
+    // The daemon's own refusal says more than that the folder is taken.
+    let t = in_process(&root).map_err(|_| refused)?;
+    Ok((t, Some(s)))
+}
+
+impl StandIn {
+    async fn status(
+        &self,
+        profile: &Profile,
+    ) -> Result<Option<(CollectionState, Option<String>)>, ClientError> {
+        Ok(crate::cli::collections(profile)
+            .await?
+            .into_iter()
+            .find(|c| c.id == self.id)
+            .map(|c| (c.state, c.reason)))
+    }
+
+    /// Whether the daemon has started on the folder since this process took it.
+    async fn wanted(&mut self, profile: &Profile) -> bool {
+        let Ok(now) = self.status(profile).await else {
+            self.was = None;
+            return false;
+        };
+        let wanted = now != self.was
+            && now.as_ref().is_some_and(|(state, reason)| {
+                state.is_serving()
+                    || *state == CollectionState::Opening
+                    || reason.as_deref() == Some("open_failed")
+            });
+        self.was = now;
+        wanted
+    }
+
+    /// The folder is free again. A daemon that found it taken doesn't try twice by itself.
+    async fn hand_back(&self, profile: &Profile) {
+        for _ in 0..100 {
+            match self.status(profile).await {
+                Ok(Some((CollectionState::Opening, _))) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Ok(Some((CollectionState::Failed, Some(r)))) if r == "open_failed" => {
+                    let _ = crate::cli::call(
+                        profile,
+                        crate::control::Method::COLLECTION_RESUME,
+                        json!({"collection": self.id}),
+                    )
+                    .await;
+                    return;
+                }
+                _ => return,
+            }
+        }
+    }
+}
+
+/// Which definition files there are and what they say, as one comparable list.
+async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientError> {
+    let mut out = Vec::new();
+    let mut cursor = None;
+    loop {
+        let mut p = vec![(Cbor::Uint(3), Cbor::Uint(128))];
+        if let Some(c) = cursor {
+            p.insert(0, (Cbor::Uint(2), Cbor::Text(c)));
+        }
+        let r = t.call(Method::ListResources, Cbor::Map(p)).await?;
+        if let Some(Cbor::Array(rows)) = field(&r, 0) {
+            out.extend(rows.iter().map(|x| {
+                (
+                    text(x, 0).unwrap_or_default(),
+                    field(x, 1).cloned().unwrap_or(Cbor::Null),
+                )
+            }));
+        }
+        cursor = text(&r, 2);
+        if cursor.is_none() {
+            return Ok(out);
+        }
+    }
+}
+
+/// Every record a query matches, a page at a time.
+async fn pages(
+    t: &mut Transport,
+    id: u64,
+    mut query: Value,
+    show: &Include,
+    row: fn(&RecordView) -> Value,
+) -> Result<Value, ClientError> {
+    let whole = query.get("limit").is_none();
+    if whole {
+        query["limit"] = json!(1000);
+    }
+    let mut total = 0usize;
+    loop {
+        let r: QueryResult = decode(
+            &t.call(
+                Method::Query,
+                params(vec![to_wire(&query).to_cbor(), show.to_cbor()]),
+            )
+            .await?,
+        )?;
+        total += r.records.len();
+        say(&json!({"id": id, "part": r.records.iter().map(row).collect::<Vec<_>>()}))?;
+        match r.cursor {
+            Some(c) if whole => query["cursor"] = c.into(),
+            _ => {
+                return Ok(json!({
+                    "total": r.total_count.unwrap_or(total as u64),
+                    "more": r.has_more.unwrap_or(false),
+                }));
+            }
+        }
+    }
+}
+
+/// The same, from the start again when a change ends its cursor.
+async fn all_pages(
+    t: &mut Transport,
+    id: u64,
+    query: Value,
+    show: Include,
+    row: fn(&RecordView) -> Value,
+) -> Result<Value, ClientError> {
+    for _ in 0..RESTARTS {
+        match pages(t, id, query.clone(), &show, row).await {
+            Err(e) if stale(&e) => say(&json!({"id": id, "again": true}))?,
+            r => return r,
+        }
+    }
+    Err(ControlError::unavailable("busy", "the collection kept changing").into())
 }
 
 /// Take in what is known to have changed on disk. The store hands out a large scan in
@@ -289,15 +491,8 @@ async fn changes(
 
 async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError> {
     match op {
-        Op::Load => {
-            for _ in 0..RESTARTS {
-                match load(t, id).await {
-                    Err(e) if stale(&e) => say(&json!({"id": id, "again": true}))?,
-                    r => return r,
-                }
-            }
-            Err(ControlError::unavailable("busy", "the collection kept changing").into())
-        }
+        Op::Load { text } => all_pages(t, id, json!({}), everything(text, false), full).await,
+        Op::Sync => Ok(Value::Null),
         Op::Definitions => {
             let mut out = Vec::new();
             let mut cursor = None;
@@ -326,47 +521,59 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
             let view: RecordView = decode(
                 &t.call(
                     Method::Get,
-                    params(vec![Cbor::Text(path), everything(true, true)]),
+                    params(vec![Cbor::Text(path), everything(true, true).to_cbor()]),
                 )
                 .await?,
             )?;
             Ok(full(&view))
         }
         Op::ReadMany { paths } => {
+            let query = json!({
+                "where": format!("file.path in {}", json!(paths)),
+            });
+            all_pages(t, id, query, everything(true, false), full).await
+        }
+        Op::Query { query } => {
+            let show = include(false, false, false);
+            all_pages(t, id, query, show, |r| {
+                json!({
+                    "path": r.path,
+                    "types": r.types,
+                    "values": r.values.as_ref().map(map_json),
+                })
+            })
+            .await
+        }
+        Op::Write { ops, dry_run, soon } => {
+            let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, true)).await?;
+            Ok(json!({
+                "published": receipt.published != Some(PublishState::NotPublished),
+                "records": receipt.records.unwrap_or_default().iter().map(full).collect::<Vec<_>>(),
+            }))
+        }
+        Op::Validate { paths: Some(paths) } => {
             let mut out = Vec::new();
-            for path in paths {
-                let p = params(vec![Cbor::Text(path), everything(true, false)]);
-                match t.call(Method::Get, p).await {
-                    Ok(c) => out.push(full(&decode(&c)?)),
-                    Err(ClientError::Remote(e)) if e.code == "not_found" => {}
-                    Err(e) => return Err(e),
+            for some in paths.chunks(VALIDATE_TARGETS) {
+                // One that has gone would refuse them all, so then each is asked by itself.
+                let all = some.iter().cloned().map(Cbor::Text).collect();
+                match t
+                    .call(Method::Validate, params(vec![Cbor::Array(all)]))
+                    .await
+                {
+                    Ok(r) => out.extend(rows_of(r)?.iter().flat_map(located)),
+                    Err(_) => {
+                        for p in some {
+                            let one = Cbor::Array(vec![Cbor::Text(p.clone())]);
+                            if let Ok(r) = t.call(Method::Validate, params(vec![one])).await {
+                                out.extend(rows_of(r)?.iter().flat_map(located));
+                            }
+                        }
+                    }
                 }
             }
             Ok(out.into())
         }
-        Op::Query { query } => {
-            let r: QueryResult = decode(
-                &t.call(
-                    Method::Query,
-                    params(vec![
-                        to_wire(&query).to_cbor(),
-                        include(false, false, false).to_cbor(),
-                    ]),
-                )
-                .await?,
-            )?;
-            let mut v = query_result_json(&r);
-            v["cursor"] = json!(r.cursor);
-            Ok(v)
-        }
-        Op::Write { ops, dry_run, soon } => {
-            let (receipt, _) = submit_on(t, ops, dry_run, !soon).await?;
-            Ok(json!({
-                "published": receipt.published != Some(PublishState::NotPublished),
-                "records": records_json(&receipt.records.unwrap_or_default()),
-            }))
-        }
-        Op::Validate => {
+        Op::Validate { paths: None } => {
             let mut after = Vec::new();
             let mut checked = 0usize;
             loop {
@@ -378,11 +585,7 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
                 };
                 let rows = rows_of(t.call(Method::Validate, p).await?)?;
                 checked += rows.len();
-                let issues: Vec<Value> = validation(&rows)?
-                    .iter()
-                    .filter(|r| !r.issues.is_empty())
-                    .map(ValidatedRecord::to_json)
-                    .collect();
+                let issues: Vec<Value> = rows.iter().flat_map(located).collect();
                 if !issues.is_empty() {
                     say(&json!({"id": id, "part": issues}))?;
                 }
@@ -425,24 +628,22 @@ fn params_at(key: u64, v: Cbor) -> Cbor {
     Cbor::Map(vec![(Cbor::Uint(key), v)])
 }
 
-async fn load(t: &mut Transport, id: u64) -> Result<Value, ClientError> {
-    let mut query = json!({"limit": 1000});
-    let mut total = 0usize;
-    loop {
-        let r: QueryResult = decode(
-            &t.call(
-                Method::Query,
-                params(vec![to_wire(&query).to_cbor(), everything(true, false)]),
-            )
-            .await?,
-        )?;
-        total += r.records.len();
-        say(&json!({"id": id, "part": r.records.iter().map(full).collect::<Vec<_>>()}))?;
-        match r.cursor {
-            Some(c) => query["cursor"] = c.into(),
-            None => return Ok(json!({"total": total})),
-        }
-    }
+/// The issues of one validated record, each with where it is.
+fn located(row: &Cbor) -> Vec<Value> {
+    let path = text(row, 2).unwrap_or_default();
+    let Some(Cbor::Array(issues)) = field(row, 1) else {
+        return Vec::new();
+    };
+    issues
+        .iter()
+        .filter_map(|c| {
+            let mut v = issue_json(&decode::<Issue>(c).ok()?);
+            v["path"] = path.clone().into();
+            v["field"] = json!(text(c, 4));
+            v["type"] = json!(text(c, 5));
+            Some(v)
+        })
+        .collect()
 }
 
 /// Run one view of a `.base` file (`app_bases_execute_v1`).
