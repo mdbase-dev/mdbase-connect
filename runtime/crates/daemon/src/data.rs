@@ -29,6 +29,7 @@ use mdbn_wire::client::{
 use mdbn_wire::common::{B16, B32, DataMap, Text, Value as WireValue, Version};
 use mdbn_wire::intent::{self, ConflictMode};
 use mdbn_wire::render::hex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -415,8 +416,7 @@ pub(crate) async fn run(
             request,
             dry_run,
         } => {
-            let request: BatchRequest = serde_json::from_value(read_json(&request)?)
-                .map_err(|e| ControlError::invalid("invalid_request", format!("request: {e}")))?;
+            let request: BatchRequest = read_json(&request)?;
             if request.ops.is_empty() {
                 return Err(
                     ControlError::invalid("invalid_request", "the request has no ops").into(),
@@ -1359,9 +1359,17 @@ fn query_json(
     Value::Object(q)
 }
 
-fn read_json(file: &Path) -> Result<Value, ControlError> {
-    serde_json::from_str(&read_text(file)?)
-        .map_err(|e| ControlError::invalid("invalid_json", format!("request: {e}")))
+/// Reads a request straight into its type: going by way of a [`Value`] would sort
+/// the properties it gives.
+fn read_json<T: DeserializeOwned>(file: &Path) -> Result<T, ControlError> {
+    serde_json::from_str(&read_text(file)?).map_err(|e| {
+        let code = if e.is_data() {
+            "invalid_request"
+        } else {
+            "invalid_json"
+        };
+        ControlError::invalid(code, format!("request: {e}"))
+    })
 }
 
 /// A file's text, or stdin's for `-`.
