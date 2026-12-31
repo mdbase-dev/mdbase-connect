@@ -22,6 +22,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/desktop-release.yml"
+      - "config/desktop-audience.json"
       - "scripts/ci/desktop-test-plan.mjs"
       - "scripts/continuous-desktop-release.mjs"
       - "scripts/desktop-rollout.mjs"
@@ -507,8 +508,15 @@ jobs:
               rpm="$(find apps/desktop/out/make -type f -name '*.rpm' -print -quit)"
               test -n "$deb"
               test -n "$rpm"
-              cp "$deb" \
-                "release-artifacts/mdbase-connect-${{ steps.version.outputs.value }}-linux-${{ matrix.arch }}.deb"
+              # Existing install-linux.sh discovers the newest mdbase-connect-*.deb
+              # without reading update metadata. Keep exclusive packages out of it.
+              prefix=mdbase-connect
+              if [[ "$(node -p "require('./config/desktop-audience.json').audience")" == early-access ]]; then
+                prefix=mdbase-early
+              fi
+              package="$prefix-${{ steps.version.outputs.value }}-linux-${{ matrix.arch }}.deb"
+              cp "$deb" "release-artifacts/$package"
+              echo "LINUX_PACKAGE=$package" >> "$GITHUB_ENV"
               cp "$rpm" \
                 "release-artifacts/mdbase-connect-${{ steps.version.outputs.value }}-linux-${{ matrix.arch }}.rpm"
             fi
@@ -604,7 +612,8 @@ jobs:
             fi
           elif [ "${{ matrix.platform }}" = "windows" ]; then
             # Packaging is not proof that the Store listing is live.
-            if [ "$WINDOWS_STORE_MODE" = "store" ] && [ "$WINDOWS_STORE_LIVE" = "true" ]; then
+            if [ "$WINDOWS_STORE_MODE" = "store" ] && [ "$WINDOWS_STORE_LIVE" = "true" ] &&
+              [ "$(node -p "require('./config/desktop-audience.json').audience")" = everyone ]; then
               arguments+=(
                 --mode store
                 --action-url "https://apps.microsoft.com/detail/$WINDOWS_STORE_PRODUCT_ID"
@@ -621,7 +630,7 @@ jobs:
             arguments+=(
               --mode manual
               --action-url '$RELEASE_URL'
-              --artifact "mdbase-connect-${{ steps.version.outputs.value }}-linux-${{ matrix.arch }}.deb"
+              --artifact "$LINUX_PACKAGE"
               --artifact "mdbase-connect-${{ steps.version.outputs.value }}-linux-${{ matrix.arch }}.rpm"
             )
           fi
@@ -664,6 +673,8 @@ jobs:
       needs.build.result == 'success' && needs.headless-package-smoke.result == 'success' &&
       needs.cross-platform-release-tests.result == 'success' && needs.windows-package-smoke.result == 'success' }}
     name: Publish GitHub release
+    outputs:
+      audience: ${{ steps.bootstrap.outputs.audience }}
     needs: [build, headless-package-smoke, cross-platform-release-tests, windows-package-smoke]
     runs-on: ubuntu-24.04
     environment: desktop-release
@@ -699,6 +710,7 @@ jobs:
           token: ${{ github.token }}
 
       - name: Create and verify permanent update bootstrap
+        id: bootstrap
         shell: bash
         env:
           UPDATE_BLOCKED_VERSIONS: ${{ vars.UPDATE_BLOCKED_VERSIONS }}
@@ -710,23 +722,32 @@ jobs:
           published="$(git ls-remote --tags --refs origin 'v*' | sed -n 's|.*refs/tags/v||p' \
             | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' | tr '\n' ' ')"
           test -n "$published"
+          audience="$(node -p "require('./config/desktop-audience.json').audience")"
+          case "$audience" in
+            everyone) manifests=(release-artifacts/mdbase-connect-channel-v1.json release-artifacts/mdbase-connect-update.json) ;;
+            early-access) manifests=(release-artifacts/mdbase-connect-early-v1.json) ;;
+            *) echo "Invalid desktop audience" >&2; exit 1 ;;
+          esac
+          echo "audience=$audience" >> "$GITHUB_OUTPUT"
+          # Never publish a bootstrap supplied by a build artifact.
+          for file in release-artifacts/mdbase-connect-{channel-v1,update,early-v1}.json; do
+            test ! -e "$file"
+          done
           node scripts/generate-update-manifest.mjs \
             --directory release-artifacts \
-            --output release-artifacts/mdbase-connect-channel-v1.json \
+            --output "${manifests[0]}" \
+            --audience "$audience" \
             --version "$version" \
             --repository "$GITHUB_REPOSITORY" \
             --rollout "$rollout" \
             --blocked-versions "${UPDATE_BLOCKED_VERSIONS:-}" \
             --minimum-version "$minimum" \
             --published-versions "$published"
-          cp \
-            release-artifacts/mdbase-connect-channel-v1.json \
-            release-artifacts/mdbase-connect-update.json
+          if [[ "$audience" == everyone ]]; then
+            cp "${manifests[0]}" "${manifests[1]}"
+          fi
           find release-artifacts -maxdepth 1 -type f -name 'update-input-*.json' -delete
-          for manifest in \
-            release-artifacts/mdbase-connect-channel-v1.json \
-            release-artifacts/mdbase-connect-update.json
-          do
+          for manifest in "${manifests[@]}"; do
             cosign sign-blob \
               --yes \
               --bundle "$manifest.sigstore.json" \
@@ -737,19 +758,14 @@ jobs:
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               "$manifest"
           done
-          sha256sum \
-            release-artifacts/mdbase-connect-channel-v1.json \
-            release-artifacts/mdbase-connect-channel-v1.json.sigstore.json \
-            release-artifacts/mdbase-connect-update.json \
-            release-artifacts/mdbase-connect-update.json.sigstore.json \
-            > release-artifacts/SHA256SUMS-update
+          sha256sum "${manifests[@]}" "${manifests[@]/%/.sigstore.json}" > release-artifacts/SHA256SUMS-update
 
       - name: Create draft prerelease with every asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           release_type=()
-          if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
+          if [[ "${GITHUB_REF_NAME#v}" == *-* || -f release-artifacts/mdbase-connect-early-v1.json ]]; then
             release_type+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" \
@@ -810,7 +826,7 @@ jobs:
         run: node scripts/desktop-rollout.mjs publish "$STAGE"
 
   website-update:
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.operation == 'release' && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.operation == 'release' && needs.publish.outputs.audience == 'everyone' && needs.publish.result == 'success' }}
     name: Request website release update
     needs: publish
     runs-on: ubuntu-24.04
@@ -843,7 +859,7 @@ jobs:
     # The coordinator starts tag runs with GITHUB_TOKEN, and a run started that
     # way raises no workflow_run event, so the published release asks for its
     # macOS self-update check here. The check never gates the release.
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.operation == 'release' && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v') && inputs.operation == 'release' && needs.publish.outputs.audience == 'everyone' && needs.publish.result == 'success' }}
     name: Request macOS update check
     needs: publish
     runs-on: ubuntu-24.04

@@ -412,6 +412,10 @@ msgctxt "Connect interface"
 msgid "Background behavior"
 msgstr "Background behavior"
 
+#: src/renderer/main.tsx
+msgid "Blood preview"
+msgstr "Blood preview"
+
 #. placeholder {0}: capabilityPhrase(entry.capabilities)
 #: src/renderer/access-view.tsx
 msgid "Can {0}"
@@ -891,8 +895,8 @@ msgstr "Install {0}"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"
-msgid "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day."
-msgstr "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day."
+msgid "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations."
+msgstr "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations."
 
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
@@ -1345,6 +1349,7 @@ msgid "Open navigation"
 msgstr "Open navigation"
 
 #: src/main/update-coordinator.ts
+#: src/renderer/main.tsx
 msgid "Open release page"
 msgstr "Open release page"
 
@@ -2008,6 +2013,10 @@ msgstr "Times without an offset will be read in the new time zone."
 #: src/renderer/collections-view.tsx
 msgid "Try again"
 msgstr "Try again"
+
+#: src/renderer/main.tsx
+msgid "Try the native app separately. This app will keep receiving updates."
+msgstr "Try the native app separately. This app will keep receiving updates."
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

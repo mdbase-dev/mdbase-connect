@@ -443,3 +443,24 @@ test("reconnect sends only the individually confirmed local folder", async t => 
   assert.deepEqual(d.outbound.filter(x => x.method === "collection.recover_legacy_folder"),
     [{ method: "collection.recover_legacy_folder", params: { folder, epoch: 3 } }]);
 });
+
+test("only opted-in installations can open the separately published native preview", async (t) => {
+  const repo = "https://github.com/mdbase-dev/mdbase-connect";
+  const tag = "blood-desktop-v0.1.0";
+  const ref = `${"a".repeat(40)} refs/tags/${tag}\n`;
+  const packetLength = (Buffer.byteLength(ref) + 4).toString(16).padStart(4, "0");
+  const d = await desktop(t, false, {
+    [`${repo}.git/git-upload-pack`]: `${packetLength}${ref}0000`,
+    [`${repo}/releases/download/${tag}/SHA256SUMS`]: "c".repeat(64) + "  mdbase-blood-0.1.0-win32-x64.zip\n",
+    "https://usage-ingest.mdbase.dev/v1/desktop-audience": ""
+  });
+  d.finishStartup();
+  await d.boot;
+  assert.equal(await d.api.bloodPreview(), false);
+  await d.api.setEarlyAccess(true);
+  assert.equal(await d.api.bloodPreview(), true);
+  await d.api.openBloodPreview("https://example.invalid/");
+  await d.api.setEarlyAccess(false);
+  await d.api.openBloodPreview();
+  assert.deepEqual(d.opened, [`${repo}/releases/tag/${tag}`]);
+});

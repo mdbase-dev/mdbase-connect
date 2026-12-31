@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("mdbaseConnect", {
   updateStatus: () => ipcRenderer.invoke("connect:updates:status"),
   checkForUpdates: () => ipcRenderer.invoke("connect:updates:check"),
   installUpdate: () => ipcRenderer.invoke("connect:updates:install"),
+  bloodPreview: () => ipcRenderer.invoke("connect:updates:blood-preview"),
+  openBloodPreview: () => ipcRenderer.invoke("connect:updates:open-blood-preview"),
   setEarlyAccess: (enabled: boolean) => ipcRenderer.invoke("connect:updates:early-access", enabled === true),
   legacyFolders: () => ipcRenderer.invoke("connect:legacy-folders"),
   reconnectFolder: (folder: { id: string; path: string }, epoch: number) =>

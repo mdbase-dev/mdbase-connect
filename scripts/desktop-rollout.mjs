@@ -76,6 +76,9 @@ export async function publish(stage, env = process.env) {
   assert.equal(env.GITHUB_REF, `refs/tags/${tag}`, "Rollout documents are published from their release tag's run.");
   const service = rolloutService(env.DESKTOP_ROLLOUT_SERVICE);
   assert(service, "DESKTOP_ROLLOUT_SERVICE is not set.");
+  const { audience } = JSON.parse(readFileSync(new URL("../config/desktop-audience.json", import.meta.url), "utf8"));
+  assert(audience === "everyone" || stage === "early" || stage === "held",
+    "Early-access-only releases cannot widen. Publish a new general release.");
   const document = rolloutDocument(tag, stage);
   const directory = mkdtempSync(join(tmpdir(), "desktop-rollout-"));
   try {

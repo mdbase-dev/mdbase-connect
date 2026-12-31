@@ -31,6 +31,7 @@ import { guardDesktopProcessOutput } from "./process-output";
 import { isTrustedSender } from "./ipc-trust";
 import { PendingDevicePoll } from "./pending-device-poll";
 import { createTrayImage } from "./tray-image";
+import { bloodPreview } from "./release-source";
 import { appUpdateBackend, type ElectronUpdateBackend } from "./electron-update-backend";
 import { ensureBundledDaemon } from "./next-daemon";
 import { UpdateCoordinator } from "./update-coordinator";
@@ -264,6 +265,17 @@ function registerIpc(): void {
   ipcMain.handle("connect:updates:check", async (event) => {
     trustedIpc(event);
     return bootGate.check(() => updater.check(true));
+  });
+  let previewUrl: string | null = null;
+  ipcMain.handle("connect:updates:blood-preview", async (event) => {
+    trustedIpc(event);
+    if (!updater.status().early_access || !app.isPackaged) return false;
+    previewUrl = await bloodPreview(updateBackend.platformKey).catch(() => null);
+    return updater.status().early_access && previewUrl !== null;
+  });
+  ipcMain.handle("connect:updates:open-blood-preview", async (event) => {
+    trustedIpc(event);
+    if (updater.status().early_access && previewUrl) await shell.openExternal(previewUrl);
   });
   ipcMain.handle("connect:updates:early-access", async (event, enabled: unknown) => {
     trustedIpc(event);

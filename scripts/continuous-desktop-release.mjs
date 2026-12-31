@@ -9,6 +9,11 @@ import { readRollout } from "./desktop-rollout.mjs";
 import { rolloutService, stageOf, variableSet, wideningLimit, wideningPlan } from "./lib/desktop-rollout.mjs";
 
 const channelName = "mdbase-connect-channel-v1.json";
+const exclusiveName = "mdbase-connect-early-v1.json";
+
+export function exclusiveRelease(release) {
+  return release.assets.some(asset => asset.name === exclusiveName);
+}
 const marker = "Continuous desktop status: stopped";
 const hour = 60 * 60 * 1000;
 // With staged rollout, each release reaches people in stages and installations
@@ -18,7 +23,7 @@ const hour = 60 * 60 * 1000;
 export const releaseGap = (staged) => (staged ? 0 : 24 * hour);
 
 export function desktopChanged(paths, contents) {
-  return paths.some(path => /^(?:apps\/(?:desktop|editor)\/|packages\/|runtime\/(?:crates|xtask|tools)\/|runtime\/packages\/sdk\/|runtime\/Cargo\.|runtime\/rust-toolchain|runtime\/\.cargo\/|pnpm-|package\.json|config\/desktop-update-minimum\.json)/.test(path)
+  return paths.some(path => /^(?:apps\/(?:desktop|editor)\/|packages\/|runtime\/(?:crates|xtask|tools)\/|runtime\/packages\/sdk\/|runtime\/Cargo\.|runtime\/rust-toolchain|runtime\/\.cargo\/|pnpm-|package\.json|config\/desktop-(?:update-minimum|audience)\.json)/.test(path)
     && !/(?:^|\/)(?:test|tests|__tests__)\//.test(path) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)
     && !/\.(?:md|mdx)$/.test(path) && (() => {
       if (!contents || !/(?:^|\/)package(?:-lock)?\.json$/.test(path)) return true;
@@ -75,14 +80,16 @@ function reservations(releases) {
 }
 
 function readChannel(release, directory) {
-  gh("release", "download", release.tag_name, "--repo", repository, "--pattern", channelName,
-    "--pattern", `${channelName}.sigstore.json`, "--dir", directory);
-  const manifest = join(directory, channelName);
+  const name = exclusiveRelease(release) ? exclusiveName : channelName;
+  gh("release", "download", release.tag_name, "--repo", repository, "--pattern", name,
+    "--pattern", `${name}.sigstore.json`, "--dir", directory);
+  const manifest = join(directory, name);
   execFileSync("cosign", ["verify-blob", "--bundle", `${manifest}.sigstore.json`,
     "--certificate-identity", `https://github.com/${repository}/.github/workflows/desktop-release.yml@refs/tags/${release.tag_name}`,
     "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", manifest], { stdio: "inherit" });
   const channel = JSON.parse(readFileSync(manifest, "utf8"));
   assert.equal(channel.schema_version, 1);
+  assert.equal(channel.early_access_only, exclusiveRelease(release) ? true : undefined);
   assert.equal(channel.tag, release.tag_name);
   assert.equal(`v${channel.version}`, release.tag_name);
   return channel;
@@ -90,7 +97,7 @@ function readChannel(release, directory) {
 
 export function releaseList() {
   return pages("releases?per_page=100").filter(release => !release.draft
-    && release.assets.some(asset => asset.name === channelName))
+    && (exclusiveRelease(release) || release.assets.some(asset => asset.name === channelName)))
     .sort((left, right) => Date.parse(right.published_at) - Date.parse(left.published_at));
 }
 
@@ -108,7 +115,7 @@ function writeApi(path, body) {
  */
 async function widenRollouts(service, releases, env) {
   const held = variableSet(env.DESKTOP_ROLLOUT_HELD, "DESKTOP_ROLLOUT_HELD");
-  for (const [index, release] of releases.entries()) {
+  for (const [index, release] of releases.filter(item => !exclusiveRelease(item)).entries()) {
     if (index === wideningLimit) {
       console.warn(`More than ${wideningLimit} desktop releases are still rolling out; older ones are not widened. Installations without early access look back only that far.`);
       break;

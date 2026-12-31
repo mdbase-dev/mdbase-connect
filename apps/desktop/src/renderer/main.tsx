@@ -458,7 +458,7 @@ function Settings({ cloud, connectionLabel, connectionDetail, requireApproval, s
           <SettingSwitch
             className="setting-toggle"
             label={t(i18n)({ message: "Get updates early", context: "Connect interface" })}
-            description={t(i18n)({ message: "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day.", context: "Connect interface" })}
+            description={t(i18n)({ message: "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations.", context: "Connect interface" })}
             checked={updateStatus?.early_access === true}
             disabled={busy || !updateStatus || updateStatus.phase === "unavailable"}
             stateLabel={updateStatus?.early_access ? t(i18n)`On` : t(i18n)`Off`}
@@ -469,6 +469,7 @@ function Settings({ cloud, connectionLabel, connectionDetail, requireApproval, s
                 : t(i18n)({ message: "This computer now gets releases in stages, at most once a day.", context: "Connect interface" }));
             })}
           />
+          {updateStatus?.early_access && <BloodPreview busy={busy} onAct={onAct} />}
           {updateStatus?.daemon_notice ? <SettingRow label={t(i18n)({ message: "mdbase daemon", context: "Connect interface" })} value={t(i18n)`Previous version restored`} detail={updateStatus.daemon_notice} /> : null}
         </div>
       </section>
@@ -511,6 +512,26 @@ function ComputerNameRow({ name, busy, onAct, onNotice }: {
           onNotice(t(i18n)`This computer is now called ${renamed.name}.`);
         })}><Trans>Save</Trans></button>
       </div>
+    </div>
+  );
+}
+
+function BloodPreview({ busy, onAct }: { busy: boolean; onAct(action: () => Promise<unknown>): Promise<void> }) {
+  useLocaleRevision();
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void window.mdbaseConnect.bloodPreview().then(found => { if (active) setAvailable(found); });
+    return () => { active = false; };
+  }, []);
+  if (!available) return null;
+  return (
+    <div className="setting-row">
+      <span><Trans>Blood preview</Trans></span>
+      <div><small><Trans>Try the native app separately. This app will keep receiving updates.</Trans></small></div>
+      <button className="mdbase-button is-tertiary" disabled={busy} onClick={() => void onAct(() => window.mdbaseConnect.openBloodPreview())}>
+        <Trans>Open release page</Trans>
+      </button>
     </div>
   );
 }

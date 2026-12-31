@@ -81,3 +81,8 @@ test("plan writes the pair or the skip reason for the workflow", () => {
   plan({ ARCH: "arm64", GITHUB_OUTPUT: skipped }, [unsigned(208), signed(190)]);
   assert.match(readFileSync(skipped, "utf8"), /^skip=true\nreason=v0\.1\.0-beta\.208 is an explicitly unsigned/);
 });
+
+test("general macOS update checks skip exclusive builds as both source and target", () => {
+  const exclusive = number => ({ ...signed(number), assets: [{ name: "mdbase-connect-early-v1.json" }] });
+  assert.deepEqual(pair({ releases: [exclusive(209), signed(208), exclusive(201), signed(190)] }), pair());
+});

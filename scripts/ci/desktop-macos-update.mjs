@@ -15,7 +15,7 @@ import { appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { releaseList } from "../continuous-desktop-release.mjs";
+import { exclusiveRelease, releaseList } from "../continuous-desktop-release.mjs";
 
 export const APP = "/Applications/mdbase connect.app";
 const EXECUTABLE = "mdbase-connect";
@@ -40,6 +40,7 @@ export function releaseTag(input) {
  */
 export function updatePair({ releases, arch, from, to }) {
   assert.match(arch, /^(?:arm64|x64)$/);
+  releases = releases.filter(release => !exclusiveRelease(release));
   const newest = releases[0];
   if (!newest) throw new Error("No desktop release has been published.");
   const toTag = releaseTag(to) ?? newest.tag_name;

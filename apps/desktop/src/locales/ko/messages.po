@@ -412,6 +412,10 @@ msgctxt "Connect interface"
 msgid "Background behavior"
 msgstr "백그라운드 동작"
 
+#: src/renderer/main.tsx
+msgid "Blood preview"
+msgstr "Blood 미리 보기"
+
 #. placeholder {0}: capabilityPhrase(entry.capabilities)
 #: src/renderer/access-view.tsx
 msgid "Can {0}"
@@ -891,8 +895,8 @@ msgstr "{0} 설치"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"
-msgid "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day."
-msgstr "각 릴리스의 배포가 시작되는 즉시 설치합니다. 끄면 릴리스가 단계적으로 컴퓨터에 전달되며 mdbase는 하루에 한 번까지만 업데이트합니다."
+msgid "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations."
+msgstr "얼리 액세스 전용 버전을 포함한 업데이트를 먼저 설치합니다. 설치 수를 집계하기 위해 업데이트 확인 시 매일 바뀌는 식별자와 함께 이 설정을 전송합니다."
 
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
@@ -1345,6 +1349,7 @@ msgid "Open navigation"
 msgstr "탐색 메뉴 열기"
 
 #: src/main/update-coordinator.ts
+#: src/renderer/main.tsx
 msgid "Open release page"
 msgstr "릴리스 페이지 열기"
 
@@ -2008,6 +2013,10 @@ msgstr "오프셋이 없는 시간은 새 시간대를 기준으로 해석됩니
 #: src/renderer/collections-view.tsx
 msgid "Try again"
 msgstr "다시 시도"
+
+#: src/renderer/main.tsx
+msgid "Try the native app separately. This app will keep receiving updates."
+msgstr "네이티브 앱을 별도로 사용해 보세요. 이 앱도 계속 업데이트됩니다."
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

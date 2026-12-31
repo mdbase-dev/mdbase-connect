@@ -67,7 +67,8 @@ export interface UpdateBackend {
    * so an older release still rolling out to this installation can be taken
    * while the newest is not yet.
    */
-  findReleases?(signal: AbortSignal): AsyncIterable<{ manifest: UpdateManifest }>;
+  findReleases?(signal: AbortSignal, earlyAccess: boolean): AsyncIterable<{ manifest: UpdateManifest }>;
+  reportAudience?(installationId: string, earlyAccess: boolean): void;
   /** The release's verified rollout document, or null when it has none. */
   fetchRollout?(manifest: UpdateManifest, signal: AbortSignal): Promise<RolloutDocument | null>;
   /** Whether this installation downloads and installs the target itself. */
@@ -163,11 +164,17 @@ export class UpdateCoordinator {
    * downgrades; the installation waits for the general rollout to pass it.
    */
   async setEarlyAccess(enabled: boolean): Promise<DesktopUpdateStatus> {
-    await this.store.update((state) => {
+    const saved = await this.store.update((state) => {
       if (enabled) state.early_access = true;
       else delete state.early_access;
     });
     this.earlyAccess = enabled;
+    if (this.backend.packaged) this.backend.reportAudience?.(saved.installation_id, enabled);
+    if (!enabled && this.candidate?.manifest.early_access_only) {
+      this.candidate = null;
+      this.setStatus({ phase: "idle", message: NEWEST, can_check: true, can_install: false });
+      return this.status();
+    }
     this.setStatus({ phase: this.statusValue.phase, message: this.statusValue.message });
     return this.status();
   }
@@ -249,6 +256,7 @@ export class UpdateCoordinator {
       const loaded = await this.duringCheck(this.store.load(), signal);
       const persisted = { ...loaded, current_version: runningVersion(loaded.current_version, this.backend.currentVersion, now) };
       this.earlyAccess = persisted.early_access === true;
+      this.backend.reportAudience?.(persisted.installation_id, this.earlyAccess);
       const found = await this.duringCheck(this.chooseRelease(persisted, manual, now, signal), signal);
       const checkedAt = new Date().toISOString();
       await this.duringCheck(this.store.update((state) => {
@@ -256,7 +264,8 @@ export class UpdateCoordinator {
         state.last_checked_at = checkedAt;
         state.current_version = runningVersion(state.current_version, this.backend.currentVersion, now);
         if (found) {
-          state.highest_trusted_version = maxVersion(state.highest_trusted_version, found.newest.version);
+          const key = found.newest.early_access_only ? "highest_exclusive_version" : "highest_trusted_version";
+          state[key] = maxVersion(state[key], found.newest.version);
           for (const [tag, issuedAt] of Object.entries(found.rolloutSeen)) {
             const previous = state.rollout_seen?.[tag];
             if (!previous || Date.parse(issuedAt) > Date.parse(previous)) {
@@ -271,6 +280,7 @@ export class UpdateCoordinator {
         return this.status();
       }
       const { manifest, decision } = found;
+      if (manifest.early_access_only && !this.earlyAccess) throw new Error("Early access disabled.");
       const shown = {
         checked_at: checkedAt,
         target_version: manifest.version,
@@ -298,6 +308,7 @@ export class UpdateCoordinator {
           if (signal.aborted) return;
           this.setStatus({ phase: "downloading", progress, message: downloading, can_check: false, can_install: false });
         }, signal), signal);
+        if (manifest.early_access_only && !this.earlyAccess) throw new Error("Early access disabled.");
         this.candidate = { manifest, target: decision.target };
         this.setStatus({
           phase: "ready",
@@ -360,7 +371,7 @@ export class UpdateCoordinator {
     rolloutSeen: Record<string, string>;
   } | null> {
     const releases = this.backend.findReleases
-      ? this.backend.findReleases(signal)
+      ? this.backend.findReleases(signal, persisted.early_access === true)
       : latestOnly(this.backend.findLatest(signal));
     const rolloutSeen: Record<string, string> = {};
     let newest: UpdateManifest | null = null;
@@ -368,6 +379,7 @@ export class UpdateCoordinator {
     let considered = 0;
     for await (const { manifest } of releases) {
       signal.throwIfAborted();
+      if (manifest.early_access_only && !this.earlyAccess) continue;
       newest ??= manifest;
       const rollout = await this.rolloutFor(manifest, persisted, signal);
       if (rollout && rollout !== "unavailable") rolloutSeen[manifest.tag] = rollout.issued_at;
@@ -377,7 +389,9 @@ export class UpdateCoordinator {
         channel: this.backend.channel,
         platformKey: this.backend.platformKey,
         installationId: persisted.installation_id,
-        highestTrustedVersion: persisted.highest_trusted_version,
+        highestTrustedVersion: persisted.early_access
+          ? maxVersion(persisted.highest_trusted_version, persisted.highest_exclusive_version)
+          : persisted.highest_trusted_version,
         manual,
         rollout,
         earlyAccess: persisted.early_access === true,
