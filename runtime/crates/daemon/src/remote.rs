@@ -39,6 +39,9 @@ const QUIET: Duration = Duration::from_secs(10);
 const IDLE_QUIET: Duration = Duration::from_secs(45);
 /// The longest one request may take while the other end stays alive.
 const REQUEST_LIMIT: Duration = Duration::from_secs(120);
+/// How long after a session ended a request waits to be let in again. The cloud copy
+/// closes every session and starts afresh when a type changes.
+const READMIT: Duration = Duration::from_secs(10);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 
@@ -56,6 +59,8 @@ pub(crate) struct Remote {
     link: Link,
     retry: Duration,
     next_id: u64,
+    /// Until when an end that doesn't admit anyone is taken to be starting afresh.
+    readmit: Instant,
     /// How many sessions there have been: a transfer belongs to one.
     pub(crate) sessions: u64,
     /// Whether this session was asked to say when the collection changes.
@@ -73,6 +78,7 @@ impl Remote {
             link: Link::Down(Instant::now()),
             retry: FIRST_RETRY,
             next_id: 0,
+            readmit: Instant::now(),
             sessions: 0,
             watching: false,
             trouble: None,
@@ -102,6 +108,9 @@ impl Remote {
 
     fn lost(&mut self, why: ControlError) {
         self.watching = false;
+        if self.is_open() {
+            self.readmit = Instant::now() + READMIT;
+        }
         self.link = Link::Down(Instant::now() + self.retry);
         self.retry = (self.retry * 2).min(LAST_RETRY);
         self.trouble = Some(why);
@@ -162,23 +171,38 @@ impl Remote {
         self.link = Link::Down(Instant::now());
     }
 
-    /// The session, once there is one, and the number of its last request.
+    /// The session, once there is one, and the number of its last request. Only an end
+    /// that is there but doesn't admit anyone yet is waited for.
     async fn session(&mut self) -> Result<(&mut Session, &mut u64), ControlError> {
-        // A person is waiting, so a pause before the next try ends now.
-        if let Link::Down(_) = self.link
-            && !self.is_over()
-        {
-            self.begin();
-        }
-        let connected = tokio::time::timeout(CONNECT_WAIT, async {
-            while let Link::Opening(_) = self.link {
-                self.advance().await;
+        loop {
+            // A person is waiting, so a pause before the next try ends now.
+            if let Link::Down(_) = self.link
+                && !self.is_over()
+            {
+                self.begin();
             }
-        })
-        .await;
-        match (&mut self.link, connected, &self.trouble) {
-            (Link::Open(session), ..) => Ok((session, &mut self.next_id)),
-            (_, Ok(()), Some(e)) => Err(e.clone()),
+            let connected = tokio::time::timeout(CONNECT_WAIT, async {
+                while let Link::Opening(_) = self.link {
+                    self.advance().await;
+                }
+            })
+            .await;
+            if self.is_open() || connected.is_err() {
+                break;
+            }
+            match &self.trouble {
+                Some(e)
+                    if e.reason.as_deref() == Some("not_admitted")
+                        && Instant::now() < self.readmit =>
+                {
+                    tokio::time::sleep(FIRST_RETRY / 2).await;
+                }
+                Some(e) => return Err(e.clone()),
+                None => break,
+            }
+        }
+        match &mut self.link {
+            Link::Open(session) => Ok((session, &mut self.next_id)),
             _ => Err(ControlError::unavailable("connecting", "still connecting")),
         }
     }
