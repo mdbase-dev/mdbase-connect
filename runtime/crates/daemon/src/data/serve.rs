@@ -27,6 +27,8 @@ const IDLE: Duration = Duration::from_millis(1000);
 /// How many times, 20 ms apart, a write looks whether a file that someone else just changed
 /// has been taken in.
 const SETTLE_TURNS: u32 = 150;
+/// The same through the daemon, 30 ms apart.
+const DAEMON_SETTLE_TURNS: u32 = 50;
 /// How many times a paged read starts over when a change ends its cursor.
 const RESTARTS: usize = 5;
 
@@ -515,6 +517,19 @@ fn catch_up(folder: &mut OpenFolder) -> Result<(), ControlError> {
     }
 }
 
+/// The file that is there already and that a change is about.
+fn written(op: &WriteOp) -> Option<&String> {
+    match op {
+        WriteOp::Create { .. } => None,
+        WriteOp::Document { path, .. }
+        | WriteOp::ResourcePut { path, .. }
+        | WriteOp::ResourceDelete { path, .. }
+        | WriteOp::Update { path, .. }
+        | WriteOp::Delete { path, .. }
+        | WriteOp::Rename { from: path, .. } => Some(path),
+    }
+}
+
 /// Take in what someone else just did to files these changes are about. A file that isn't as the
 /// store last knew it keeps its text whatever is written, so a change made on the older text
 /// has to be refused, not recorded and then dropped.
@@ -522,15 +537,7 @@ async fn settle(folder: &mut OpenFolder, ops: &[WriteOp]) -> Result<(), ControlE
     for turn in 0..SETTLE_TURNS {
         let events: Vec<FileEvent> = ops
             .iter()
-            .filter_map(|op| match op {
-                WriteOp::Create { .. } => None,
-                WriteOp::Document { path, .. }
-                | WriteOp::ResourcePut { path, .. }
-                | WriteOp::ResourceDelete { path, .. }
-                | WriteOp::Update { path, .. }
-                | WriteOp::Delete { path, .. }
-                | WriteOp::Rename { from: path, .. } => Some(path),
-            })
+            .filter_map(written)
             .filter(|path| {
                 let store = folder.replica.replica_ref().store();
                 store.disk_revision(path).is_some_and(|known| {
@@ -556,6 +563,40 @@ async fn settle(folder: &mut OpenFolder, ops: &[WriteOp]) -> Result<(), ControlE
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
         catch_up(folder)?;
+    }
+    Ok(())
+}
+
+/// The same through the daemon, which watches the folder itself: wait until its record says what
+/// the file says. A held file never will, so not for long.
+async fn daemon_settles(
+    t: &mut Transport,
+    root: &Path,
+    ops: &[WriteOp],
+) -> Result<(), ClientError> {
+    for _ in 0..DAEMON_SETTLE_TURNS {
+        let mut behind = false;
+        for path in ops.iter().filter_map(written) {
+            let Ok(file) = std::fs::read(root.join(path)) else {
+                continue;
+            };
+            let known = t
+                .call(
+                    Method::Get,
+                    params(vec![
+                        Cbor::Text(path.clone()),
+                        include(false, false, false).to_cbor(),
+                    ]),
+                )
+                .await;
+            if let Ok(known) = known {
+                behind |= decode::<RecordView>(&known)?.revision != revision(&file);
+            }
+        }
+        if !behind {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
     Ok(())
 }
@@ -675,8 +716,9 @@ async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value
             all_pages(t, id, query, show, Row::Found).await
         }
         Op::Write { ops, dry_run, soon } => {
-            if let Transport::InProcess { folder, .. } = t {
-                settle(folder, &ops).await?;
+            match t {
+                Transport::InProcess { folder, .. } => settle(folder, &ops).await?,
+                Transport::Daemon { .. } => daemon_settles(t, root, &ops).await?,
             }
             let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, false)).await?;
             Row::Full(root).say(id, &receipt.records.unwrap_or_default())?;
