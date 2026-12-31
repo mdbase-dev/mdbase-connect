@@ -19,6 +19,7 @@ use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
 
 use super::ordered::ShownMap;
 use super::*;
+use crate::control::Method as Control;
 use crate::watch::Watcher;
 
 /// How often the daemon is asked for changes when nothing else is happening.
@@ -307,6 +308,13 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
                 shape = now;
                 say(&json!({"event": "definitions"}))?;
             }
+            // Someone may have registered the folder since. Then it is the daemon's to serve.
+            if stand_in.is_none() && watcher.is_some() {
+                stand_in = registered(profile, &root)
+                    .ok()
+                    .flatten()
+                    .map(|id| StandIn { id, was: None });
+            }
             if let Some(s) = &mut stand_in
                 && s.wanted(profile).await
             {
@@ -350,15 +358,10 @@ async fn take(
     else {
         return Err(refused);
     };
-    let registry = Registry::load(&profile.registry_file())
-        .map_err(|e| ControlError::internal(format!("collection registry: {e}")))?;
-    let Some(entry) = registry.collections.iter().find(|e| e.root == root) else {
+    let Some(id) = registered(profile, &root)? else {
         return Err(refused);
     };
-    let mut s = StandIn {
-        id: entry.id.clone(),
-        was: None,
-    };
+    let mut s = StandIn { id, was: None };
     s.was = match s.status(profile).await {
         Ok(was) => was,
         Err(ClientError::NotRunning) => None,
@@ -370,6 +373,22 @@ async fn take(
     // The daemon's own refusal says more than that the folder is taken.
     let t = in_process(&root).map_err(|_| refused)?;
     Ok((t, Some(s)))
+}
+
+/// The id a folder is registered under, if it is.
+fn registered(profile: &Profile, root: &Path) -> Result<Option<String>, ControlError> {
+    let registry = Registry::load(&profile.registry_file())
+        .map_err(|e| ControlError::internal(format!("collection registry: {e}")))?;
+    Ok(registry
+        .collections
+        .into_iter()
+        .find(|e| e.root == root)
+        .map(|e| e.id))
+}
+
+/// Whether the daemon found the folder taken.
+fn taken(reason: Option<&str>) -> bool {
+    matches!(reason, Some("open_failed" | "hosted_elsewhere"))
 }
 
 impl StandIn {
@@ -390,34 +409,43 @@ impl StandIn {
             self.was = None;
             return false;
         };
-        let wanted = now != self.was
-            && now.as_ref().is_some_and(|(state, reason)| {
-                state.is_serving()
-                    || *state == CollectionState::Opening
-                    || reason.as_deref() == Some("open_failed")
-            });
+        // While this process has the folder, "hosted elsewhere" can only mean here. Another
+        // failure to open is news once: it may have nothing to do with the folder being taken.
+        let wanted = now.as_ref().is_some_and(|(state, reason)| {
+            reason.as_deref() == Some("hosted_elsewhere")
+                || now != self.was
+                    && (state.is_serving()
+                        || *state == CollectionState::Opening
+                        || taken(reason.as_deref()))
+        });
         self.was = now;
         wanted
     }
 
-    /// The folder is free again. A daemon that found it taken doesn't try twice by itself.
+    /// The folder is free again. A daemon that found it taken doesn't try twice by itself. Wait
+    /// until it has the folder: the program that started this one asks for it again at once.
     async fn hand_back(&self, profile: &Profile) {
+        let mut asked = false;
         for _ in 0..100 {
             match self.status(profile).await {
-                Ok(Some((CollectionState::Opening, _))) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                Ok(Some((CollectionState::Failed, Some(r)))) if r == "open_failed" => {
-                    let _ = crate::cli::call(
-                        profile,
-                        crate::control::Method::COLLECTION_RESUME,
-                        json!({"collection": self.id}),
-                    )
-                    .await;
-                    return;
+                Ok(Some((CollectionState::Opening, _))) => {}
+                Ok(Some((_, r))) if taken(r.as_deref()) => {
+                    // Resuming alone only retries a failure to open, not a folder that was taken.
+                    let elsewhere = r.as_deref() == Some("hosted_elsewhere");
+                    let steps: &[&str] = match (asked, elsewhere) {
+                        (true, _) => &[],
+                        (_, true) => &[Control::COLLECTION_PAUSE, Control::COLLECTION_RESUME],
+                        _ => &[Control::COLLECTION_RESUME],
+                    };
+                    for step in steps {
+                        let _ =
+                            crate::cli::call(profile, step, json!({"collection": self.id})).await;
+                    }
+                    asked = true;
                 }
                 _ => return,
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
