@@ -42,6 +42,12 @@ const SETTLE_TURNS: u32 = 150;
 const DAEMON_SETTLE_TURNS: u32 = 50;
 /// How many times a paged read starts over when a change ends its cursor.
 const RESTARTS: usize = 5;
+/// The most records asked for in one page.
+const MOST_AT_ONCE: u64 = 1000;
+/// How many pages must fit before more records are asked for at once.
+const GROW_AFTER: u32 = 8;
+/// How far into a query a cloud copy goes by place.
+const DEEPEST: u64 = 10_000;
 /// The most links the runtime resolves in one request.
 const LINKS_AT_ONCE: usize = 512;
 
@@ -254,8 +260,14 @@ fn everything(document: bool, diagnostics: bool) -> Include {
     }
 }
 
-fn stale(e: &ClientError) -> bool {
-    matches!(e, ClientError::Remote(e) if e.reason.as_deref() == Some("cursor_stale"))
+fn refused(e: &ClientError, reason: &str) -> bool {
+    matches!(e, ClientError::Remote(e) if e.reason.as_deref() == Some(reason))
+}
+
+/// The answer had more bytes than a cloud copy says at once. Its pages stop at a number of
+/// bytes read, and what it says of a record can be more than that.
+fn too_long(e: &ClientError) -> bool {
+    refused(e, "hosted_response_budget")
 }
 
 /// The approved account: as kept, or by asking now.
@@ -627,51 +639,60 @@ async fn listed(t: &mut Transport) -> Result<Option<Vec<(String, Cbor)>>, Client
 
 /// Which definition files there are and what they say, as one comparable list.
 async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientError> {
-    let mut out = Vec::new();
-    let mut cursor = None;
-    loop {
-        let mut p = vec![(Cbor::Uint(3), Cbor::Uint(128))];
-        if let Some(c) = cursor {
-            p.insert(0, (Cbor::Uint(2), Cbor::Text(c)));
-        }
-        let r = t.call(Method::ListResources, Cbor::Map(p)).await?;
-        if let Some(Cbor::Array(rows)) = field(&r, 0) {
-            out.extend(rows.iter().map(|x| {
-                (
-                    text(x, 0).unwrap_or_default(),
-                    field(x, 1).cloned().unwrap_or(Cbor::Null),
-                )
-            }));
-        }
-        cursor = text(&r, 2);
-        if cursor.is_none() {
-            return Ok(out);
-        }
-    }
+    let rows = resources(t, false).await?;
+    Ok(rows
+        .iter()
+        .map(|x| {
+            (
+                text(x, 0).unwrap_or_default(),
+                field(x, 1).cloned().unwrap_or(Cbor::Null),
+            )
+        })
+        .collect())
 }
 
 /// Every definition with its text.
 async fn documents(t: &mut Transport) -> Result<Value, ClientError> {
+    let rows = resources(t, true).await?;
+    Ok(rows
+        .iter()
+        .map(|x| json!({"path": text(x, 0), "document": text(x, 4)}))
+        .collect())
+}
+
+async fn resources(t: &mut Transport, with_text: bool) -> Result<Vec<Cbor>, ClientError> {
+    let mut limit = 128;
+    loop {
+        match resource_pages(t, with_text, limit).await {
+            Err(e) if too_long(&e) && limit > 1 => limit /= 2,
+            r => return r,
+        }
+    }
+}
+
+async fn resource_pages(
+    t: &mut Transport,
+    with_text: bool,
+    limit: u64,
+) -> Result<Vec<Cbor>, ClientError> {
     let mut out = Vec::new();
     let mut cursor = None;
     loop {
-        let mut p = vec![
-            (Cbor::Uint(1), Cbor::Bool(true)),
-            (Cbor::Uint(3), Cbor::Uint(128)),
-        ];
-        if let Some(c) = cursor {
-            p.insert(1, (Cbor::Uint(2), Cbor::Text(c)));
+        let mut p = Vec::new();
+        if with_text {
+            p.push((Cbor::Uint(1), Cbor::Bool(true)));
         }
+        if let Some(c) = cursor {
+            p.push((Cbor::Uint(2), Cbor::Text(c)));
+        }
+        p.push((Cbor::Uint(3), Cbor::Uint(limit)));
         let r = t.call(Method::ListResources, Cbor::Map(p)).await?;
         if let Some(Cbor::Array(rows)) = field(&r, 0) {
-            out.extend(
-                rows.iter()
-                    .map(|x| json!({"path": text(x, 0), "document": text(x, 4)})),
-            );
+            out.extend(rows.iter().cloned());
         }
         cursor = text(&r, 2);
         if cursor.is_none() {
-            return Ok(out.into());
+            return Ok(out);
         }
     }
 }
@@ -753,42 +774,7 @@ impl Row<'_> {
     }
 }
 
-/// Every record a query matches, a page at a time.
-async fn pages(
-    t: &mut Transport,
-    id: u64,
-    mut query: Value,
-    show: &Include,
-    row: Row<'_>,
-) -> Result<Value, ClientError> {
-    let whole = query.get("limit").is_none();
-    if whole {
-        query["limit"] = json!(1000);
-    }
-    let mut total = 0usize;
-    loop {
-        let r: QueryResult = decode(
-            &t.call(
-                Method::Query,
-                params(vec![to_wire(&query).to_cbor(), show.to_cbor()]),
-            )
-            .await?,
-        )?;
-        total += r.records.len();
-        row.say(id, &r.records)?;
-        match r.cursor {
-            Some(c) if whole => query["cursor"] = c.into(),
-            _ => {
-                return Ok(json!({
-                    "total": r.total_count.unwrap_or(total as u64),
-                    "more": r.has_more.unwrap_or(false),
-                }));
-            }
-        }
-    }
-}
-
-/// The same, from the start again when a change ends its cursor.
+/// Every record a query matches, or the page it asks for.
 async fn all_pages(
     t: &mut Transport,
     id: u64,
@@ -796,31 +782,121 @@ async fn all_pages(
     show: Include,
     row: Row<'_>,
 ) -> Result<Value, ClientError> {
+    if query.get("limit").is_some() {
+        let r = page(t, &query, &show).await?;
+        row.say(id, &r.records)?;
+        return Ok(json!({
+            "total": r.total_count.unwrap_or(r.records.len() as u64),
+            "more": r.has_more.unwrap_or(false),
+        }));
+    }
+    // From the start again when a change ends the reading.
+    let mut pace = Pace {
+        limit: MOST_AT_ONCE,
+        most: MOST_AT_ONCE,
+    };
     for _ in 0..RESTARTS {
-        match pages(t, id, query.clone(), &show, row).await {
-            Err(e) if stale(&e) => say(&json!({"id": id, "again": true}))?,
+        match pages(t, id, &query, &show, row, &mut pace, true).await {
+            Err(e) if refused(&e, "cursor_stale") => say(&json!({"id": id, "again": true}))?,
             r => return r,
         }
     }
     // Cursors also don't work while a definition is on its way to the log. By place instead.
-    let mut total = 0usize;
+    pages(t, id, &query, &show, row, &mut pace, false).await
+}
+
+async fn page(
+    t: &mut Transport,
+    query: &Value,
+    show: &Include,
+) -> Result<QueryResult, ClientError> {
+    let p = params(vec![to_wire(query).to_cbor(), show.to_cbor()]);
+    Ok(decode(&t.call(Method::Query, p).await?)?)
+}
+
+/// How many records are asked for at once, and the most that may be.
+struct Pace {
+    limit: u64,
+    most: u64,
+}
+
+/// All of it in pages of `pace.limit`, which shrinks where the records are too long for one answer
+/// and grows again after them. A cursor only goes with the limit it was made for, so then the
+/// reading goes on by place. The last record that was read is asked for once more there: where
+/// it still is in its place, none was passed over.
+async fn pages(
+    t: &mut Transport,
+    id: u64,
+    query: &Value,
+    show: &Include,
+    row: Row<'_>,
+    pace: &mut Pace,
+    cursors: bool,
+) -> Result<Value, ClientError> {
+    let first = query["offset"].as_u64().unwrap_or(0);
+    let mut total = 0u64;
+    let mut last: Option<String> = None;
+    let mut cursor: Option<String> = None;
+    let mut offset = first;
+    let mut good = 0;
     loop {
         let mut some = query.clone();
-        some["limit"] = json!(1000);
-        some["offset"] = json!(total);
-        let r: QueryResult = decode(
-            &t.call(
-                Method::Query,
-                params(vec![to_wire(&some).to_cbor(), show.to_cbor()]),
-            )
-            .await?,
-        )?;
-        total += r.records.len();
-        row.say(id, &r.records)?;
-        if r.records.len() < 1000 {
-            return Ok(json!({"total": total, "more": false}));
+        some["limit"] = json!(pace.limit);
+        if offset > 0 {
+            some["offset"] = json!(offset);
+        }
+        if let Some(c) = &cursor {
+            some["cursor"] = json!(c);
+        }
+        let again = cursors && cursor.is_none() && last.is_some();
+        let mut next = None;
+        match page(t, &some, show).await {
+            Ok(mut r) => {
+                if again {
+                    if r.records.first().map(|r| &r.path) != last.as_ref() {
+                        return Err(moved());
+                    }
+                    r.records.remove(0);
+                }
+                total += r.records.len() as u64;
+                row.say(id, &r.records)?;
+                let more = r.has_more.unwrap_or(r.cursor.is_some());
+                if (cursors && r.cursor.is_none()) || !more {
+                    return Ok(json!({"total": total, "more": more}));
+                }
+                good += 1;
+                if let Some(r) = r.records.pop() {
+                    last = Some(r.path);
+                }
+                if good < GROW_AFTER || pace.limit == pace.most || first + total >= DEEPEST {
+                    next = r.cursor.filter(|_| cursors);
+                } else {
+                    good = 0;
+                    pace.limit = (pace.limit * 2).min(pace.most);
+                }
+            }
+            Err(e) if too_long(&e) && pace.limit > 1 => {
+                good = 0;
+                pace.limit /= 2;
+                if first + total > DEEPEST {
+                    pace.most = pace.limit;
+                    return Err(moved());
+                }
+            }
+            // Reading took longer than a cursor lasts.
+            Err(e) if cursor.is_some() && refused(&e, "cursor_expired") => {}
+            Err(e) => return Err(e),
+        }
+        cursor = next;
+        if cursor.is_none() {
+            offset = first + total - u64::from(cursors && last.is_some());
         }
     }
+}
+
+/// What a reading ends with when it has to start over.
+fn moved() -> ClientError {
+    ControlError::unavailable("cursor_stale", "the records moved while they were read").into()
 }
 
 /// Take in what is known to have changed on disk. The store hands out a large scan in

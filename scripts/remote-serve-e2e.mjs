@@ -204,6 +204,10 @@ try {
     "    type: object", "    required: [title]", "    properties:", "      title: { type: string }", "---", ""].join("\n"));
   const note = (n) => `---\ntype: task\ntitle: Task ${n}\n---\nBody ${n}.\n`;
   for (let n = 0; n < 300; n += 1) await writeFile(join(folder, "tasks", `${n}.md`), note(n));
+  // Long notes: more than the hosted replica says in one answer, some with most of it in their properties.
+  await mkdir(join(folder, "articles"));
+  const article = (n) => `---\ntype: task\ntitle: Article ${n}\nsummary: ${"s".repeat(n % 3 ? 200 : 6000)}\n---\n${"Long text. ".repeat(n % 7 ? 1500 : 9000)}\nEnd ${n}.\n`;
+  for (let n = 0; n < 150; n += 1) await writeFile(join(folder, "articles", `${n}.md`), article(n));
   const daemon = child("daemon", binary, ["--state-dir", state, "daemon", "run"], env);
   await poll(async () => (await mdbase("daemon", "status")).readiness.ready, "the daemon never became ready", 200, 100);
   await portal("POST", `/v1/pairing-requests/${new URL((await mdbase("account", "sign-in", "--server", connectOrigin)).verification_uri).pathname.split("/").pop()}/approve`, {});
@@ -248,7 +252,9 @@ try {
 
   // --------------------------------------------------------- reading and writing
   const loaded = await app.ask("load");
-  assert.equal(loaded.length, 300);
+  assert.equal(loaded.length, 450);
+  assert.equal(new Set(loaded.map((r) => r.path)).size, 450, "no record twice");
+  for (let n = 0; n < 150; n += 1) assert.equal(loaded.find((r) => r.path === `articles/${n}.md`).document, article(n));
   const first = await app.ask("read", { path: "tasks/7.md" });
   assert.deepEqual(
     await app.ask("links", { of: [{ path: "tasks/7.md", links: ["[[8]]", "[[tasks/9|nine]]", "[[nowhere]]", "words"] }, { path: "new.md", links: ["[[tasks/7]]"] }] }),
