@@ -50,8 +50,10 @@ impl SealedStore {
         format!("{}:{name}", self.namespace)
     }
 
+    /// Named by a digest: a secret's own name can be longer than a file's.
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(hex(self.label(name).as_bytes()))
+        let digest = ring::digest::digest(&ring::digest::SHA256, self.label(name).as_bytes());
+        self.dir.join(hex(digest.as_ref()))
     }
 }
 
@@ -132,6 +134,10 @@ mod tests {
         assert!(matches!(s.get("b"), Err(SecretError::Invalid(_))));
         std::fs::write(s.path("b"), b"short").unwrap();
         assert!(matches!(s.get("b"), Err(SecretError::Invalid(_))));
+
+        let long = "a".repeat(400);
+        s.set(&long, b"long").unwrap();
+        assert_eq!(s.get(&long).unwrap().unwrap().as_slice(), b"long");
 
         s.delete("a").unwrap();
         s.delete("a").unwrap();
