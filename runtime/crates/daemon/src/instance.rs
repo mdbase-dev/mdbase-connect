@@ -48,7 +48,7 @@ impl InstanceLock {
             opts.mode(0o600);
         }
         let mut file = opts.open(path).map_err(LockError::Io)?;
-        match file.try_lock() {
+        match mdbn_platform_native::try_lock(&file) {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(LockError::AlreadyRunning),
             Err(std::fs::TryLockError::Error(e)) => return Err(LockError::Io(e)),
@@ -68,7 +68,7 @@ impl InstanceLock {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        match file.try_lock() {
+        match mdbn_platform_native::try_lock(&file) {
             Ok(()) => {
                 let _ = file.unlock();
                 Ok(false)

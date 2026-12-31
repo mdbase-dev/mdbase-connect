@@ -1043,9 +1043,17 @@ impl<S: Store> Replica<S> {
             // An empty file has no plaintext to stage: create its empty staging.
             self.store.attachment_stage(&f.key, 0, &[])?;
         }
-        let drift = self
+        let mut drift = self
             .store
             .attachment_publish(&f.key, rev, &row.path, expect)?;
+        if drift.as_deref() == Some("missing") && matches!(expect, Expect::Revision(_)) {
+            // The prior revision we expected to replace is already absent on
+            // disk (e.g. deleted or moved while held): publish into the empty
+            // path without overwriting any concurrent bytes.
+            drift = self
+                .store
+                .attachment_publish(&f.key, rev, &row.path, Expect::Absent)?;
+        }
         if let Some(reason) = drift {
             self.store.attachment_unstage(&f.key)?;
             if self.store.disk_revision(&row.path)? != Some(rev) {

@@ -38,8 +38,9 @@ use crate::control::{CollectionState, CollectionStatus, ControlError};
 use crate::ipc::BoxStream;
 use crate::paths::Profile;
 use crate::registry::Registry;
+use crate::remote::Remote;
 use crate::secrets::{self, uuid_string};
-use crate::session::{ClientSession, Prologue};
+use crate::session::{ClientSession, Prologue, StreamCarrier};
 
 /// The client name this CLI reports in `hello`.
 const CLIENT_NAME: &str = "mdbase-cli";
@@ -115,6 +116,8 @@ pub(crate) enum DataCmd {
     Serve {
         #[command(flatten)]
         target: Target,
+        #[command(flatten)]
+        remote: serve::RemoteTarget,
     },
     /// The collection's types.
     #[command(subcommand)]
@@ -431,7 +434,7 @@ pub(crate) async fn run(
             )
             .await
         }
-        DataCmd::Serve { target } => serve::run(&target, profile).await,
+        DataCmd::Serve { target, remote } => serve::run(&target, &remote, profile).await,
         DataCmd::Types(TypesCmd::List { target }) => {
             let mut t = open(&target, profile).await?;
             let result = t
@@ -478,8 +481,16 @@ enum Method {
     Submit,
     ListResources,
     Backlinks,
+    ResolveLinks,
     Changes,
     BasesExecute,
+    ListFiles,
+    GetFile,
+    OpenUpload,
+    UploadChunk,
+    CommitUpload,
+    Receipt,
+    Await,
 }
 
 impl Method {
@@ -492,8 +503,16 @@ impl Method {
             Method::Submit => "submit",
             Method::ListResources => "list_resources",
             Method::Backlinks => "backlinks",
+            Method::ResolveLinks => "resolve_links",
             Method::Changes => "changes",
             Method::BasesExecute => "app_bases_execute_v1",
+            Method::ListFiles => "list_files",
+            Method::GetFile => "get_file",
+            Method::OpenUpload => "open_upload",
+            Method::UploadChunk => "upload_chunk",
+            Method::CommitUpload => "commit_upload",
+            Method::Receipt => "receipt",
+            Method::Await => "await",
         }
     }
 }
@@ -502,7 +521,7 @@ impl Method {
 enum Transport {
     /// A host session on the daemon's replica endpoint.
     Daemon {
-        session: ClientSession<BoxStream>,
+        session: ClientSession<StreamCarrier<BoxStream>>,
         next_id: u64,
         paged_validate: bool,
     },
@@ -513,10 +532,14 @@ enum Transport {
         session: SessionId,
         next_id: u64,
     },
+    /// The collection where it is, over the network.
+    Remote(Box<Remote>),
 }
 
 /// The `hello` feature that lets `validate` page through every record.
 const VALIDATE_PAGE: &str = "validate-page-v1";
+/// The one that ends a failed download and not the session.
+const STREAM_FAILURE: &str = "file-stream-failure-v1";
 
 impl Transport {
     /// Whether `validate` pages. A daemon started from an older build (until it
@@ -524,7 +547,16 @@ impl Transport {
     fn paged_validate(&self) -> bool {
         match self {
             Transport::Daemon { paged_validate, .. } => *paged_validate,
-            Transport::InProcess { .. } => true,
+            Transport::InProcess { .. } | Transport::Remote(_) => true,
+        }
+    }
+
+    /// When a write is as safe as this route can say: on disk here, or in the
+    /// collection's log when there is no copy here.
+    fn settled(&self) -> WaitFor {
+        match self {
+            Transport::Remote(_) => WaitFor::Confirmed,
+            _ => WaitFor::Published,
         }
     }
 
@@ -536,6 +568,7 @@ impl Transport {
             params,
         };
         let response = match self {
+            Transport::Remote(remote) => remote.request(request).await?,
             Transport::Daemon {
                 session, next_id, ..
             } => {
@@ -623,7 +656,7 @@ fn hello() -> ClientRequest {
             versions: vec![Version { major: 1, minor: 0 }],
             client_name: CLIENT_NAME.into(),
             client_version: crate::BINARY_VERSION.into(),
-            features: Some(vec![VALIDATE_PAGE.into()]),
+            features: Some(vec![VALIDATE_PAGE.into(), STREAM_FAILURE.into()]),
             timezone: None,
         }
         .to_cbor(),
@@ -956,6 +989,19 @@ enum WriteOp {
         update_refs: bool,
         if_revision: Option<String>,
     },
+    /// Delete an attachment.
+    FileDelete {
+        path: String,
+        if_revision: Option<String>,
+    },
+    /// Move an attachment, by default with the links to it.
+    FileMove {
+        from: String,
+        to: String,
+        #[serde(default = "yes")]
+        update_refs: bool,
+        if_revision: Option<String>,
+    },
 }
 
 fn yes() -> bool {
@@ -1033,8 +1079,8 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
-    let (receipt, planned) =
-        submit_on(&mut t, ops, dry_run, true, include(false, false, true)).await?;
+    let show = include(false, false, true);
+    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true, show, None).await?;
     report(receipt, &planned, json, dry_run)
 }
 
@@ -1046,8 +1092,13 @@ async fn submit_on(
     dry_run: bool,
     in_files: bool,
     show: Include,
+    mutation: Option<B16>,
 ) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
+    // A fresh mutation unless the caller names one: a rerun is a new write, and only
+    // the same mutation ID makes it the same one.
+    let mutation =
+        mutation.unwrap_or_else(|| B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy)));
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
     for op in ops {
@@ -1194,12 +1245,46 @@ async fn submit_on(
                     if_revision: revision(if_revision)?,
                 }));
             }
+            WriteOp::FileDelete { path, if_revision } => {
+                let id = files::view(t, &path).await?.id;
+                planned.push(Planned {
+                    verb: ("deleted", "delete"),
+                    id,
+                    path: Some(path),
+                    to: None,
+                });
+                wire_ops.push(intent::Op::FileDelete(intent::FileDelete {
+                    id,
+                    if_revision: revision(if_revision)?,
+                    base: None,
+                }));
+            }
+            WriteOp::FileMove {
+                from,
+                to,
+                update_refs,
+                if_revision,
+            } => {
+                let id = files::view(t, &from).await?.id;
+                planned.push(Planned {
+                    verb: ("moved", "move"),
+                    id,
+                    path: Some(from.clone()),
+                    to: Some(to.clone()),
+                });
+                wire_ops.push(intent::Op::FileMove(intent::FileMove {
+                    id,
+                    from,
+                    to,
+                    update_refs,
+                    if_revision: revision(if_revision)?,
+                }));
+            }
         }
     }
     let params = SubmitParams {
         ops: wire_ops,
-        // A fresh mutation per call: a rerun is a new write, never a replay.
-        mutation_id: Some(B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy))),
+        mutation_id: Some(mutation),
         conflict_mode: Some(ConflictMode::Reject),
         validation: None,
         source: None,
@@ -1211,7 +1296,7 @@ async fn submit_on(
         wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {
-            WaitFor::Published
+            t.settled()
         }),
         room: None,
     };
@@ -1653,6 +1738,8 @@ fn to_wire(v: &Value) -> WireValue {
     }
 }
 
+#[path = "data/files.rs"]
+mod files;
 #[path = "data/ordered.rs"]
 mod ordered;
 #[path = "data/serve.rs"]

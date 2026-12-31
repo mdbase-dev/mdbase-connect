@@ -48,12 +48,18 @@ async function fixture() {
         state.activated === false ? null : new Date(), state.revoked ? new Date() : null]
     );
   };
-  const list = (bearer = token) => app.inject({
+  const ask = (what: string) => (bearer = token) => app.inject({
     method: "GET",
-    url: "/v1/connectors/self/applications",
+    url: `/v1/connectors/self/${what}`,
     headers: { authorization: `Bearer ${bearer}` }
   });
-  return { db, userId, collection, application, grant, list };
+  const synced = async (owner: string, name: string | null, sync: "private" | "cloud_copy") => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO next_collections(collection_id,owner_user_id,runtime,sync,root_key_id,display_name)
+      VALUES($1,$2,'next',$3,$4,$5)`, [id, owner, sync, randomBytes(16), name]);
+    return id;
+  };
+  return { db, userId, collection, synced, application, grant, list: ask("applications"), collections: ask("collections") };
 }
 
 describe("GET /v1/connectors/self/applications", () => {
@@ -97,13 +103,11 @@ describe("GET /v1/connectors/self/applications", () => {
   });
 
   it("lists apps installed for the account and refuses their own credentials", async () => {
-    const { db, userId, list } = await fixture();
-    const application = randomUUID(), collection = randomUUID(), connector = randomUUID(), device = randomUUID();
+    const { db, userId, synced, list, collections } = await fixture();
+    const application = randomUUID(), collection = await synced(userId, "Library", "cloud_copy"), connector = randomUUID(), device = randomUUID();
     const installationToken = "installation_token_0123456789012345678901";
     await db.query(`INSERT INTO applications(id,canonical_identity,family_identity,name,homepage,redirect_uris)
       VALUES($1,$2,'bundle:dev.example.reader','Reader','https://reader.example/','[]')`, [application, `fixture:${application}`]);
-    await db.query(`INSERT INTO next_collections(collection_id,owner_user_id,runtime,sync,root_key_id,display_name)
-      VALUES($1,$2,'next','cloud_copy',$3,'Library')`, [collection, userId, randomBytes(16)]);
     await db.query("INSERT INTO connectors(id,user_id,name,token_hash) VALUES($1,$2,'mdbase Reader',$3)", [connector, userId, tokenHash(installationToken)]);
     const sign = randomBytes(32), kem = randomBytes(32), noise = randomBytes(32);
     await db.query(`INSERT INTO next_devices(id,connector_id,user_id,kind,sign_pk,kem_pk,noise_pk)
@@ -117,8 +121,38 @@ describe("GET /v1/connectors/self/applications", () => {
       id: "bundle:dev.example.reader", name: "Reader", distribution: "web", homepage: "https://reader.example/",
       icon: null, collections: [{ id: collection, name: "Library" }]
     }]);
-    const refused = await list(installationToken);
-    expect(refused.statusCode).toBe(403);
-    expect(refused.json().error.code).toBe("computer_credential_required");
+    for (const refused of [await list(installationToken), await collections(installationToken)]) {
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().error.code).toBe("computer_credential_required");
+    }
+  });
+});
+
+describe("GET /v1/connectors/self/collections", () => {
+  it("lists the account's own synced collections, and nothing of anyone else", async () => {
+    const { db, userId, collection, synced, collections } = await fixture();
+    const other = randomUUID();
+    await db.query("INSERT INTO users (id, email, name) VALUES ($1, 'other@example.test', 'Other')", [other]);
+    await collection("Only on a computer");
+    const notes = await synced(userId, "Notes", "cloud_copy");
+    const diary = await synced(userId, null, "private");
+    await synced(other, "Not yours", "cloud_copy");
+    const left = await synced(userId, "Left", "cloud_copy");
+    await db.query("UPDATE next_collections SET left_sync_at = now() WHERE collection_id = $1", [left]);
+
+    const response = await collections();
+
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    expect(response.json().collections.sort(byId)).toEqual([
+      { id: notes, name: "Notes", sync: "cloud_copy", owned: true },
+      { id: diary, name: null, sync: "private", owned: true }
+    ].sort(byId));
+  });
+
+  it("refuses callers without a computer credential", async () => {
+    const { collections } = await fixture();
+    expect((await collections("connector_token_not_registered_0000000000")).statusCode).toBe(401);
   });
 });

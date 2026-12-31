@@ -318,6 +318,8 @@ pub(super) enum AccountCmd {
     },
     /// Sign out: apps stop reaching your local collections through this computer.
     SignOut,
+    /// List the synced collections in your account, also those not on this computer.
+    Collections,
     /// Rename this computer in your account.
     Rename {
         /// New name (1 to 100 characters).

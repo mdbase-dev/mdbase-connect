@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use mdbn_daemon::access::CachedGrant;
-use mdbn_daemon::attest::test_signer::Signer;
+use mdbn_daemon::attest::signer::Signer;
 use mdbn_daemon::cloud::{Cloud, CloudConfig};
 use mdbn_daemon::relay::{self, RelayHost};
 use mdbn_daemon::secrets::{self, DeviceIdentity, MemoryStore, SecretStore};

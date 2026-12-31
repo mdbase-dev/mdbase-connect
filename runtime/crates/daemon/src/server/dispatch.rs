@@ -297,6 +297,7 @@ impl Daemon {
                 self.rename_computer(name).await
             }
             Method::ACCOUNT_APPLICATIONS => self.account_applications().await,
+            Method::ACCOUNT_COLLECTIONS => self.account_collections().await,
             Method::SETTINGS_GET => {
                 let inner = self.inner.lock().await;
                 to_value(&Settings {

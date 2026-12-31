@@ -40,6 +40,7 @@ impl SessionTrace {
         if let Some(error) = error {
             self.class = match error {
                 SessionError::Io(_) => "io_error",
+                SessionError::Closed(_) => "closed",
                 SessionError::Protocol("handshake timed out") => "handshake_timeout",
                 SessionError::Protocol("closed during handshake") => "handshake_eof",
                 SessionError::Protocol(_) => "protocol_error",

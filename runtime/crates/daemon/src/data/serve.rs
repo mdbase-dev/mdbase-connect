@@ -2,12 +2,17 @@
 //!
 //! Requests arrive on stdin as one JSON object per line, `{"id": n, "op": ...}`, and
 //! are answered in order on stdout: `{"id": n, "ok": ...}` or `{"id": n, "error": ...}`.
-//! Records and issues come in `{"id": n, "part": [...]}` lines
-//! before it. A line without
+//! A `load` or `validate` sends `{"id": n, "part": [...]}` lines first. A line without
 //! an `id` is an event: `ready` once, then `changed` when records move.
 //!
 //! It uses the same [`Transport`] as the other data commands, so a folder the daemon
 //! serves is reached through the daemon and any other is opened here.
+//!
+//! With `--remote`, the collection stays where it is and is reached over the network.
+//! The first time, an `approve` event carries the page a person has to open in a
+//! browser on this device. After that `offline` and `online` events say whether requests have anywhere to go;
+//! `ready` waits for the first connection. An `offline` event with the code
+//! `unauthenticated` is the last one: starting again asks for approval again.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -15,15 +20,19 @@ use std::sync::Arc;
 use mdbn_core::types::Catalog;
 use mdbn_store_file::platform::{FileEvent, FileEventKind, RelPath};
 use mdbn_store_file::publish::revision;
-use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
+use mdbn_wire::client::{BacklinksResult, Change, ChangeKind, LinkKind, ResolveLinksResult};
 
 use super::ordered::ShownMap;
 use super::*;
 use crate::control::Method as Control;
+use crate::remote::{Account, Approval};
 use crate::watch::Watcher;
 
 /// How often the daemon is asked for changes when nothing else is happening.
 const ASK_DAEMON: Duration = Duration::from_millis(250);
+/// How often a collection over the network is asked although it said nothing: it
+/// says so itself when it changes.
+const ASK_REMOTE: Duration = Duration::from_secs(60);
 /// The longest wait before an in-process folder's own timers are looked at.
 const IDLE: Duration = Duration::from_millis(1000);
 /// How many times, 20 ms apart, a write looks whether a file that someone else just changed
@@ -33,6 +42,23 @@ const SETTLE_TURNS: u32 = 150;
 const DAEMON_SETTLE_TURNS: u32 = 50;
 /// How many times a paged read starts over when a change ends its cursor.
 const RESTARTS: usize = 5;
+/// The most links the runtime resolves in one request.
+const LINKS_AT_ONCE: usize = 512;
+
+/// A collection reached over the network.
+#[derive(Debug, Args)]
+pub(crate) struct RemoteTarget {
+    /// Where this app's approval for the collection is kept. Without one there, it
+    /// asks for it.
+    #[arg(long, value_name = "FILE", requires = "app", conflicts_with_all = ["root", "collection"])]
+    remote: Option<PathBuf>,
+    /// This app's manifest, as registered with mdbase.
+    #[arg(long, value_name = "FILE")]
+    app: Option<PathBuf>,
+    /// The mdbase server to ask.
+    #[arg(long, value_name = "URL", default_value = "https://connect.mdbase.dev")]
+    server: String,
+}
 
 enum Input {
     Line(String),
@@ -45,6 +71,13 @@ struct Request {
     id: u64,
     #[serde(flatten)]
     op: Op,
+}
+
+/// Links as they are written in one record.
+#[derive(Deserialize)]
+struct LinksIn {
+    path: String,
+    links: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +110,29 @@ enum Op {
         /// Answer once the change is recorded, before the files have it.
         #[serde(default)]
         soon: bool,
+        /// A UUID that makes this write itself when it is sent again, after an
+        /// answer that never came.
+        #[serde(default)]
+        mutation: Option<String>,
+    },
+    /// Every attachment, or those in one folder.
+    Files {
+        folder: Option<String>,
+    },
+    /// Download an attachment into a local file.
+    FileGet {
+        path: String,
+        to: PathBuf,
+    },
+    /// Upload a local file as an attachment: a new one, or with `if_revision` the next
+    /// content of the one there.
+    FilePut {
+        path: String,
+        from: PathBuf,
+        if_revision: Option<String>,
+        /// As for `write`.
+        #[serde(default)]
+        mutation: Option<String>,
     },
     /// Every record, or only the ones named.
     Validate {
@@ -85,6 +141,11 @@ enum Op {
     },
     Backlinks {
         path: String,
+    },
+    /// The path of the record each link leads to where it is written, or null. A list
+    /// for each source, in the order asked.
+    Links {
+        of: Vec<LinksIn>,
     },
     Base {
         path: String,
@@ -132,16 +193,16 @@ struct Full<'a> {
 
 /// The replica dates a file from when it first saw it, which for one that was there before is too
 /// late. A copy that sync made is newer than the change it holds. The earlier of the two is right.
-fn edited(r: &RecordView, root: &Path) -> Option<i64> {
-    let file = std::fs::metadata(root.join(&r.path))
-        .and_then(|m| m.modified())
-        .ok()
+fn edited(r: &RecordView, root: Option<&Path>) -> Option<i64> {
+    let file = root
+        .and_then(|root| std::fs::metadata(root.join(&r.path)).ok())
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_millis()).ok());
     r.mtime.into_iter().chain(file).min()
 }
 
-fn full<'a>(r: &'a RecordView, root: &Path) -> Full<'a> {
+fn full<'a>(r: &'a RecordView, root: Option<&Path>) -> Full<'a> {
     Full {
         path: &r.path,
         revision: hex(&r.revision.0),
@@ -193,15 +254,67 @@ fn stale(e: &ClientError) -> bool {
     matches!(e, ClientError::Remote(e) if e.reason.as_deref() == Some("cursor_stale"))
 }
 
-pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, ClientError> {
+/// The approved account: as kept, or by asking now.
+async fn approved(at: &RemoteTarget, file: &Path) -> Result<Account, ClientError> {
+    let file = std::path::absolute(file).map_err(ClientError::Io)?;
+    if let Some(a) = Account::load(file.clone())? {
+        return Ok(a);
+    }
+    let app = at.app.as_deref().unwrap_or(Path::new(""));
+    let manifest = std::fs::read(app)
+        .map_err(|e| ControlError::invalid("application", format!("{}: {e}", app.display())))?;
+    let manifest: Value = serde_json::from_slice(&manifest)
+        .map_err(|e| ControlError::invalid("application", format!("{}: {e}", app.display())))?;
+    let show = |a: &Approval| {
+        say(&json!({
+            "event": "approve",
+            "url": a.url,
+            "expires_in": a.expires_in,
+        }))
+        .map_err(|e| ControlError::internal(e.to_string()))
+    };
+    Ok(Account::approve(file, &at.server, &manifest, show).await?)
+}
+
+pub(super) async fn run(
+    target: &Target,
+    remote: &RemoteTarget,
+    profile: &Profile,
+) -> Result<ExitCode, ClientError> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started = std::time::Instant::now();
-    let (mut t, mut stand_in) = take(target, profile).await?;
-    let root = match (&t, &target.root) {
-        (Transport::InProcess { folder, .. }, _) => folder.root.clone(),
-        (_, Some(root)) => std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()),
-        _ => PathBuf::new(),
+    let lines = tx.clone();
+    let (stay, gone) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if lines.send(Input::Line(line)).is_err() {
+                return;
+            }
+        }
+        drop(stay);
+        let _ = lines.send(Input::End);
+    });
+    let (mut t, mut stand_in) = match &remote.remote {
+        Some(file) => {
+            let account = tokio::select! {
+                a = approved(remote, file) => a?,
+                // Nobody is left to show the page to.
+                _ = gone => return Ok(ExitCode::SUCCESS),
+            };
+            let r = Remote::new(account, hello());
+            (Transport::Remote(Box::new(r)), None)
+        }
+        None => take(target, profile).await?,
     };
+    // Where the files are, when they are on this device.
+    let root = match (&t, &target.root) {
+        (Transport::Remote(_), _) => None,
+        (Transport::InProcess { folder, .. }, _) => Some(folder.root.clone()),
+        (_, Some(root)) => Some(std::fs::canonicalize(root).unwrap_or_else(|_| root.clone())),
+        _ => None,
+    };
+    let root = root.as_deref();
     // Started before the first answer, so a change made after `ready` is always seen.
     let watcher = match &t {
         Transport::InProcess { folder, .. } => {
@@ -215,39 +328,38 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             .map_err(|e| ControlError::internal(format!("watch the folder: {e}")))?;
             Some(Arc::new(w))
         }
-        Transport::Daemon { .. } => None,
+        Transport::Daemon { .. } | Transport::Remote(_) => None,
     };
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            let Ok(line) = line else { break };
-            if tx.send(Input::Line(line)).is_err() {
-                return;
-            }
-        }
-        let _ = tx.send(Input::End);
-    });
     if let Transport::InProcess { folder, .. } = &mut t {
         catch_up(folder)?;
     }
+    let daemon = matches!(t, Transport::Daemon { .. });
     let mut cursor = None;
-    changes(&mut t, &mut cursor).await?;
     let mut told = trouble(&mut t);
-    let mut shape = match definitions(&mut t).await {
-        // Said to have changed once they can be listed.
-        Err(ClientError::Remote(_)) => Vec::new(),
-        r => r?,
+    let mut shape = Vec::new();
+    let say_ready = |told: &[String], stand_in: bool| {
+        say(&json!({
+            "trouble": told,
+            "event": "ready",
+            "daemon": daemon,
+            "stand_in": stand_in,
+            "ms": started.elapsed().as_millis() as u64,
+        }))
     };
+    // A folder or the daemon is there from the start; a network may not be.
+    let mut ready = !matches!(t, Transport::Remote(_));
+    if ready {
+        changes(&mut t, &mut cursor).await?;
+        shape = listed(&mut t).await?.unwrap_or_default();
+        say_ready(&told, stand_in.is_some())?;
+    }
+    let mut away: Option<ControlError> = None;
     let mut looked = std::time::Instant::now();
     let mut missed = false;
-    say(&json!({
-        "trouble": told,
-        "event": "ready",
-        "daemon": watcher.is_none(),
-        "stand_in": stand_in.is_some(),
-        "ms": started.elapsed().as_millis() as u64,
-    }))?;
     loop {
         let wait = match &t {
+            Transport::Remote(_) if missed => IDLE,
+            Transport::Remote(_) => ASK_REMOTE,
             Transport::Daemon { .. } => ASK_DAEMON,
             Transport::InProcess { folder, .. } => folder
                 .replica
@@ -256,7 +368,14 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
                 .unwrap_or(IDLE)
                 .clamp(Duration::from_millis(5), IDLE),
         };
-        let input = tokio::time::timeout(wait, rx.recv()).await;
+        let input = match &mut t {
+            Transport::Remote(r) => tokio::select! {
+                line = rx.recv() => Some(line),
+                () = r.idle() => None,
+                () = tokio::time::sleep(wait) => None,
+            },
+            _ => tokio::time::timeout(wait, rx.recv()).await.ok(),
+        };
         if let (Transport::InProcess { folder, .. }, Some(w)) = (&mut t, &watcher) {
             let events = w.take();
             if !events.is_empty() {
@@ -265,10 +384,10 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             catch_up(folder)?;
         }
         match input {
-            Ok(None | Some(Input::End)) => return Ok(ExitCode::SUCCESS),
-            Ok(Some(Input::Line(line))) if !line.trim().is_empty() => {
+            Some(None | Some(Input::End)) => return Ok(ExitCode::SUCCESS),
+            Some(Some(Input::Line(line))) if !line.trim().is_empty() => {
                 match serde_json::from_str::<Request>(&line) {
-                    Ok(Request { id, op }) => match answer(&mut t, &root, id, op).await {
+                    Ok(Request { id, op }) => match answer(&mut t, root, id, op).await {
                         Ok(v) => say(&json!({"id": id, "ok": v}))?,
                         Err(e) => say(&json!({"id": id, "error": error_json(e)}))?,
                     },
@@ -280,6 +399,29 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             }
             _ => {}
         }
+        if let Transport::Remote(r) = &mut t {
+            // Said once per cause, not once per try.
+            if r.trouble.as_ref().map(|e| (&e.code, &e.reason))
+                != away.as_ref().map(|e| (&e.code, &e.reason))
+            {
+                away.clone_from(&r.trouble);
+                match &away {
+                    Some(e) => {
+                        let e = error_json(e.clone().into());
+                        say(&json!({"event": "offline", "error": e}))?;
+                    }
+                    None if ready => say(&json!({"event": "online"}))?,
+                    None => {}
+                }
+            }
+            if r.is_over() {
+                forget(remote)?;
+                return Ok(ExitCode::FAILURE);
+            }
+            if !r.is_open() {
+                continue;
+            }
+        }
         // A refusal here is about this moment, such as a definition being switched over: look
         // again on the next turn. Whatever was missed is covered by reading everything again.
         let moved = match changes(&mut t, &mut cursor).await {
@@ -289,6 +431,8 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
                 Some(json!({"event": "changed", "paths": [], "gone": [], "reset": true}))
             }
             Ok(moved) => moved,
+            // The connection went while asking: the next one starts from the same place.
+            Err(_) if matches!(&t, Transport::Remote(r) if !r.is_open()) => continue,
             Err(ClientError::Remote(e)) => {
                 eprintln!("mdbase serve: changes: {e}");
                 missed = true;
@@ -297,20 +441,29 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             }
             Err(e) => return Err(e),
         };
-        if moved.is_some() || looked.elapsed() >= IDLE {
+        if !ready {
+            if !missed {
+                ready = true;
+                shape = listed(&mut t).await?.unwrap_or_default();
+                say_ready(&told, false)?;
+            }
+            continue;
+        }
+        let far = matches!(t, Transport::Remote(_));
+        if moved.is_some() || looked.elapsed() >= if far { ASK_REMOTE } else { IDLE } {
             looked = std::time::Instant::now();
-            let now = match definitions(&mut t).await {
-                Ok(now) => now,
-                Err(ClientError::Remote(_)) => shape.clone(),
-                Err(e) => return Err(e),
-            };
-            if now != shape {
+            if let Some(now) = listed(&mut t).await?
+                && now != shape
+            {
                 shape = now;
                 say(&json!({"event": "definitions"}))?;
             }
             // Someone may have registered the folder since. Then it is the daemon's to serve.
-            if stand_in.is_none() && watcher.is_some() {
-                stand_in = registered(profile, &root)
+            if stand_in.is_none()
+                && watcher.is_some()
+                && let Some(root) = root
+            {
+                stand_in = registered(profile, root)
                     .ok()
                     .flatten()
                     .map(|id| StandIn { id, was: None });
@@ -332,6 +485,14 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             say(&json!({"event": "trouble", "trouble": now}))?;
             told = now;
         }
+    }
+}
+
+/// Drop an approval that will not work again, so that the next start asks for one.
+fn forget(remote: &RemoteTarget) -> Result<(), ClientError> {
+    match remote.remote.as_deref().map(std::fs::remove_file) {
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(ClientError::Io(e)),
+        _ => Ok(()),
     }
 }
 
@@ -450,6 +611,16 @@ impl StandIn {
     }
 }
 
+/// The definitions, unless this is not the moment to ask for them. They are said to have
+/// changed once they can be listed.
+async fn listed(t: &mut Transport) -> Result<Option<Vec<(String, Cbor)>>, ClientError> {
+    match definitions(t).await {
+        Ok(now) => Ok(Some(now)),
+        Err(ClientError::Remote(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Which definition files there are and what they say, as one comparable list.
 async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientError> {
     let mut out = Vec::new();
@@ -558,8 +729,8 @@ fn on_disk(root: &Path) -> Value {
 /// How much of each record is said.
 #[derive(Clone, Copy)]
 enum Row<'a> {
-    /// Everything, with the folder it is in.
-    Full(&'a Path),
+    /// Everything, with the folder it is in when that is on this device.
+    Full(Option<&'a Path>),
     Found,
 }
 
@@ -669,10 +840,10 @@ fn catch_up(folder: &mut OpenFolder) -> Result<(), ControlError> {
     }
 }
 
-/// The file that is there already and that a change is about.
+/// The note or definition that is there already and that a change is about.
 fn written(op: &WriteOp) -> Option<&String> {
     match op {
-        WriteOp::Create { .. } => None,
+        WriteOp::Create { .. } | WriteOp::FileDelete { .. } | WriteOp::FileMove { .. } => None,
         WriteOp::Document { path, .. }
         | WriteOp::ResourcePut { path, .. }
         | WriteOp::ResourceDelete { path, .. }
@@ -774,7 +945,7 @@ fn trouble(t: &mut Transport) -> Vec<String> {
             }
             out
         }
-        Transport::Daemon { .. } => Vec::new(),
+        Transport::Daemon { .. } | Transport::Remote(_) => Vec::new(),
     }
 }
 
@@ -789,7 +960,15 @@ async fn changes(
     let first = cursor.is_none();
     loop {
         let at = cursor.clone().map_or(Cbor::Null, Cbor::Text);
-        let r = t.call(Method::Changes, params(vec![at])).await?;
+        // Asked for once per connection, a collection far away says when it changes.
+        let watch = matches!(t, Transport::Remote(r) if !r.watching);
+        let ask = if watch { Cbor::Bool(true) } else { Cbor::Null };
+        let r = t
+            .call(Method::Changes, params(vec![at, Cbor::Null, ask]))
+            .await?;
+        if let (true, Transport::Remote(r)) = (watch, &mut *t) {
+            r.watching = r.is_open();
+        }
         let list: Vec<Change> = field(&r, 0).map(decode).transpose()?.unwrap_or_default();
         reset |= matches!(field(&r, 2), Some(Cbor::Bool(true)));
         let next = text(&r, 1);
@@ -816,7 +995,22 @@ async fn changes(
     ))
 }
 
-async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value, ClientError> {
+/// The app's own ID for a write, so that sending it again is the same write.
+fn mutation_id(text: Option<String>) -> Result<Option<B16>, ControlError> {
+    text.map(|m| {
+        crate::attest::uuid_bytes(&m)
+            .map(B16)
+            .ok_or_else(|| ControlError::invalid("mutation", "not a UUID"))
+    })
+    .transpose()
+}
+
+async fn answer(
+    t: &mut Transport,
+    root: Option<&Path>,
+    id: u64,
+    op: Op,
+) -> Result<Value, ClientError> {
     match op {
         Op::Load { text } => {
             all_pages(t, id, json!({}), everything(text, false), Row::Full(root)).await
@@ -826,10 +1020,18 @@ async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value
             Err(ClientError::Remote(e))
                 if e.reason.as_deref() == Some("resource_inventory_pending") =>
             {
-                Ok(on_disk(root))
+                root.map_or(Err(e.into()), |root| Ok(on_disk(root)))
             }
             r => r,
         },
+        Op::Files { folder } => files::list(t, folder).await,
+        Op::FileGet { path, to } => files::get(t, &path, &to).await,
+        Op::FilePut {
+            path,
+            from,
+            if_revision,
+            mutation,
+        } => files::put(t, &path, &from, if_revision, mutation_id(mutation)?).await,
         Op::Read { path } => {
             let view: RecordView = decode(
                 &t.call(
@@ -851,12 +1053,19 @@ async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value
             let show = include(false, false, false);
             all_pages(t, id, query, show, Row::Found).await
         }
-        Op::Write { ops, dry_run, soon } => {
-            match t {
-                Transport::InProcess { folder, .. } => settle(folder, &ops).await?,
-                Transport::Daemon { .. } => daemon_settles(t, root, &ops).await?,
+        Op::Write {
+            ops,
+            dry_run,
+            soon,
+            mutation,
+        } => {
+            match (&mut *t, root) {
+                (Transport::InProcess { folder, .. }, _) => settle(folder, &ops).await?,
+                (Transport::Daemon { .. }, Some(root)) => daemon_settles(t, root, &ops).await?,
+                _ => {}
             }
-            let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, false)).await?;
+            let (show, mutation) = (everything(true, false), mutation_id(mutation)?);
+            let (receipt, _) = submit_on(t, ops, dry_run, !soon, show, mutation).await?;
             Row::Full(root).say(id, &receipt.records.unwrap_or_default())?;
             Ok(json!({"published": receipt.published != Some(PublishState::NotPublished)}))
         }
@@ -922,6 +1131,28 @@ async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value
                     None => return Ok(json!(out)),
                 }
             }
+        }
+        Op::Links { of } => {
+            let mut out = Vec::with_capacity(of.len());
+            for LinksIn { path, links } in of {
+                let mut paths = Vec::with_capacity(links.len());
+                for some in links.chunks(LINKS_AT_ONCE) {
+                    let p = Cbor::Map(vec![
+                        (Cbor::Uint(0), Cbor::Text(path.clone())),
+                        (
+                            Cbor::Uint(1),
+                            Cbor::Array(some.iter().cloned().map(Cbor::Text).collect()),
+                        ),
+                    ]);
+                    let r: ResolveLinksResult = decode(&t.call(Method::ResolveLinks, p).await?)?;
+                    paths.extend(r.resolutions.into_iter().map(|l| match l.kind {
+                        LinkKind::Record => l.path,
+                        _ => None,
+                    }));
+                }
+                out.push(paths);
+            }
+            Ok(json!(out))
         }
         Op::Base {
             path,

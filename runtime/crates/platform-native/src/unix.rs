@@ -358,7 +358,7 @@ pub(crate) fn rename_noreplace(root: &Root, a: &RelPath, b: &RelPath) -> io::Res
         // Linux file systems without RENAME_NOREPLACE: link() refuses an
         // existing target atomically, then drop the old name.
         Err(e)
-            if cfg!(target_os = "linux")
+            if cfg!(any(target_os = "linux", target_os = "android"))
                 && e.raw_os_error() == Some(Errno::INVAL.raw_os_error()) =>
         {
             let (fa, fb) = (root.at(a, false)?, root.at(b, false)?);
@@ -424,12 +424,12 @@ fn exchange_paths(a: &Path, b: &Path) -> io::Result<()> {
     )?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn barrier(root: &Path) -> io::Result<()> {
     Ok(rustix::fs::syncfs(fs::File::open(root)?)?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn full_sync(root: &Path) -> io::Result<()> {
     Ok(rustix::fs::syncfs(fs::File::open(root)?)?)
 }
@@ -451,7 +451,7 @@ pub(crate) fn full_sync(root: &Path) -> io::Result<()> {
 
 /// Copy permissions and user xattrs (Linux), through handles opened without
 /// following a symlink in any component.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn copy_metadata(root: &Root, from: &RelPath, to: &RelPath) -> io::Result<()> {
     use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
     let from = open_read(root, from)?;
@@ -531,7 +531,7 @@ pub(crate) fn probe(_root: &Path, private: &Path) -> io::Result<Capabilities> {
     };
     #[cfg(target_os = "macos")]
     let gate = crate::macos::volume_can_swap(private).unwrap_or(false);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let gate = true;
     // Swap only counts if it really swapped (never trust the return code alone).
     let swaps =

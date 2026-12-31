@@ -54,6 +54,33 @@ it.each(cases)("maps the daemon refusal for $name through the broker to the clie
   }
 });
 
+it("tells the daemon when the client leaves, so its session ends", async () => {
+  const db = { query: vi.fn(async () => ({ rows: [{ connector_id: "connector", relay_generation: "1", noise_pk: Buffer.alloc(32, 1) }] })) } as unknown as DatabasePool;
+  const broker = new LocalRelayBroker();
+  const pipes = new NoisePipes(db, broker);
+  const device = new Socket();
+  const client = new Socket();
+  const get = vi.fn();
+  registerNoisePipeClientRoute({ get } as unknown as FastifyInstance, { db, broker, egress: { add: vi.fn() } as unknown as EgressMeter });
+  const handle = get.mock.calls[0]![2] as (socket: WebSocket) => void;
+  try {
+    await pipes.attach(device as unknown as WebSocket, "connector", "1", "device");
+    handle(client as unknown as WebSocket);
+    client.emit("message", Buffer.from(JSON.stringify({
+      type: "pipe_auth", access_token: "fixture-token", collection: "collection", grant: "grant",
+      device: "device", device_noise_pk: Buffer.alloc(32, 1).toString("hex"),
+    })), false);
+    await vi.waitFor(() => expect(client.send).toHaveBeenCalledTimes(1));
+    const opened = JSON.parse(String(device.send.mock.calls[0]![0])) as { pipe_id: string };
+    client.close();
+    await vi.waitFor(() => expect(device.send).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(device.send.mock.calls[1]![0]))).toEqual({ type: "pipe_close", pipe_id: opened.pipe_id, reason: "client_closed" });
+  } finally {
+    pipes.close();
+    await broker.close();
+  }
+});
+
 it("counts a pipe's client bytes in each direction under the client's bundle family", async () => {
   const db = { query: vi.fn(async () => ({ rows: [{
     connector_id: "connector", application_family: "bundle:dev.example.notes", relay_generation: "1", noise_pk: Buffer.alloc(32, 1)

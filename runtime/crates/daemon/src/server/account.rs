@@ -175,24 +175,24 @@ impl Daemon {
     /// The apps approved anywhere in the account. A read: no account gate, no
     /// status bump, no activity entry.
     pub(super) async fn account_applications(&self) -> Result<Value, ControlError> {
-        let ctx = self.sync_ctx().ok_or_else(|| {
+        let applications = self.signed_in()?.cloud.account_applications().await;
+        Ok(json!({ "applications": applications.map_err(account_read_error)? }))
+    }
+
+    /// The account's synced collections, on this computer or not. A read, as above.
+    pub(super) async fn account_collections(&self) -> Result<Value, ControlError> {
+        let collections = self.signed_in()?.cloud.account_collections().await;
+        Ok(json!({ "collections": collections.map_err(account_read_error)? }))
+    }
+
+    fn signed_in(&self) -> Result<crate::collections::SyncCtx, ControlError> {
+        self.sync_ctx().ok_or_else(|| {
             ControlError::new(
                 "unauthenticated",
                 "not_signed_in",
                 "sign this computer in first",
             )
-        })?;
-        let applications = ctx
-            .cloud
-            .account_applications()
-            .await
-            .map_err(|e| match e {
-                crate::cloud::CloudError::Unauthenticated => {
-                    ControlError::new("unauthenticated", "authentication_required", e.to_string())
-                }
-                e => ControlError::unavailable("account_unreachable", e.to_string()),
-            })?;
-        Ok(json!({ "applications": applications }))
+        })
     }
 
     fn set_account_error(&self, e: &str) {
@@ -892,5 +892,14 @@ impl Daemon {
         self.invalidate_account(remove).await?;
         tracing::info!("signed out");
         Ok(json!({}))
+    }
+}
+
+fn account_read_error(e: crate::cloud::CloudError) -> ControlError {
+    match e {
+        crate::cloud::CloudError::Unauthenticated => {
+            ControlError::new("unauthenticated", "authentication_required", e.to_string())
+        }
+        e => ControlError::unavailable("account_unreachable", e.to_string()),
     }
 }

@@ -317,6 +317,10 @@ impl Method {
     /// account, with the account collections each can use. Needs sign-in and a
     /// reachable account; never includes local paths.
     pub const ACCOUNT_APPLICATIONS: &'static str = "account.applications";
+    /// → `{collections: [AccountCollection]}`: the account's synced collections,
+    /// also those that aren't on this computer. Needs sign-in and a reachable
+    /// account.
+    pub const ACCOUNT_COLLECTIONS: &'static str = "account.collections";
     /// → `{nonce}`: start caller authentication on this connection.
     pub const AUTH_CHALLENGE: &'static str = "auth.challenge";
     /// `{proof}` → `{}`: `proof = hex(HMAC-SHA256(control key, "mdbase/v1/control-auth" ‖ nonce))`.

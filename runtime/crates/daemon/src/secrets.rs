@@ -5,7 +5,8 @@
 //! Keyring, KWallet) on Linux, through the `keyring` crate. They never appear in
 //! files, process arguments, logs, status output or control errors. Production
 //! never falls back to a plaintext file: an unavailable credential store makes the
-//! daemon report `credential_store_unavailable`.
+//! daemon report `credential_store_unavailable`. Android has none a program can reach,
+//! so there they are files sealed with a key from its Keystore (`sealed_secrets`).
 //!
 //! Debug builds and unit tests may select an owner-only file backend with **both**
 //! `MDBASE_ENV=test` and `MDBASE_SECRET_BACKEND=insecure-test-file`. The type and
@@ -81,8 +82,15 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), SecretError>;
     /// Delete a secret; deleting a missing one is not an error.
     fn delete(&self, name: &str) -> Result<(), SecretError>;
-    /// Short backend name for status (`keychain`, `insecure-test-file`, `memory`).
+    /// Short backend name for status (`keychain`, `android-keystore`,
+    /// `insecure-test-file`, `memory`).
     fn backend(&self) -> &'static str;
+    /// Whether the operating system guards what is in here, so that it may hold the
+    /// keys of private collections (`R`, and SAS requester state): its credential
+    /// store, or files sealed by Android's Keystore.
+    fn guarded(&self) -> bool {
+        matches!(self.backend(), "keychain" | "android-keystore")
+    }
 }
 
 impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
@@ -118,9 +126,16 @@ pub fn store_for(namespace: &str, _state_dir: &Path) -> Box<dyn SecretStore> {
             });
         }
     }
-    Box::new(KeychainStore {
-        namespace: namespace.to_string(),
-    })
+    #[cfg(target_os = "android")]
+    return Box::new(crate::sealed_secrets::SealedStore::new(
+        namespace,
+        _state_dir,
+        std::env::var(crate::sealed_secrets::KEY_VAR)
+            .ok()
+            .as_deref(),
+    ));
+    #[cfg(not(target_os = "android"))]
+    Box::new(KeychainStore { namespace })
 }
 
 fn profile_namespace(namespace: &str) -> String {

@@ -36,14 +36,9 @@ impl Daemon {
         });
         checks.push(Check {
             id: "secret_backend".into(),
-            status: if self.secrets.backend() == "keychain" {
-                "ok"
-            } else {
-                "warn"
-            }
-            .into(),
+            status: if self.secrets.guarded() { "ok" } else { "warn" }.into(),
             detail: format!("secrets are stored in: {}", self.secrets.backend()),
-            action: (self.secrets.backend() != "keychain")
+            action: (!self.secrets.guarded())
                 .then(|| "Test-only backend; never use it for real collections.".into()),
         });
         checks.push(match &self.trust {

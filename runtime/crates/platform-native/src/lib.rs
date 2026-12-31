@@ -38,6 +38,7 @@ mod error;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod linux;
+mod lock;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
@@ -50,6 +51,7 @@ mod unix;
 #[allow(unsafe_code)]
 mod windows;
 
+pub use lock::try_lock;
 pub use native::{NativePlatform, OpenOptions, PlatformDiagnostics};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteIndex, SqliteJournal};

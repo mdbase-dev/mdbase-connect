@@ -228,7 +228,8 @@ fn is_declaration_id(v: &str) -> bool {
     sep
 }
 
-fn installation_id(signing: &[u8]) -> [u8; 16] {
+/// The installation ID Connect derives from an installation's signing key.
+pub fn installation_id(signing: &[u8]) -> [u8; 16] {
     let mut d = Sha256::new();
     d.update(INSTALLATION_ID_DOMAIN);
     d.update((signing.len() as u32).to_be_bytes());
@@ -260,11 +261,10 @@ const DURABLE_OPS: &[&str] = &[
     "sync",
 ];
 
-fn requires_durable(b: &Binding) -> bool {
-    b.requested_operations
-        .iter()
-        .any(|o| DURABLE_OPS.contains(&o.as_str()))
-        || b.requested_files.as_ref().is_some_and(|f| {
+/// Whether what is asked for can change the collection.
+pub fn requires_durable(operations: &[String], files: Option<&FileRequest>) -> bool {
+    operations.iter().any(|o| DURABLE_OPS.contains(&o.as_str()))
+        || files.is_some_and(|f| {
             f.actions
                 .iter()
                 .any(|a| matches!(a.as_str(), "add" | "replace" | "move" | "delete"))
@@ -320,7 +320,7 @@ impl Binding {
             || c.semantic_capabilities == 0
             || c.durable_mutation == Some(0)
             || c.authorization_binding != self.protocol_version
-            || !contracts_valid(c, requires_durable(self))
+            || !contracts_valid(c, requires_durable(ops, self.requested_files.as_ref()))
             || (ops.is_empty() && self.requested_files.is_none())
             || ops
                 .iter()
@@ -488,9 +488,8 @@ fn verify_p256(key_sec1: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         .is_ok()
 }
 
-/// Test-only signer (`ring`), normalising to low-S like Connect's clients.
-#[doc(hidden)]
-pub mod test_signer {
+/// P-256 signing (`ring`), normalising to low-S like Connect's clients.
+pub mod signer {
     use super::*;
     use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
@@ -515,13 +514,23 @@ pub mod test_signer {
 
         /// A fresh random key.
         pub fn random() -> Signer {
+            Signer::generate().unwrap().0
+        }
+
+        /// A fresh random key and the PKCS#8 to keep it as.
+        pub fn generate() -> Option<(Signer, Vec<u8>)> {
             let rng = ring::rand::SystemRandom::new();
             let pkcs8 =
-                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            Signer(
-                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                    .unwrap(),
-            )
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).ok()?;
+            Some((Signer::from_pkcs8(pkcs8.as_ref())?, pkcs8.as_ref().to_vec()))
+        }
+
+        /// A stored key.
+        pub fn from_pkcs8(pkcs8: &[u8]) -> Option<Signer> {
+            let rng = ring::rand::SystemRandom::new();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &rng)
+                .ok()
+                .map(Signer)
         }
 
         /// SEC1 public key, base64url.
@@ -647,7 +656,7 @@ pub fn verify_client_key(
 
 #[cfg(test)]
 mod tests {
-    use super::test_signer::Signer;
+    use super::signer::Signer;
     use super::*;
 
     fn fixture() -> (Proof, Signer, serde_json::Value) {

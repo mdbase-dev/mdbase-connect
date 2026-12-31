@@ -11,7 +11,7 @@ use mdbn_daemon::control::{CollectionState, CollectionStatus, Method};
 use mdbn_daemon::paths::Profile;
 use mdbn_daemon::secrets::{self, MemoryStore};
 use mdbn_daemon::server;
-use mdbn_daemon::session::{ClientSession, Prologue, request};
+use mdbn_daemon::session::{ClientSession, Prologue, StreamCarrier, request};
 use mdbn_wire::Wire;
 use mdbn_wire::client::{ClientResponse, HelloParams};
 use mdbn_wire::common::Version;
@@ -49,7 +49,7 @@ async fn wait_state(c: &mut ControlClient, id: &str, want: CollectionState) -> O
     );
 }
 
-type Session = ClientSession<mdbn_daemon::ipc::BoxStream>;
+type Session = ClientSession<StreamCarrier<mdbn_daemon::ipc::BoxStream>>;
 
 async fn host_hello(profile: &Profile, keys: &MemoryStore, collection: &str) -> ClientResponse {
     host_session(profile, keys, collection).await.1

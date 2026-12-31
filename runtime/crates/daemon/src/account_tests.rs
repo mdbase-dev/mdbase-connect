@@ -1042,20 +1042,25 @@ async fn a_saved_policy_cursor_from_an_old_connector_does_not_stop_the_relay() {
     assert!(saved.leases.is_empty(), "old grants are not served");
 }
 
-/// `account.applications` forwards the account's approved apps over an
-/// unprivileged connection, reads with the connector credential, refuses a
-/// malformed reply whole, and records nothing in activity.
-#[tokio::test]
-async fn account_applications_lists_the_accounts_apps_without_side_effects() {
+/// `account.applications` and `account.collections` forward what the account has
+/// over an unprivileged connection, read with the connector credential, refuse a
+/// malformed reply whole, and record nothing in activity.
+async fn lists_without_side_effects(
+    method: &str,
+    path: &str,
+    listed: Value,
+    kept: Value,
+    malformed: [Value; 2],
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let dir = crate::testutil::TestDir::new("account-applications");
+    let dir = crate::testutil::TestDir::new(path);
     let d = daemon(&dir);
     let call = || async {
         d.handle_and_note(
             &Request {
                 v: PROTOCOL,
                 id: 1,
-                method: Method::ACCOUNT_APPLICATIONS.into(),
+                method: method.into(),
                 params: json!({}),
             },
             &mut ConnAuth::default(),
@@ -1081,26 +1086,12 @@ async fn account_applications_lists_the_accounts_apps_without_side_effects() {
     d.secrets
         .set(crate::cloud::CONNECTOR_TOKEN, b"con_apps_fixture")
         .unwrap();
-    let listed = json!({"applications":[
-        {"id":"app-1","name":"TaskNotes","distribution":"web",
-         "homepage":"https://app.example/","icon":"https://app.example/icon.png",
-         "collections":[{"id":"col-1","name":"Notes"}],"future_field":true},
-        {"id":"app-2","name":"Editor","distribution":"portable",
-         "homepage":null,"icon":null,"collections":[]}
-    ]});
+    let [first, second] = malformed;
     let replies = [
-        (200, listed.clone()),
+        (200, listed),
         (401, json!({"error":{"code":"unauthenticated"}})),
-        (
-            200,
-            json!({"applications":[{"id":"app-1","name":"","distribution":"web",
-                "homepage":null,"icon":null,"collections":[]}]}),
-        ),
-        (
-            200,
-            json!({"applications":[{"id":"app-1","name":"A","distribution":"native",
-                "homepage":null,"icon":null,"collections":[]}]}),
-        ),
+        (200, first),
+        (200, second),
         (404, json!({"error":{"code":"not_found"}})),
     ];
     let fixture = tokio::spawn(async move {
@@ -1130,12 +1121,7 @@ async fn account_applications_lists_the_accounts_apps_without_side_effects() {
         requests
     });
 
-    let mut expected = listed;
-    expected["applications"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("future_field");
-    assert_eq!(call().await.unwrap(), expected);
+    assert_eq!(call().await.unwrap(), kept);
     for (code, reason) in [
         ("unauthenticated", "authentication_required"),
         ("unavailable", "account_unreachable"),
@@ -1147,7 +1133,7 @@ async fn account_applications_lists_the_accounts_apps_without_side_effects() {
     }
     for request in fixture.await.unwrap() {
         assert!(
-            request.starts_with("get /v1/connectors/self/applications "),
+            request.starts_with(&format!("get /v1/connectors/self/{path} ")),
             "{request}"
         );
         assert!(
@@ -1156,4 +1142,49 @@ async fn account_applications_lists_the_accounts_apps_without_side_effects() {
         );
     }
     assert!(d.activity.list(10).is_empty());
+}
+
+#[tokio::test]
+async fn account_applications_lists_the_accounts_apps() {
+    let app = |name: &str, distribution: &str| {
+        json!({"applications":[{"id":"app-1","name":name,"distribution":distribution,
+            "homepage":null,"icon":null,"collections":[]}]})
+    };
+    let kept = json!({"applications":[
+        {"id":"app-1","name":"TaskNotes","distribution":"web",
+         "homepage":"https://app.example/","icon":"https://app.example/icon.png",
+         "collections":[{"id":"col-1","name":"Notes"}]},
+        {"id":"app-2","name":"Editor","distribution":"portable",
+         "homepage":null,"icon":null,"collections":[]}
+    ]});
+    let mut listed = kept.clone();
+    listed["applications"][0]["future_field"] = json!(true);
+    lists_without_side_effects(
+        Method::ACCOUNT_APPLICATIONS,
+        "applications",
+        listed,
+        kept,
+        [app("", "web"), app("A", "native")],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn account_collections_lists_what_is_synced_anywhere() {
+    const ID: &str = "44444444-4444-4444-8444-444444444444";
+    let one = |id: &str, sync: &str| json!({"collections":[{"id":id,"name":"A","sync":sync,"owned":true}]});
+    let kept = json!({"collections":[
+        {"id":ID,"name":"Notes","sync":"cloud_copy","owned":true},
+        {"id":"55555555-5555-4555-8555-555555555555","name":null,"sync":"private","owned":false}
+    ]});
+    let mut listed = kept.clone();
+    listed["collections"][0]["future_field"] = json!(true);
+    lists_without_side_effects(
+        Method::ACCOUNT_COLLECTIONS,
+        "collections",
+        listed,
+        kept,
+        [one("not an id", "private"), one(ID, "other")],
+    )
+    .await;
 }

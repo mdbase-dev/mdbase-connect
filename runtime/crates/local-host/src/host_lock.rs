@@ -278,7 +278,7 @@ impl HostLock {
         if !file.metadata()?.is_file() {
             return Err(LockError::Unsafe(lock));
         }
-        match file.try_lock() {
+        match mdbn_platform_native::try_lock(&file) {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(LockError::Held(read_descriptor_in(&dir)));
@@ -315,7 +315,7 @@ impl HostLock {
         if !file.metadata()?.is_file() {
             return Err(LockError::Unsafe(lock));
         }
-        match file.try_lock() {
+        match mdbn_platform_native::try_lock(&file) {
             Ok(()) => {
                 let _ = file.unlock();
                 Ok(false)
