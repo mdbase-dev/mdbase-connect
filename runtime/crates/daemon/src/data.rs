@@ -1306,7 +1306,7 @@ async fn submit_on(
         .next()
         .ok_or_else(|| ControlError::internal("submit returned no receipt"))?;
     match (receipt.state, &receipt.problem) {
-        (ReceiptState::Rejected, Some(p)) => return Err(problem(p).into()),
+        (ReceiptState::Rejected, Some(p)) => return Err(refused_write(p).into()),
         (ReceiptState::Rejected, None) => {
             return Err(ControlError::internal("the write was rejected without a reason").into());
         }
@@ -1326,6 +1326,30 @@ async fn submit_on(
         _ => {}
     }
     Ok((receipt, planned))
+}
+
+/// Why a write was refused. An error has room for a message only, so for a record that
+/// would be invalid it names the first thing wrong with it.
+fn refused_write(p: &Problem) -> ControlError {
+    let mut e = problem(p);
+    let first = p
+        .issues
+        .iter()
+        .flatten()
+        .find(|i| i.severity == Severity::Error);
+    if let Some(i) = first {
+        let at = match &i.details {
+            Some(WireValue::Map(m)) => m.iter().find(|(k, _)| k == "location"),
+            _ => None,
+        };
+        let at = match at {
+            Some((_, WireValue::Text(at))) => at.trim_start_matches('/'),
+            _ => "",
+        };
+        let sep = if at.is_empty() { "" } else { ": " };
+        e.message = format!("{}: {at}{sep}{}", e.message, i.message);
+    }
+    e
 }
 
 /// Print what a write did.

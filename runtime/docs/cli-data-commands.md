@@ -65,6 +65,30 @@ use, and the facade calls it. That is a move, not a copy.
   runtime's ordinary live view,
   including its three-second external-move pairing window.
 
+## `serve`
+
+`mdbase serve -C ROOT` (hidden) keeps one collection open for the program that starts
+it and answers requests over stdin and stdout, one JSON object per line. Its consumer
+is the native desktop app in development, which would otherwise start a process, and
+rescan the folder, for every read. It uses the same transports and operations as the
+commands above.
+
+- **Requests** are `{"id": n, "op": ...}`: `load`, `definitions`, `read`, `read_many`,
+  `query`, `write`, `validate`, `backlinks`, `base` and `sync`. The fields of each are in
+  `Op` in `src/data/serve.rs`.
+- **Answers** come in order: any number of `{"id", "part": [...]}` lines, then
+  `{"id", "ok"}` or `{"id", "error": {code, reason, message}}`. `{"id", "again": true}`
+  means a change ended a paged read: forget the parts so far.
+- **Events** have no `id`: `ready` once, then `changed`, `definitions`, `trouble` and
+  `handed_back`.
+- It ends when stdin closes.
+- Records are named by path only, never by ID. So, unlike the one-shot commands, it can
+  open a registered folder itself while the daemon is off or has the collection paused.
+  When the daemon wants the folder it lets go, says `handed_back` and exits, and the
+  program starts it again to go through the daemon.
+- A write waits, for up to 3 seconds, for a file someone else just changed, so an edit
+  made on the older text is refused as a conflict.
+
 ## Contracts
 
 - **Paths first.** The library and the daemon each assign their own record IDs,

@@ -15,6 +15,8 @@ export interface PersistedUpdateState {
   schema_version: 1;
   installation_id: string;
   highest_trusted_version?: string;
+  /** Exclusive releases must not raise the general channel's rollback floor. */
+  highest_exclusive_version?: string;
   last_checked_at?: string;
   /** A bundled daemon version that did not become ready and was rolled back. */
   daemon_held_back?: {
@@ -124,10 +126,12 @@ export function parsePersistedState(value: unknown): PersistedUpdateState {
     schema_version: 1,
     installation_id: state.installation_id
   };
-  if (state.highest_trusted_version !== undefined) {
-    if (typeof state.highest_trusted_version !== "string") throw new Error("Trusted version is invalid.");
-    compareVersions(state.highest_trusted_version, state.highest_trusted_version);
-    parsed.highest_trusted_version = state.highest_trusted_version;
+  for (const key of ["highest_trusted_version", "highest_exclusive_version"] as const) {
+    const version = state[key];
+    if (version === undefined) continue;
+    if (typeof version !== "string") throw new Error("Trusted version is invalid.");
+    compareVersions(version, version);
+    parsed[key] = version;
   }
   if (state.last_checked_at !== undefined) {
     if (typeof state.last_checked_at !== "string" || !Number.isFinite(Date.parse(state.last_checked_at))) {

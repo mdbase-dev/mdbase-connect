@@ -696,3 +696,44 @@ test("a running version first recorded now starts its spacing at the next update
   assert.equal(recorded.version, "0.1.0-beta.9");
   assert.ok(Date.now() - Date.parse(recorded.since) < 60_000);
 });
+
+test("manual and required checks cannot cross the exclusive audience, including after opt-out", async () => {
+  const { store } = await fixture();
+  const reports = [];
+  const runtime = backend({
+    reportAudience(id, enabled) { reports.push([id, enabled]); },
+    async *findReleases(_signal, enabled) {
+      assert.equal(enabled, reports.at(-1)[1]);
+      yield { manifest: { ...signedManifest(), early_access_only: true, blocked_versions: [this.currentVersion] } };
+    }
+  });
+  const coordinator = new UpdateCoordinator(store, runtime);
+  await coordinator.initialize();
+  assert.equal((await coordinator.check(true)).phase, "idle");
+  assert.equal((await store.load()).highest_trusted_version, undefined);
+  await coordinator.setEarlyAccess(true);
+  assert.equal((await coordinator.check()).phase, "ready");
+  assert.equal((await coordinator.setEarlyAccess(false)).can_install, false);
+  await assert.rejects(coordinator.install(), /No update/);
+  assert.equal((await coordinator.check(true)).phase, "idle");
+  assert.deepEqual(reports.map(([, enabled]) => enabled), [false, true, true, false, false]);
+  assert.equal(new Set(reports.map(([id]) => id)).size, 1);
+});
+
+test("an exclusive offer does not raise the rollback floor for general releases after opting out", async () => {
+  const { store } = await fixture();
+  const runtime = backend({
+    async *findReleases(_signal, enabled) {
+      if (enabled) yield { manifest: { ...releaseManifest("0.1.0-beta.10"), early_access_only: true } };
+      yield { manifest: signedManifest() };
+    }
+  });
+  const coordinator = new UpdateCoordinator(store, runtime);
+  await coordinator.setEarlyAccess(true);
+  assert.equal((await coordinator.check()).target_version, "0.1.0-beta.10");
+  await coordinator.setEarlyAccess(false);
+  assert.equal((await store.load()).highest_exclusive_version, "0.1.0-beta.10");
+  const general = await coordinator.check();
+  assert.equal(general.phase, "ready");
+  assert.equal(general.target_version, "0.1.0-beta.9");
+});

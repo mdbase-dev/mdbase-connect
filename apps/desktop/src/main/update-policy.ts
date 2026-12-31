@@ -21,6 +21,7 @@ export interface UpdateTarget {
 }
 
 export interface UpdateManifest {
+  early_access_only?: true;
   schema_version: 1;
   version: string;
   tag: string;
@@ -171,6 +172,7 @@ export function decideUpdate(input: {
     throw new Error("The rollout document does not match its release.");
   }
   parseVersion(currentVersion);
+  if (manifest.early_access_only && !earlyAccess) return { kind: "current" };
   if (!acceptsReleaseChannel(channel, manifest.channel)) return { kind: "current" };
   if (highestTrustedVersion && compareVersions(manifest.version, highestTrustedVersion) < 0) {
     return { kind: "blocked", reason: "The release manifest is older than the last trusted release." };
@@ -234,9 +236,10 @@ export function parseRolloutDocument(value: unknown): RolloutDocument {
   };
 }
 
-export function parseUpdateManifest(value: unknown): UpdateManifest {
+export function parseUpdateManifest(value: unknown, exclusive = false): UpdateManifest {
   const root = object(value, "Update manifest");
   exactKeys(root, [
+    ...(exclusive ? ["early_access_only"] : []),
     "schema_version",
     "version",
     "tag",
@@ -248,6 +251,7 @@ export function parseUpdateManifest(value: unknown): UpdateManifest {
     "blocked_versions",
     "targets"
   ], "Update manifest");
+  if (exclusive && root.early_access_only !== true) throw new Error("Expected an early-access-only manifest.");
   if (root.schema_version !== UPDATE_MANIFEST_SCHEMA_VERSION) {
     throw new Error(`Unsupported update manifest schema ${String(root.schema_version)}.`);
   }
@@ -303,6 +307,7 @@ export function parseUpdateManifest(value: unknown): UpdateManifest {
   if (Object.keys(targets).length === 0) throw new Error("Update manifest has no targets.");
 
   return {
+    ...(exclusive ? { early_access_only: true as const } : {}),
     schema_version: 1,
     version,
     tag,

@@ -116,10 +116,21 @@ release's first stage. Without it, an installation takes **at most one optional
 update a day**: the next one waits until 24 hours after the update that
 installed the running version. Turning early access on checks at once.
 
-**Check now** deliberately opts the local user into an otherwise deferred or
+Exclusive releases use a separate signed manifest. Only opted-in apps look
+for it. Older apps skip it, and neither manual nor required checks can opt
+an installation in. Turning early access off clears any exclusive offer.
+It leaves installed versions in place until a newer general release arrives.
+
+Packaged builds report the setting to `usage-ingest.mdbase.dev` during
+update checks and when it changes. The payload contains the UTC day, a
+daily token (HMAC-SHA256 of `desktop-audience/v1/YYYY-MM-DD` keyed by the
+local installation ID), and the setting. The installation ID stays local.
+The service deduplicates checks and replaces completed days with totals.
+Reporting is independent of verification and installation.
+
+For general releases, **Check now** deliberately opts the local user into an otherwise deferred or
 held release, and ignores the daily spacing. Required updates (a running version
-in the newest release's `blocked_versions`) ignore rollout, early access and
-spacing.
+in the newest release's `blocked_versions`) ignore rollout and spacing within the eligible audience.
 
 `UPDATE_BLOCKED_VERSIONS` is a comma-separated list of exact semantic versions.
 Changing it requires a new release tag and newly signed manifest; published

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { plan, releaseTag, updatePair } from "./desktop-macos-update.mjs";
+import { plan, releaseTag, updatePair, waitForUpdate } from "./desktop-macos-update.mjs";
 
 const signedVersion = (version) => ({
   tag_name: `v${version}`,
@@ -80,4 +80,24 @@ test("plan writes the pair or the skip reason for the workflow", () => {
   const skipped = join(mkdtempSync(join(tmpdir(), "macos-update-")), "output");
   plan({ ARCH: "arm64", GITHUB_OUTPUT: skipped }, [unsigned(208), signed(190)]);
   assert.match(readFileSync(skipped, "utf8"), /^skip=true\nreason=v0\.1\.0-beta\.208 is an explicitly unsigned/);
+});
+
+test("general macOS update checks skip exclusive builds as both source and target", () => {
+  const exclusive = number => ({ ...signed(number), assets: [{ name: "mdbase-connect-early-v1.json" }] });
+  assert.deepEqual(pair({ releases: [exclusive(209), signed(208), exclusive(201), signed(190)] }), pair());
+});
+
+test("a deferred rollout invokes Check now once and still requires the planned version", async () => {
+  const sent = [];
+  const deferred = { phase: "deferred", can_check: true, target_version: "0.9.152" };
+  const states = [deferred, deferred, { phase: "ready", target_version: "0.9.152" }];
+  const older = { pid: process.pid, window: {
+    evaluate: () => states.shift(),
+    send: command => sent.push(command)
+  } };
+  await waitForUpdate(older, "0.9.152");
+  states.push(deferred, { phase: "ready", target_version: "0.9.151" });
+  await assert.rejects(waitForUpdate(older, "0.9.153"), /stopped: deferred/);
+  await assert.rejects(waitForUpdate(older, "0.9.152"), /staged a different release/);
+  assert.deepEqual(sent, ["window.mdbaseConnect.checkForUpdates()"]);
 });

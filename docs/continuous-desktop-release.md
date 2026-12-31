@@ -109,9 +109,29 @@ wait for production even when a reviewer considers it compatible. Do not widen
 the allowlist as a release workaround. Each build and the final publication
 recheck readiness and compatibility without `production_verified_commit`.
 
+## Early-access-only builds
+
+Ship the updater that understands exclusive releases to everyone first.
+Set `audience` in `config/desktop-audience.json` to `early-access` in the
+same commit as the change to test. It applies to every Desktop release from
+that commit onward until changed back. The tag fixes the audience, including
+on retries. Only `early-access` and `everyone` are valid.
+
+Exclusive tags are public GitHub prereleases. They publish the signed
+`mdbase-connect-early-v1.json` with `early_access_only: true` and omit both
+general bootstraps. They skip website and general macOS update dispatches.
+The coordinator counts them as published but skips them when widening.
+They can be held or returned to early access. They do not prevent older
+general releases from progressing. Anyone can still download public assets.
+
+To promote the changes, set the audience back to `everyone`. This alone
+triggers a new version with normal rollout. Revert any changes that should
+stay out of the general build before switching back. Ship mandatory fixes
+to everyone.
+
 ## Rollout and stopping
 
-The signed permanent channel and legacy bootstrap both contain **100%** rollout
+For general releases the signed permanent channel and legacy bootstrap both contain **100%** rollout
 with the existing version-tag seed, and are never replaced. The coordinator
 still verifies the last published channel's original signature before selecting
 a new release.
@@ -236,3 +256,24 @@ change for independent desktop/SDK versions. Neither consumer is modified here.
    starts at early access and widens automatically, and the 24-hour gap ends.
 
 Tests: `node --test scripts/lib/continuous-client-release.test.mjs scripts/lib/continuous-desktop-release.test.mjs scripts/lib/desktop-rollout.test.mjs`.
+
+## Independent native previews
+
+Leave the Electron audience at `everyone` during Blood testing. Blood uses a
+separate source repository, package builder, and tag sequence
+`blood-desktop-vX.Y.Z`. Electron only accepts `v` tags, so a preview never
+reserves an Electron version, changes its rollback floor, or interrupts a
+fix already rolling out.
+
+The native builder creates standalone ZIPs for Linux and Windows x64.
+Once approved for distribution, publish them as a GitHub prerelease with a
+`SHA256SUMS` file from the builder. Keep the tag outside the Electron release
+sequence and omit all Electron update metadata. The release page is public.
+The newest preview tag is authoritative. A missing checksum list or platform
+entry hides the offer. Removing a preview asset alone does not withdraw it
+from discovery.
+
+Opted-in users see a separate release-page link in Settings. The app checks
+for a matching package name, never downloads or runs the preview, and accepts
+no URL from the renderer. Checksums identify packages and do not establish
+signer identity. Keep Electron installed for updates and daemon maintenance.
