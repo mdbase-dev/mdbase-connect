@@ -20,7 +20,7 @@ use std::sync::Arc;
 use mdbn_core::types::Catalog;
 use mdbn_store_file::platform::{FileEvent, FileEventKind, RelPath};
 use mdbn_store_file::publish::revision;
-use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
+use mdbn_wire::client::{BacklinksResult, Change, ChangeKind, LinkKind, ResolveLinksResult};
 
 use super::ordered::ShownMap;
 use super::*;
@@ -42,6 +42,8 @@ const SETTLE_TURNS: u32 = 150;
 const DAEMON_SETTLE_TURNS: u32 = 50;
 /// How many times a paged read starts over when a change ends its cursor.
 const RESTARTS: usize = 5;
+/// The most links the runtime resolves in one request.
+const LINKS_AT_ONCE: usize = 512;
 
 /// A collection reached over the network.
 #[derive(Debug, Args)]
@@ -69,6 +71,13 @@ struct Request {
     id: u64,
     #[serde(flatten)]
     op: Op,
+}
+
+/// Links as they are written in one record.
+#[derive(Deserialize)]
+struct LinksIn {
+    path: String,
+    links: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +141,11 @@ enum Op {
     },
     Backlinks {
         path: String,
+    },
+    /// The path of the record each link leads to where it is written, or null. A list
+    /// for each source, in the order asked.
+    Links {
+        of: Vec<LinksIn>,
     },
     Base {
         path: String,
@@ -1117,6 +1131,28 @@ async fn answer(
                     None => return Ok(json!(out)),
                 }
             }
+        }
+        Op::Links { of } => {
+            let mut out = Vec::with_capacity(of.len());
+            for LinksIn { path, links } in of {
+                let mut paths = Vec::with_capacity(links.len());
+                for some in links.chunks(LINKS_AT_ONCE) {
+                    let p = Cbor::Map(vec![
+                        (Cbor::Uint(0), Cbor::Text(path.clone())),
+                        (
+                            Cbor::Uint(1),
+                            Cbor::Array(some.iter().cloned().map(Cbor::Text).collect()),
+                        ),
+                    ]);
+                    let r: ResolveLinksResult = decode(&t.call(Method::ResolveLinks, p).await?)?;
+                    paths.extend(r.resolutions.into_iter().map(|l| match l.kind {
+                        LinkKind::Record => l.path,
+                        _ => None,
+                    }));
+                }
+                out.push(paths);
+            }
+            Ok(json!(out))
         }
         Op::Base {
             path,

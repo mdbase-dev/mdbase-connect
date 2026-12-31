@@ -250,6 +250,10 @@ try {
   const loaded = await app.ask("load");
   assert.equal(loaded.length, 300);
   const first = await app.ask("read", { path: "tasks/7.md" });
+  assert.deepEqual(
+    await app.ask("links", { of: [{ path: "tasks/7.md", links: ["[[8]]", "[[tasks/9|nine]]", "[[nowhere]]", "words"] }, { path: "new.md", links: ["[[tasks/7]]"] }] }),
+    [["tasks/8.md", "tasks/9.md", null, null], ["tasks/7.md"]],
+  );
   assert.ok(JSON.stringify(first).includes("Body 7."));
   step("every record and one record read");
 
