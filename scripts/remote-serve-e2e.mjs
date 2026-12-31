@@ -265,7 +265,8 @@ try {
 
   const file = (path) => readFileSync(join(folder, path), "utf8");
   const update = (path, title) => ({ ops: [{ op: "update", path, fields: { title } }] });
-  await app.ask("write", update("tasks/7.md", "From afar"));
+  const [written] = await app.ask("write", update("tasks/7.md", "From afar"));
+  assert.ok(written?.path === "tasks/7.md" && written.document.includes("From afar"), "a write answers with what it left");
   await poll(() => file("tasks/7.md").includes("From afar"), "the change never reached the computer's file");
   await writeFile(join(folder, "tasks", "8.md"), note("changed on the computer"));
   await poll(async () => { await app.event("changed"); return JSON.stringify(await app.ask("read", { path: "tasks/8.md" })).includes("changed on the computer"); }, "the computer's change was never told", 5);
@@ -283,9 +284,9 @@ try {
   assert.equal(lost.error?.code, "unavailable");
   net.up();
   await app.event("online", 60_000);
-  const once = await app.ask("write", { ...update("tasks/9.md", "Sent twice"), mutation });
+  await app.ask("write", { ...update("tasks/9.md", "Sent twice"), mutation });
   await app.ask("write", update("tasks/9.md", "And then this"));
-  assert.deepEqual(await app.ask("write", { ...update("tasks/9.md", "Sent twice"), mutation }), once);
+  await app.ask("write", { ...update("tasks/9.md", "Sent twice"), mutation });
   assert.ok(JSON.stringify(await app.ask("read", { path: "tasks/9.md" })).includes("And then this"));
   step("offline says so and comes back; a write sent again is the same write");
 

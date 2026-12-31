@@ -1149,8 +1149,11 @@ async fn answer(
                 _ => {}
             }
             let (show, mutation) = (everything(true, false), mutation_id(mutation)?);
-            let (receipt, _) = submit_on(t, ops, dry_run, !soon, show, mutation).await?;
-            Row::Full(root).say(id, &receipt.records.unwrap_or_default())?;
+            let (receipt, planned) = submit_on(t, ops, dry_run, !soon, show, mutation).await?;
+            match receipt.records {
+                Some(records) => Row::Full(root).say(id, &records)?,
+                None => say_written(t, id, planned, root).await?,
+            }
             Ok(json!({"published": receipt.published != Some(PublishState::NotPublished)}))
         }
         Op::Validate { paths: Some(paths) } => {
@@ -1246,6 +1249,40 @@ async fn answer(
             limit,
         } => base(t, path, index, dates, timezone, limit).await,
     }
+}
+
+/// How many written records are read one by one. More are asked for in one query.
+const READ_AT_ONCE: usize = 20;
+
+/// Say what a write left, where its receipt doesn't: a cloud copy's says only that it is
+/// confirmed. The write is done, so a record that can't be read is left out, and the change
+/// is told as any other.
+async fn say_written(
+    t: &mut Transport,
+    id: u64,
+    planned: Vec<Planned>,
+    root: Option<&Path>,
+) -> Result<(), ClientError> {
+    let (row, show) = (Row::Full(root), everything(true, false));
+    let mut paths: Vec<String> = planned
+        .into_iter()
+        .filter(|p| matches!(p.verb.1, "create" | "update" | "rename"))
+        .filter_map(|p| p.to.or(p.path))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    if paths.len() > READ_AT_ONCE {
+        let query = json!({"where": format!("file.path in {}", json!(paths))});
+        let _ = all_pages(t, id, query, show, row).await;
+        return Ok(());
+    }
+    for path in paths {
+        let p = params(vec![Cbor::Text(path), show.to_cbor()]);
+        if let Ok(r) = t.call(Method::Get, p).await {
+            row.say(id, &[decode::<RecordView>(&r)?])?;
+        }
+    }
+    Ok(())
 }
 
 fn params_at(key: u64, v: Cbor) -> Cbor {
