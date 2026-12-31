@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) async fn call(
+pub(crate) async fn call(
     profile: &Profile,
     method: &str,
     params: Value,

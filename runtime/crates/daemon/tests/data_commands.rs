@@ -462,6 +462,156 @@ fn refuses_folders_it_must_not_open() {
     assert_eq!(v["error"]["reason"], "contains_collection", "{v}");
 }
 
+/// `mdbase serve` on a folder of its own.
+struct Serve {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<Value>,
+    next: u64,
+}
+
+impl Serve {
+    fn start(f: &Fixture) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mdbase"))
+            .args(["--json", "--state-dir"])
+            .arg(&f.state)
+            .args(["serve", "-C"])
+            .arg(&f.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(out).map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        let s = Self {
+            child,
+            lines,
+            next: 0,
+        };
+        assert_eq!(s.line()["event"], "ready");
+        s
+    }
+
+    fn line(&self) -> Value {
+        self.lines.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    /// The parts of an answer, then its last line. Events in between are dropped.
+    fn ask(&mut self, request: Value) -> (Vec<Value>, Value) {
+        self.ask_text(&request.to_string())
+    }
+
+    /// The same as it is written: a `Value` sorts its keys.
+    fn ask_text(&mut self, request: &str) -> (Vec<Value>, Value) {
+        self.next += 1;
+        let fields = request.strip_prefix('{').unwrap();
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{{\"id\":{},{fields}",
+            self.next
+        )
+        .unwrap();
+        let mut parts = Vec::new();
+        loop {
+            let mut v = self.line();
+            if v["id"] != self.next {
+                continue;
+            }
+            match v["part"].take() {
+                Value::Array(some) => parts.extend(some),
+                _ => return (parts, v),
+            }
+        }
+    }
+
+    fn event(&self, name: &str) -> Value {
+        loop {
+            let v = self.line();
+            if v["event"] == name {
+                return v;
+            }
+        }
+    }
+
+    fn end(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn serve_reads_writes_and_tells_of_changes() {
+    let f = fixture("sv");
+    let mut s = Serve::start(&f);
+
+    let (records, done) = s.ask(json!({"op": "load"}));
+    assert_eq!(done["ok"]["total"], 3, "{done}");
+    let a = records.iter().find(|r| r["path"] == "tasks/a.md").unwrap();
+    assert_eq!(a["frontmatter"]["title"], "Write docs");
+    let (_, definitions) = s.ask(json!({"op": "definitions"}));
+    assert_eq!(definitions["ok"].as_array().unwrap().len(), 2);
+    let (_, links) = s.ask(json!({"op": "backlinks", "path": "tasks/a.md"}));
+    assert_eq!(links["ok"], json!(["tasks/b.md"]));
+
+    // Properties keep the order they are given in.
+    let (made, done) = s.ask_text(
+        r#"{"op":"write","ops":[{"op":"create","path":"tasks/c.md","type":"task","fields":{"title":"C","status":"open","alpha":1}}]}"#,
+    );
+    assert_eq!(done["ok"]["published"], true, "{done}");
+    assert_eq!(made[0]["path"], "tasks/c.md");
+    let text = std::fs::read_to_string(f.root.join("tasks/c.md")).unwrap();
+    assert!(text.find("title").unwrap() < text.find("status").unwrap());
+    assert!(text.find("status").unwrap() < text.find("alpha").unwrap());
+
+    // A refusal says what is wrong with the record.
+    let (_, refused) = s.ask(json!({"op": "write", "ops": [
+        {"op": "create", "path": "tasks/d.md", "type": "task",
+         "fields": {"title": "D", "status": "maybe"}},
+    ]}));
+    assert_eq!(refused["error"]["code"], "invalid_record", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("status"), "{message}");
+
+    // A line that isn't a request doesn't end it.
+    let (_, unknown) = s.ask(json!({"op": "nothing"}));
+    assert_eq!(unknown["error"]["code"], "invalid_request");
+
+    std::fs::write(
+        f.root.join("tasks/e.md"),
+        "---\ntype: task\ntitle: E\nstatus: open\n---\n",
+    )
+    .unwrap();
+    let changed = s.event("changed");
+    assert_eq!(changed["paths"], json!(["tasks/e.md"]), "{changed}");
+    s.end();
+
+    // It lets go of the folder when it ends.
+    assert_eq!(f.json(&["query"]).0, 0);
+}
+
+#[test]
+fn serve_refuses_an_edit_on_text_that_just_changed() {
+    let f = fixture("sc");
+    let mut s = Serve::start(&f);
+    let (was, _) = s.ask(json!({"op": "read", "path": "tasks/a.md"}));
+    let theirs = "---\ntype: task\ntitle: Theirs\nstatus: open\n---\nBody A.\n";
+    std::fs::write(f.root.join("tasks/a.md"), theirs).unwrap();
+    let (_, refused) = s.ask(json!({"op": "write", "ops": [
+        {"op": "document", "path": "tasks/a.md", "if_revision": was[0]["revision"],
+         "document": "---\ntype: task\ntitle: Mine\nstatus: open\n---\nBody A.\n"},
+    ]}));
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("tasks/a.md")).unwrap(),
+        theirs
+    );
+    s.end();
+}
+
 /// Each command gives the same answer through the daemon as in process, apart from
 /// record IDs (each route assigns its own). The daemon holds the folder lock, so a
 /// working daemon route also shows the CLI never tried to open the folder itself.
