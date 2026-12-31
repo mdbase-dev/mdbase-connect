@@ -16,7 +16,9 @@ mod grant;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mdbn_wire::client::{ClientFrame, ClientRequest, ClientResponse};
+use mdbn_wire::Wire as _;
+use mdbn_wire::cbor::Cbor;
+use mdbn_wire::client::{ClientFrame, ClientRequest, ClientResponse, FileChunk, FileView, Problem};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -54,6 +56,8 @@ pub(crate) struct Remote {
     link: Link,
     retry: Duration,
     next_id: u64,
+    /// How many sessions there have been: a transfer belongs to one.
+    pub(crate) sessions: u64,
     /// Whether this session was asked to say when the collection changes.
     pub(crate) watching: bool,
     /// Why there is no session, until there is one.
@@ -69,6 +73,7 @@ impl Remote {
             link: Link::Down(Instant::now()),
             retry: FIRST_RETRY,
             next_id: 0,
+            sessions: 0,
             watching: false,
             trouble: None,
         };
@@ -121,6 +126,7 @@ impl Remote {
             Link::Opening(task) => match task.await {
                 Ok(Ok(s)) => {
                     self.link = Link::Open(Box::new(s));
+                    self.sessions += 1;
                     self.retry = FIRST_RETRY;
                     self.trouble = None;
                 }
@@ -156,6 +162,27 @@ impl Remote {
         self.link = Link::Down(Instant::now());
     }
 
+    /// The session, once there is one, and the number of its last request.
+    async fn session(&mut self) -> Result<(&mut Session, &mut u64), ControlError> {
+        // A person is waiting, so a pause before the next try ends now.
+        if let Link::Down(_) = self.link
+            && !self.is_over()
+        {
+            self.begin();
+        }
+        let connected = tokio::time::timeout(CONNECT_WAIT, async {
+            while let Link::Opening(_) = self.link {
+                self.advance().await;
+            }
+        })
+        .await;
+        match (&mut self.link, connected, &self.trouble) {
+            (Link::Open(session), ..) => Ok((session, &mut self.next_id)),
+            (_, Ok(()), Some(e)) => Err(e.clone()),
+            _ => Err(ControlError::unavailable("connecting", "still connecting")),
+        }
+    }
+
     /// One request, answered.
     pub(crate) async fn request(
         &mut self,
@@ -163,31 +190,29 @@ impl Remote {
     ) -> Result<ClientResponse, ControlError> {
         let mut again = false;
         loop {
-            // A person is waiting, so a pause before the next try ends now.
-            if let Link::Down(_) = self.link
-                && !self.is_over()
-            {
-                self.begin();
-            }
-            let connected = tokio::time::timeout(CONNECT_WAIT, async {
-                while let Link::Opening(_) = self.link {
-                    self.advance().await;
-                }
-            })
-            .await;
-            let Link::Open(session) = &mut self.link else {
-                return Err(match (connected, &self.trouble) {
-                    (Ok(()), Some(e)) => e.clone(),
-                    _ => ControlError::unavailable("connecting", "still connecting"),
-                });
-            };
-            self.next_id += 1;
-            let request = ClientRequest {
-                id: self.next_id,
-                ..request.clone()
-            };
-            match exchange(session, request).await {
+            let (session, id) = self.session().await?;
+            match exchange(session, id, request.clone()).await {
                 Ok(r) => return Ok(r),
+                Err(why) => {
+                    self.lost(why.clone());
+                    if why.code == "too_large" || std::mem::replace(&mut again, true) {
+                        return Err(why);
+                    }
+                }
+            }
+        }
+    }
+
+    /// An attachment's bytes, at the revision it has when they start to arrive.
+    pub(crate) async fn download(
+        &mut self,
+        path: &str,
+    ) -> Result<(FileView, Vec<u8>), ControlError> {
+        let mut again = false;
+        loop {
+            let (session, id) = self.session().await?;
+            match receive(session, id, path).await {
+                Ok(r) => return r,
                 Err(why) => {
                     self.lost(why.clone());
                     if std::mem::replace(&mut again, true) {
@@ -199,28 +224,19 @@ impl Remote {
     }
 }
 
-/// Send a request and wait for its answer. An error means the session is over.
-async fn exchange(
-    session: &mut Session,
-    request: ClientRequest,
-) -> Result<ClientResponse, ControlError> {
-    let id = request.id;
-    session
-        .send(&ClientFrame::Request(request))
-        .await
-        .map_err(broken)?;
-    let deadline = Instant::now() + REQUEST_LIMIT;
+/// The next frame, asking a silent end for a sign of life. An error means the session
+/// is over.
+async fn next(session: &mut Session, deadline: Instant) -> Result<ClientFrame, ControlError> {
     let mut heard = session.carrier().heard();
     let mut asked = false;
     loop {
         match tokio::time::timeout(QUIET, session.recv()).await {
-            Ok(Ok(Some(ClientFrame::Response(r)))) if r.id == id => return Ok(r),
-            Ok(Ok(Some(_))) => {}
+            Ok(Ok(Some(frame))) => return Ok(frame),
             Ok(Ok(None)) => return Err(silent()),
             Ok(Err(e)) => return Err(broken(e)),
             Err(_) => {
                 let now = session.carrier().heard();
-                if asked && now == heard {
+                if (asked && now == heard) || Instant::now() > deadline {
                     return Err(silent());
                 }
                 heard = now;
@@ -228,8 +244,109 @@ async fn exchange(
                 session.carrier().ping().await.map_err(broken)?;
             }
         }
-        if Instant::now() > deadline {
-            return Err(silent());
+    }
+}
+
+async fn send(
+    session: &mut Session,
+    last_id: &mut u64,
+    method: &str,
+    params: Cbor,
+) -> Result<u64, ControlError> {
+    *last_id += 1;
+    let request = ClientRequest {
+        id: *last_id,
+        method: method.into(),
+        params,
+    };
+    session
+        .send(&ClientFrame::Request(request))
+        .await
+        .map_err(broken)?;
+    Ok(*last_id)
+}
+
+/// Send a request and wait for its answer. An error means the session is over.
+async fn exchange(
+    session: &mut Session,
+    last_id: &mut u64,
+    request: ClientRequest,
+) -> Result<ClientResponse, ControlError> {
+    let id = send(session, last_id, &request.method, request.params).await?;
+    let deadline = Instant::now() + REQUEST_LIMIT;
+    loop {
+        match next(session, deadline).await? {
+            ClientFrame::Response(r) if r.id == id => return Ok(r),
+            _ if Instant::now() > deadline => return Err(silent()),
+            _ => {}
+        }
+    }
+}
+
+/// Read a whole attachment. The outer error means the session is over.
+async fn receive(
+    session: &mut Session,
+    last_id: &mut u64,
+    path: &str,
+) -> Result<Result<(FileView, Vec<u8>), ControlError>, ControlError> {
+    let map = |values: [Cbor; 2]| Cbor::Map((0..).map(Cbor::Uint).zip(values).collect());
+    let refused = |p: Problem| ControlError {
+        code: p.code,
+        message: p.message,
+        reason: p.reason,
+    };
+    let unreadable = || ControlError::unavailable("connection_lost", "an unreadable download");
+    let target = Cbor::Map(vec![(Cbor::Uint(0), Cbor::Text(path.into()))]);
+    let id = send(session, last_id, "read_file", target).await?;
+    let mut opened: Option<(u64, FileView)> = None;
+    let mut bytes = Vec::new();
+    loop {
+        // Every part that arrives gives the rest its time again.
+        match next(session, Instant::now() + REQUEST_LIMIT).await? {
+            ClientFrame::Response(r) if r.id == id => {
+                if let Some(p) = r.problem {
+                    return Ok(Err(refused(p)));
+                }
+                let Some(Cbor::Map(m)) = r.result else {
+                    return Err(unreadable());
+                };
+                let [(_, stream), (_, view)] = &m[..] else {
+                    return Err(unreadable());
+                };
+                let (Ok(stream), Ok(view)) = (u64::from_cbor(stream), FileView::from_cbor(view))
+                else {
+                    return Err(unreadable());
+                };
+                opened = Some((stream, view));
+            }
+            ClientFrame::Push(p) if p.kind == "file_chunk" => {
+                let c = FileChunk::from_cbor(&p.payload).map_err(|_| unreadable())?;
+                // A part of a download that was given up is not ours.
+                let Some((_, view)) = opened.take_if(|(s, _)| *s == c.stream) else {
+                    continue;
+                };
+                if c.offset != bytes.len() as u64 {
+                    return Err(unreadable());
+                }
+                bytes.extend_from_slice(&c.bytes.0);
+                if c.last {
+                    return Ok(Ok((view, bytes)));
+                }
+                opened = Some((c.stream, view));
+                let ack = map([Cbor::Uint(c.stream), Cbor::Uint(bytes.len() as u64)]);
+                send(session, last_id, "ack_chunks", ack).await?;
+            }
+            ClientFrame::Push(p) if p.kind == "file_stream_failed" => {
+                let Cbor::Map(m) = &p.payload else {
+                    return Err(unreadable());
+                };
+                if let [_, (_, why)] = &m[..] {
+                    let why = Problem::from_cbor(why).map_err(|_| unreadable())?;
+                    return Ok(Err(refused(why)));
+                }
+                return Err(unreadable());
+            }
+            _ => {}
         }
     }
 }

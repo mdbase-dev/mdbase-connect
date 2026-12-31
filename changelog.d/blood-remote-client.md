@@ -1,4 +1,6 @@
 ## Added
 
 - `mdbase serve --remote` (still a hidden command) opens a collection over the network for a native app, with no local copy: it asks for approval in the browser, connects to the cloud copy or to one of your computers, and reconnects by itself.
+- `mdbase serve --remote` lists, downloads and uploads attachments. An upload survives a dropped connection and can be sent again safely.
+- `mdbase batch` and `mdbase serve` can delete and move attachments, in the same atomic write as records.
 - The runtime's platform layer and certificate loading build for Android.

@@ -354,7 +354,8 @@ pub enum Ended {
 /// An open pipe: its inbound frames and its task, which admits it, serves it
 /// and closes it when its grant is no longer live.
 struct Pipe {
-    tx: mpsc::Sender<Vec<u8>>,
+    /// None once the client has left: the session ends after what already arrived.
+    tx: Option<mpsc::Sender<Vec<u8>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -591,8 +592,13 @@ async fn session<H: RelayHost>(
                                 open_pipe(host, identity, &v, &mut open, &out_tx, &applied_rx);
                             }
                             Some("pipe_close") => {
-                                if let Some(id) = v.get("pipe_id").and_then(Value::as_str).and_then(attest::uuid_bytes) {
-                                    open.remove(&id);
+                                if let Some(p) = v
+                                    .get("pipe_id")
+                                    .and_then(Value::as_str)
+                                    .and_then(attest::uuid_bytes)
+                                    .and_then(|id| open.get_mut(&id))
+                                {
+                                    p.tx = None;
                                 }
                             }
                             Some("relay_incompatible") => break Ended::Terminal("incompatible_version".into()),
@@ -601,8 +607,8 @@ async fn session<H: RelayHost>(
                     }
                     Message::Binary(b) => {
                         if let Some((id, payload)) = pipes::parse_frame(&b)
-                            && let Some(p) = open.get(&id)
-                            && p.tx.try_send(payload.to_vec()).is_err()
+                            && let Some(tx_in) = open.get(&id).and_then(|p| p.tx.as_ref())
+                            && tx_in.try_send(payload.to_vec()).is_err()
                         {
                             // Slow or dead pipe: close it rather than buffer without bound.
                             if open.remove(&id).is_some() {
@@ -797,7 +803,13 @@ fn open_pipe<H: RelayHost>(
         out.clone(),
         applied.clone(),
     ));
-    open.insert(pipe, Pipe { tx: in_tx, task });
+    open.insert(
+        pipe,
+        Pipe {
+            tx: Some(in_tx),
+            task,
+        },
+    );
 }
 
 #[derive(Clone, Copy)]

@@ -19,7 +19,7 @@
 // `apps/editor/scripts/offline-conflict-e2e.mjs` lists for the hosted Worker.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, connect } from "node:net";
@@ -64,9 +64,11 @@ function child(name, command, args, env, options = {}) {
 }
 
 const helpers = new Set();
-let up = true;
+let up = true, budget = Infinity;
 const drop = () => { for (const end of helpers) end(); };
-const net = { drop, down: () => { up = false; drop(); }, up: () => { up = true; } };
+/** Every connection of the helper ends once this much more has been carried. */
+const spend = (part) => { if ((budget -= part.length) < 0) { budget = Infinity; drop(); } };
+const net = { drop, dropAfter: (bytes) => { budget = bytes; }, dropped: () => budget === Infinity, down: () => { up = false; drop(); }, up: () => { up = true; } };
 
 /** A way to a server, on which the test can take the helper's connections away. The
  * computer uses Connect's address too, so there the helper's are known by what they
@@ -81,8 +83,9 @@ async function front(port, target, { tls, asksAsApp = /(?:)/ } = {}) {
       if (asksAsApp.test(part.toString("latin1"))) helpers.add(end);
       if (!up && helpers.has(end)) end();
       else far.write(part);
+      if (helpers.has(end)) spend(part);
     });
-    far.on("data", (part) => near.write(part));
+    far.on("data", (part) => { near.write(part); if (helpers.has(end)) spend(part); });
     for (const socket of [near, far]) socket.on("error", end).on("close", end);
   };
   const listener = tls ? createTlsServer(tls, carry) : createServer(carry);
@@ -275,6 +278,59 @@ try {
   assert.deepEqual(await app.ask("write", { ...update("tasks/9.md", "Sent twice"), mutation }), once);
   assert.ok(JSON.stringify(await app.ask("read", { path: "tasks/9.md" })).includes("And then this"));
   step("offline says so and comes back; a write sent again is the same write");
+
+  // ---------------------------------------------------------------- attachments
+  const here = (name) => join(scratch, name), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const refused = async (op, fields) => { const { error } = await app.answer(app.send(op, fields)); assert.ok(error, `${op} should be refused`); return error; };
+  // The hosted replica takes no larger attachment from an app yet.
+  const mib = 1024 * 1024, [whole, cut] = cloud ? [0.9 * mib, 0.4 * mib] : [5 * mib, 2.5 * mib];
+  const big = randomBytes(Math.floor(whole) + 17), next = randomBytes(Math.floor(whole * 0.8));
+  await writeFile(here("page.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><path id='a'/></svg>");
+  await writeFile(here("big.bin"), big);
+  await writeFile(here("next.bin"), next);
+  const page1 = await app.ask("file_put", { path: "ink/page.svg", from: here("page.svg") });
+  assert.equal(page1.revision, sha(readFileSync(here("page.svg"))));
+  await poll(() => file("ink/page.svg").includes("id='a'"), "the attachment never reached the computer's folder");
+  await writeFile(here("page.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><path id='b'/></svg>");
+  assert.ok(await refused("file_put", { path: "ink/page.svg", from: here("page.svg") }), "a new attachment does not replace one");
+  const page2 = await app.ask("file_put", { path: "ink/page.svg", from: here("page.svg"), if_revision: page1.revision });
+  assert.equal(page2.id, page1.id);
+  const conflict = await refused("file_put", { path: "ink/page.svg", from: here("big.bin"), if_revision: page1.revision });
+  assert.equal(conflict.code, "conflict", JSON.stringify(conflict));
+  await app.ask("file_get", { path: "ink/page.svg", to: here("got.svg") });
+  assert.ok(readFileSync(here("got.svg"), "utf8").includes("id='b'"));
+  step("an attachment is made, replaced and read; one changed since is not replaced");
+
+  const upload = { path: "ink/big.bin", from: here("big.bin"), mutation: randomUUID() };
+  net.dropAfter(cut);
+  const sent = await app.ask("file_put", upload);
+  assert.ok(net.dropped(), "the upload was cut");
+  assert.equal(sent.revision, sha(big));
+  assert.deepEqual(await app.ask("file_put", upload), sent);
+  await app.ask("file_put", { path: "ink/big.bin", from: here("next.bin"), if_revision: sent.revision });
+  await app.ask("file_put", upload);
+  net.dropAfter(cut);
+  const got = await app.ask("file_get", { path: "ink/big.bin", to: here("got.bin") });
+  assert.ok(net.dropped(), "the download was cut");
+  assert.equal(got.revision, sha(next));
+  assert.equal(sha(readFileSync(here("got.bin"))), sha(next));
+  if (cloud) {
+    await writeFile(here("huge.bin"), randomBytes(2 * mib));
+    assert.equal((await refused("file_put", { path: "ink/huge.bin", from: here("huge.bin") })).code, "too_large");
+  }
+  step("a connection cut inside a transfer is not noticed; an upload sent again is the same upload");
+
+  assert.deepEqual((await app.ask("files", { folder: "ink" })).map((f) => f.path).sort(), ["ink/big.bin", "ink/page.svg"]);
+  assert.equal((await refused("file_get", { path: "ink/none.svg", to: here("none") })).code, "not_found");
+  assert.ok(!existsSync(here("none")));
+  await app.ask("write", { ops: [{ op: "file_move", from: "ink/big.bin", to: "ink/moved.bin" }] });
+  // The note and its picture go together, or neither does.
+  await refused("write", { ops: [{ op: "delete", path: "tasks/11.md" }, { op: "file_delete", path: "ink/page.svg", if_revision: page1.revision }] });
+  assert.ok(await app.ask("read", { path: "tasks/11.md" }));
+  await app.ask("write", { ops: [{ op: "delete", path: "tasks/11.md" }, { op: "file_delete", path: "ink/page.svg", if_revision: page2.revision }] });
+  assert.deepEqual((await app.ask("files")).map((f) => f.path), ["ink/moved.bin"]);
+  await poll(() => !existsSync(join(folder, "ink/page.svg")) && !existsSync(join(folder, "tasks/11.md")) && existsSync(join(folder, "ink/moved.bin")), "the computer's folder never followed");
+  step("attachments are listed and moved, and deleted in one write with a record");
 
   await daemon.stop();
   if (cloud) await app.ask("write", update("tasks/10.md", "While it was off"));

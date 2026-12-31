@@ -199,7 +199,7 @@ async fn pending_pipe_registered_and_swept_without_blocking_or_admitting() {
     }
     // The relay can queue M1 bytes while the original task is waiting; bounded FIFO.
     let p = r.pipes.values().next().unwrap();
-    assert!(p.tx.try_send(vec![0, 0, 0, 1, 0]).is_ok());
+    assert!(p.tx.as_ref().unwrap().try_send(vec![0, 0, 0, 1, 0]).is_ok());
     assert!(!p.task.is_finished());
     assert!(r.rx.try_recv().is_err());
     for (_, mut p) in r.pipes {

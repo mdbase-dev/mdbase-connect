@@ -481,6 +481,13 @@ enum Method {
     Backlinks,
     Changes,
     BasesExecute,
+    ListFiles,
+    GetFile,
+    OpenUpload,
+    UploadChunk,
+    CommitUpload,
+    Receipt,
+    Await,
 }
 
 impl Method {
@@ -495,6 +502,13 @@ impl Method {
             Method::Backlinks => "backlinks",
             Method::Changes => "changes",
             Method::BasesExecute => "app_bases_execute_v1",
+            Method::ListFiles => "list_files",
+            Method::GetFile => "get_file",
+            Method::OpenUpload => "open_upload",
+            Method::UploadChunk => "upload_chunk",
+            Method::CommitUpload => "commit_upload",
+            Method::Receipt => "receipt",
+            Method::Await => "await",
         }
     }
 }
@@ -520,6 +534,8 @@ enum Transport {
 
 /// The `hello` feature that lets `validate` page through every record.
 const VALIDATE_PAGE: &str = "validate-page-v1";
+/// The one that ends a failed download and not the session.
+const STREAM_FAILURE: &str = "file-stream-failure-v1";
 
 impl Transport {
     /// Whether `validate` pages. A daemon started from an older build (until it
@@ -636,7 +652,7 @@ fn hello() -> ClientRequest {
             versions: vec![Version { major: 1, minor: 0 }],
             client_name: CLIENT_NAME.into(),
             client_version: crate::BINARY_VERSION.into(),
-            features: Some(vec![VALIDATE_PAGE.into()]),
+            features: Some(vec![VALIDATE_PAGE.into(), STREAM_FAILURE.into()]),
             timezone: None,
         }
         .to_cbor(),
@@ -948,6 +964,19 @@ enum WriteOp {
         update_refs: bool,
         if_revision: Option<String>,
     },
+    /// Delete an attachment.
+    FileDelete {
+        path: String,
+        if_revision: Option<String>,
+    },
+    /// Move an attachment, by default with the links to it.
+    FileMove {
+        from: String,
+        to: String,
+        #[serde(default = "yes")]
+        update_refs: bool,
+        if_revision: Option<String>,
+    },
 }
 
 fn yes() -> bool {
@@ -1143,6 +1172,41 @@ async fn submit_on(
                     to: Some(to.clone()),
                 });
                 wire_ops.push(intent::Op::Rename(intent::Rename {
+                    id,
+                    from,
+                    to,
+                    update_refs,
+                    if_revision: revision(if_revision)?,
+                }));
+            }
+            WriteOp::FileDelete { path, if_revision } => {
+                let id = files::view(t, &path).await?.id;
+                planned.push(Planned {
+                    verb: ("deleted", "delete"),
+                    id,
+                    path: Some(path),
+                    to: None,
+                });
+                wire_ops.push(intent::Op::FileDelete(intent::FileDelete {
+                    id,
+                    if_revision: revision(if_revision)?,
+                    base: None,
+                }));
+            }
+            WriteOp::FileMove {
+                from,
+                to,
+                update_refs,
+                if_revision,
+            } => {
+                let id = files::view(t, &from).await?.id;
+                planned.push(Planned {
+                    verb: ("moved", "move"),
+                    id,
+                    path: Some(from.clone()),
+                    to: Some(to.clone()),
+                });
+                wire_ops.push(intent::Op::FileMove(intent::FileMove {
                     id,
                     from,
                     to,
@@ -1576,6 +1640,8 @@ fn to_wire(v: &Value) -> WireValue {
     }
 }
 
+#[path = "data/files.rs"]
+mod files;
 #[path = "data/serve.rs"]
 mod serve;
 

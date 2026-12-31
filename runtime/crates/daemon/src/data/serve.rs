@@ -90,6 +90,25 @@ enum Op {
         #[serde(default)]
         mutation: Option<String>,
     },
+    /// Every attachment, or those in one folder.
+    Files {
+        folder: Option<String>,
+    },
+    /// Download an attachment into a local file.
+    FileGet {
+        path: String,
+        to: PathBuf,
+    },
+    /// Upload a local file as an attachment: a new one, or with `if_revision` the next
+    /// content of the one there.
+    FilePut {
+        path: String,
+        from: PathBuf,
+        if_revision: Option<String>,
+        /// As for `write`.
+        #[serde(default)]
+        mutation: Option<String>,
+    },
     Validate,
     Backlinks {
         path: String,
@@ -420,6 +439,16 @@ async fn changes(
     ))
 }
 
+/// The app's own ID for a write, so that sending it again is the same write.
+fn mutation_id(text: Option<String>) -> Result<Option<B16>, ControlError> {
+    text.map(|m| {
+        crate::attest::uuid_bytes(&m)
+            .map(B16)
+            .ok_or_else(|| ControlError::invalid("mutation", "not a UUID"))
+    })
+    .transpose()
+}
+
 async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError> {
     match op {
         Op::Load => {
@@ -455,6 +484,14 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
                 }
             }
         }
+        Op::Files { folder } => files::list(t, folder).await,
+        Op::FileGet { path, to } => files::get(t, &path, &to).await,
+        Op::FilePut {
+            path,
+            from,
+            if_revision,
+            mutation,
+        } => files::put(t, &path, &from, if_revision, mutation_id(mutation)?).await,
         Op::Read { path } => {
             let view: RecordView = decode(
                 &t.call(
@@ -498,14 +535,7 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
             soon,
             mutation,
         } => {
-            let mutation = mutation
-                .map(|m| {
-                    crate::attest::uuid_bytes(&m)
-                        .map(B16)
-                        .ok_or_else(|| ControlError::invalid("mutation", "not a UUID"))
-                })
-                .transpose()?;
-            let (receipt, _) = submit_on(t, ops, dry_run, !soon, mutation).await?;
+            let (receipt, _) = submit_on(t, ops, dry_run, !soon, mutation_id(mutation)?).await?;
             Ok(json!({
                 "published": receipt.published != Some(PublishState::NotPublished),
                 "records": records_json(&receipt.records.unwrap_or_default()),

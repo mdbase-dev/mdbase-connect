@@ -181,7 +181,7 @@ export class NoisePipes {
     const pipe = this.sockets.get(socket)?.pipes.get(pipeId);
     if (!pipe || message.length === 0) return;
     if (message[0] === CLOSE) {
-      void this.closePipe(socket, pipeId, Buffer.from(message.subarray(1)).toString("utf8") || "client_closed", false);
+      void this.closePipe(socket, pipeId, Buffer.from(message.subarray(1)).toString("utf8") || "client_closed", true);
       return;
     }
     if (message[0] !== DATA || socket.readyState !== 1) return;

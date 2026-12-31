@@ -205,6 +205,14 @@ fn kind(text: &str) -> Option<String> {
 /// hosted replica's 1008). None of them ends an approval: Connect is asked before every
 /// connection, and says so itself when access is over.
 fn refusal(code: u16, reason: &str) -> ControlError {
+    // The hosted replica reads no message above 1 MiB.
+    if (code, reason) == (1008, "frame") {
+        return ControlError {
+            code: "too_large".into(),
+            message: "this is more than the cloud copy takes from an app at once".into(),
+            reason: None,
+        };
+    }
     let (why, message) = match (code, reason) {
         // Also what a replica says until it has heard of a new grant.
         (_, "grant_inactive" | "grant_revoked" | "unknown_grant") | (1008, _) => (
