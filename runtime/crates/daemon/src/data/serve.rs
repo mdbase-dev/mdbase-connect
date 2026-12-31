@@ -2,7 +2,8 @@
 //!
 //! Requests arrive on stdin as one JSON object per line, `{"id": n, "op": ...}`, and
 //! are answered in order on stdout: `{"id": n, "ok": ...}` or `{"id": n, "error": ...}`.
-//! A `load` or `validate` sends `{"id": n, "part": [...]}` lines first. A line without
+//! Records and issues come in `{"id": n, "part": [...]}` lines
+//! before it. A line without
 //! an `id` is an event: `ready` once, then `changed` when records move.
 //!
 //! It uses the same [`Transport`] as the other data commands, so a folder the daemon
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
 
+use super::ordered::ShownMap;
 use super::*;
 use crate::watch::Watcher;
 
@@ -85,7 +87,7 @@ enum Op {
     },
 }
 
-fn say(v: &Value) -> Result<(), ClientError> {
+fn say(v: &impl Serialize) -> Result<(), ClientError> {
     let mut out = std::io::stdout().lock();
     serde_json::to_writer(&mut out, v)
         .map_err(std::io::Error::from)
@@ -103,16 +105,59 @@ fn error_json(e: ClientError) -> Value {
     }
 }
 
-fn full(r: &RecordView) -> Value {
-    let mut v = record_json(r);
-    // Left out when it is the same as `frontmatter`.
-    if let Some(e) = r.effective.as_ref().filter(|e| **e != r.frontmatter) {
-        v["effective"] = map_json(e);
+/// A record with what the program shows of it, its properties in the order of its file.
+#[derive(Serialize)]
+struct Full<'a> {
+    path: &'a str,
+    revision: String,
+    types: &'a [String],
+    frontmatter: ShownMap<'a>,
+    /// Left out when it is the same as `frontmatter`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective: Option<ShownMap<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mtime: Option<i64>,
+}
+
+fn full(r: &RecordView) -> Full<'_> {
+    Full {
+        path: &r.path,
+        revision: hex(&r.revision.0),
+        types: &r.types,
+        frontmatter: ShownMap(&r.frontmatter.0),
+        effective: r
+            .effective
+            .as_ref()
+            .filter(|e| **e != r.frontmatter)
+            .map(|e| ShownMap(&e.0)),
+        document: r.document.as_deref(),
+        mtime: r.mtime,
     }
-    if let Some(at) = r.mtime {
-        v["mtime"] = at.into();
+}
+
+/// A record a query found, with the values it asked for.
+#[derive(Serialize)]
+struct Found<'a> {
+    path: &'a str,
+    types: &'a [String],
+    values: Option<ShownMap<'a>>,
+}
+
+fn found(r: &RecordView) -> Found<'_> {
+    Found {
+        path: &r.path,
+        types: &r.types,
+        values: r.values.as_ref().map(|v| ShownMap(&v.0)),
     }
-    v
+}
+
+/// Some of an answer. The rest follows, or the result does.
+#[derive(Serialize)]
+struct Part<T> {
+    id: u64,
+    part: Vec<T>,
 }
 
 fn everything(document: bool, diagnostics: bool) -> Include {
@@ -353,13 +398,35 @@ async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientErr
     }
 }
 
+/// How much of each record is said.
+#[derive(Clone, Copy)]
+enum Row {
+    Full,
+    Found,
+}
+
+impl Row {
+    fn say(self, id: u64, records: &[RecordView]) -> Result<(), ClientError> {
+        match self {
+            Self::Full => say(&Part {
+                id,
+                part: records.iter().map(full).collect(),
+            }),
+            Self::Found => say(&Part {
+                id,
+                part: records.iter().map(found).collect(),
+            }),
+        }
+    }
+}
+
 /// Every record a query matches, a page at a time.
 async fn pages(
     t: &mut Transport,
     id: u64,
     mut query: Value,
     show: &Include,
-    row: fn(&RecordView) -> Value,
+    row: Row,
 ) -> Result<Value, ClientError> {
     let whole = query.get("limit").is_none();
     if whole {
@@ -375,7 +442,7 @@ async fn pages(
             .await?,
         )?;
         total += r.records.len();
-        say(&json!({"id": id, "part": r.records.iter().map(row).collect::<Vec<_>>()}))?;
+        row.say(id, &r.records)?;
         match r.cursor {
             Some(c) if whole => query["cursor"] = c.into(),
             _ => {
@@ -394,7 +461,7 @@ async fn all_pages(
     id: u64,
     query: Value,
     show: Include,
-    row: fn(&RecordView) -> Value,
+    row: Row,
 ) -> Result<Value, ClientError> {
     for _ in 0..RESTARTS {
         match pages(t, id, query.clone(), &show, row).await {
@@ -491,7 +558,7 @@ async fn changes(
 
 async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError> {
     match op {
-        Op::Load { text } => all_pages(t, id, json!({}), everything(text, false), full).await,
+        Op::Load { text } => all_pages(t, id, json!({}), everything(text, false), Row::Full).await,
         Op::Sync => Ok(Value::Null),
         Op::Definitions => {
             let mut out = Vec::new();
@@ -521,35 +588,27 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
             let view: RecordView = decode(
                 &t.call(
                     Method::Get,
-                    params(vec![Cbor::Text(path), everything(true, true).to_cbor()]),
+                    params(vec![Cbor::Text(path), everything(true, false).to_cbor()]),
                 )
                 .await?,
             )?;
-            Ok(full(&view))
+            Row::Full.say(id, &[view])?;
+            Ok(Value::Null)
         }
         Op::ReadMany { paths } => {
             let query = json!({
                 "where": format!("file.path in {}", json!(paths)),
             });
-            all_pages(t, id, query, everything(true, false), full).await
+            all_pages(t, id, query, everything(true, false), Row::Full).await
         }
         Op::Query { query } => {
             let show = include(false, false, false);
-            all_pages(t, id, query, show, |r| {
-                json!({
-                    "path": r.path,
-                    "types": r.types,
-                    "values": r.values.as_ref().map(map_json),
-                })
-            })
-            .await
+            all_pages(t, id, query, show, Row::Found).await
         }
         Op::Write { ops, dry_run, soon } => {
-            let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, true)).await?;
-            Ok(json!({
-                "published": receipt.published != Some(PublishState::NotPublished),
-                "records": receipt.records.unwrap_or_default().iter().map(full).collect::<Vec<_>>(),
-            }))
+            let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, false)).await?;
+            Row::Full.say(id, &receipt.records.unwrap_or_default())?;
+            Ok(json!({"published": receipt.published != Some(PublishState::NotPublished)}))
         }
         Op::Validate { paths: Some(paths) } => {
             let mut out = Vec::new();
