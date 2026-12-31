@@ -1103,7 +1103,7 @@ mod tests {
     }
 
     fn declared_setup_grant() -> Value {
-        use crate::attest::{Binding, Proof, attestation_message, test_signer::Signer};
+        use crate::attest::{Binding, Proof, attestation_message, signer::Signer};
         use sha2::{Digest, Sha256};
         let fixture: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/application-authorization-v4.json"

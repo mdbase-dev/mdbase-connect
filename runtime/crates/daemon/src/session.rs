@@ -40,6 +40,7 @@ use mdbn_wire::client::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+use crate::control::ControlError;
 use crate::noise::{self, MAX_MESSAGE, MAX_PLAINTEXT, Responder, Transport};
 
 /// The prologue's fixed prefix.
@@ -179,6 +180,8 @@ pub enum SessionError {
     Protocol(&'static str),
     /// Noise.
     Noise(noise::NoiseError),
+    /// The carrier was closed, and said why.
+    Closed(Box<ControlError>),
 }
 
 impl std::fmt::Display for SessionError {
@@ -187,6 +190,7 @@ impl std::fmt::Display for SessionError {
             SessionError::Io(e) => write!(f, "session I/O: {e}"),
             SessionError::Protocol(m) => write!(f, "session protocol: {m}"),
             SessionError::Noise(e) => write!(f, "{e}"),
+            SessionError::Closed(e) => write!(f, "{}", e.message),
         }
     }
 }
@@ -545,31 +549,45 @@ where
     Ok(())
 }
 
-/// A client session (the CLI, tests): preamble, handshake, then frames.
-pub struct ClientSession<S> {
-    stream: S,
+/// A client session: handshake, then frames, over any [`Carrier`].
+pub struct ClientSession<C> {
+    carrier: C,
     transport: Transport,
     reader: FrameReader,
     pending: std::collections::VecDeque<ClientFrame>,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send> ClientSession<S> {
-    /// Connect: send the preamble and `hello`, return the session and the `hello`
-    /// response (which may carry a problem; the daemon then closes).
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> ClientSession<StreamCarrier<S>> {
+    /// Connect over local IPC: send the preamble and `hello`, return the session and
+    /// the `hello` response (which may carry a problem; the daemon then closes).
     pub async fn connect(
-        mut stream: S,
+        stream: S,
         client_secret: &[u8; 32],
         daemon_noise_pk: &[u8; 32],
         prologue: Prologue,
         hello: ClientRequest,
-    ) -> Result<(ClientSession<S>, ClientResponse), SessionError> {
-        let pb = prologue.to_bytes();
-        write_u16_record(&mut stream, &pb).await?;
-        let mut ini = noise::Initiator::new(client_secret, daemon_noise_pk, &pb);
+    ) -> Result<(Self, ClientResponse), SessionError> {
+        let mut carrier = StreamCarrier::new(stream);
+        carrier.send(&prologue.to_bytes()).await?;
+        Self::open(carrier, client_secret, daemon_noise_pk, prologue, hello).await
+    }
+}
+
+impl<C: Carrier> ClientSession<C> {
+    /// The handshake on a carrier whose peer already knows the prologue.
+    pub async fn open(
+        mut carrier: C,
+        client_secret: &[u8; 32],
+        replica_noise_pk: &[u8; 32],
+        prologue: Prologue,
+        hello: ClientRequest,
+    ) -> Result<(Self, ClientResponse), SessionError> {
+        let mut ini = noise::Initiator::new(client_secret, replica_noise_pk, &prologue.to_bytes());
         let e = noise::ephemeral()?;
         let m1 = ini.write_message_1(&e, &encode(&ClientFrame::Request(hello))?)?;
-        write_u16_record(&mut stream, &m1).await?;
-        let m2 = read_u16_record(&mut stream)
+        carrier.send(&m1).await?;
+        let m2 = carrier
+            .recv()
             .await?
             .ok_or(SessionError::Protocol("closed before message 2"))?;
         let (payload, transport) = ini.read_message_2(&m2)?;
@@ -579,7 +597,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ClientSession<S> {
         };
         Ok((
             ClientSession {
-                stream,
+                carrier,
                 transport,
                 reader: FrameReader::default(),
                 pending: Default::default(),
@@ -588,21 +606,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ClientSession<S> {
         ))
     }
 
+    /// What carries the session.
+    pub fn carrier(&mut self) -> &mut C {
+        &mut self.carrier
+    }
+
     /// Send a frame.
     pub async fn send(&mut self, frame: &ClientFrame) -> Result<(), SessionError> {
         for m in seal_frame(&mut self.transport, &encode(frame)?)? {
-            write_u16_record(&mut self.stream, &m).await?;
+            self.carrier.send(&m).await?;
         }
         Ok(())
     }
 
-    /// Receive the next frame; `None` when the daemon closed.
+    /// Receive the next frame; `None` when the replica closed.
     pub async fn recv(&mut self) -> Result<Option<ClientFrame>, SessionError> {
         loop {
             if let Some(f) = self.pending.pop_front() {
                 return Ok(Some(f));
             }
-            let Some(m) = read_u16_record(&mut self.stream).await? else {
+            let Some(m) = self.carrier.recv().await? else {
                 return Ok(None);
             };
             let plain = self.transport.open(&m)?;
@@ -727,7 +750,10 @@ mod tests {
     async fn connect(
         collection: [u8; 16],
         target: [u8; 16],
-    ) -> (ClientSession<tokio::io::DuplexStream>, ClientResponse) {
+    ) -> (
+        ClientSession<StreamCarrier<tokio::io::DuplexStream>>,
+        ClientResponse,
+    ) {
         let server_sk = [11u8; 32];
         let (a, b) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {

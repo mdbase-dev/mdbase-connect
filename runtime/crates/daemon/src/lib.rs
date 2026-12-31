@@ -62,6 +62,7 @@ pub mod paths;
 pub mod pipes;
 pub mod registry;
 pub mod relay;
+mod remote;
 pub mod runtime;
 pub mod secrets;
 pub mod server;

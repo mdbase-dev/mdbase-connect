@@ -31,16 +31,46 @@ pub fn canonical_server_url(s: &str) -> Result<String, CloudError> {
 /// `SSL_CERT_DIR`) with webpki. Connect #1696: copying the Windows store into a
 /// webpki root store found no roots behind HTTPS inspection, and the load errors
 /// were discarded.
+///
+/// On Android the OS verifier is Java's, which a process of its own has no way to
+/// call, so the system's root certificates are read from where it keeps them.
 pub fn tls_config() -> Result<Arc<rustls::ClientConfig>, CloudError> {
-    use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(CloudError::network)?
-        .with_platform_verifier()
-        .map_err(|e| CloudError::Network(format!("certificate verifier: {e}")))?
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
+        .map_err(CloudError::network)?;
+    #[cfg(not(target_os = "android"))]
+    let builder = {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        builder
+            .with_platform_verifier()
+            .map_err(|e| CloudError::Network(format!("certificate verifier: {e}")))?
+    };
+    #[cfg(target_os = "android")]
+    let builder = builder.with_root_certificates(android_roots()?);
+    Ok(Arc::new(builder.with_no_client_auth()))
+}
+
+/// The system's root certificates: the updatable set (Android 14 and later), else the
+/// one in the system image.
+#[cfg(target_os = "android")]
+fn android_roots() -> Result<rustls::RootCertStore, CloudError> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject as _};
+    let mut roots = rustls::RootCertStore::empty();
+    for dir in [
+        "/apex/com.android.conscrypt/cacerts",
+        "/system/etc/security/cacerts",
+    ] {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if let Ok(pem) = CertificateDer::from_pem_file(entry.path()) {
+                let _ = roots.add(pem);
+            }
+        }
+        if !roots.is_empty() {
+            return Ok(roots);
+        }
+    }
+    Err(CloudError::Network("no root certificates".into()))
 }
 
 pub(super) fn http(tls: &Arc<rustls::ClientConfig>) -> Result<reqwest::Client, CloudError> {

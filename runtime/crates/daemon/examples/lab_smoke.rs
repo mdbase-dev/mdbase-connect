@@ -107,12 +107,12 @@ fn map(entries: Vec<(u64, Cbor)>) -> Cbor {
     )
 }
 
-struct Session<S> {
-    s: ClientSession<S>,
+struct Session<C> {
+    s: ClientSession<C>,
     next: u64,
 }
 
-impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Session<S> {
+impl<C: mdbn_daemon::session::Carrier> Session<C> {
     async fn call(&mut self, method: &str, params: Cbor) -> Res<Cbor> {
         self.next += 1;
         let id = self.next;

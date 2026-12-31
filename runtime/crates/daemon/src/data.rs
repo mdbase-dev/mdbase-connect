@@ -36,8 +36,9 @@ use crate::control::{CollectionState, CollectionStatus, ControlError};
 use crate::ipc::BoxStream;
 use crate::paths::Profile;
 use crate::registry::Registry;
+use crate::remote::Remote;
 use crate::secrets::{self, uuid_string};
-use crate::session::{ClientSession, Prologue};
+use crate::session::{ClientSession, Prologue, StreamCarrier};
 
 /// The client name this CLI reports in `hello`.
 const CLIENT_NAME: &str = "mdbase-cli";
@@ -113,6 +114,8 @@ pub(crate) enum DataCmd {
     Serve {
         #[command(flatten)]
         target: Target,
+        #[command(flatten)]
+        remote: serve::RemoteTarget,
     },
     /// The collection's types.
     #[command(subcommand)]
@@ -429,7 +432,7 @@ pub(crate) async fn run(
             )
             .await
         }
-        DataCmd::Serve { target } => serve::run(&target, profile).await,
+        DataCmd::Serve { target, remote } => serve::run(&target, &remote, profile).await,
         DataCmd::Types(TypesCmd::List { target }) => {
             let mut t = open(&target, profile).await?;
             let result = t
@@ -500,7 +503,7 @@ impl Method {
 enum Transport {
     /// A host session on the daemon's replica endpoint.
     Daemon {
-        session: ClientSession<BoxStream>,
+        session: ClientSession<StreamCarrier<BoxStream>>,
         next_id: u64,
         paged_validate: bool,
     },
@@ -511,6 +514,8 @@ enum Transport {
         session: SessionId,
         next_id: u64,
     },
+    /// The collection where it is, over the network.
+    Remote(Box<Remote>),
 }
 
 /// The `hello` feature that lets `validate` page through every record.
@@ -522,7 +527,16 @@ impl Transport {
     fn paged_validate(&self) -> bool {
         match self {
             Transport::Daemon { paged_validate, .. } => *paged_validate,
-            Transport::InProcess { .. } => true,
+            Transport::InProcess { .. } | Transport::Remote(_) => true,
+        }
+    }
+
+    /// When a write is as safe as this route can say: on disk here, or in the
+    /// collection's log when there is no copy here.
+    fn settled(&self) -> WaitFor {
+        match self {
+            Transport::Remote(_) => WaitFor::Confirmed,
+            _ => WaitFor::Published,
         }
     }
 
@@ -534,6 +548,7 @@ impl Transport {
             params,
         };
         let response = match self {
+            Transport::Remote(remote) => remote.request(request).await?,
             Transport::Daemon {
                 session, next_id, ..
             } => {
@@ -1026,7 +1041,7 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
-    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true).await?;
+    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true, None).await?;
     report(receipt, &planned, json, dry_run)
 }
 
@@ -1037,8 +1052,13 @@ async fn submit_on(
     ops: Vec<WriteOp>,
     dry_run: bool,
     in_files: bool,
+    mutation: Option<B16>,
 ) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
+    // A fresh mutation unless the caller names one: a rerun is a new write, and only
+    // the same mutation ID makes it the same one.
+    let mutation =
+        mutation.unwrap_or_else(|| B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy)));
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
     for op in ops {
@@ -1134,8 +1154,7 @@ async fn submit_on(
     }
     let params = SubmitParams {
         ops: wire_ops,
-        // A fresh mutation per call: a rerun is a new write, never a replay.
-        mutation_id: Some(B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy))),
+        mutation_id: Some(mutation),
         conflict_mode: Some(ConflictMode::Reject),
         validation: None,
         source: None,
@@ -1147,7 +1166,7 @@ async fn submit_on(
         wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {
-            WaitFor::Published
+            t.settled()
         }),
         room: None,
     };
