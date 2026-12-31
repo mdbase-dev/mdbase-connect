@@ -24,15 +24,15 @@ fn query(count: u32) -> QueryResult {
                     id: B16(id),
                     path: format!("notes/record-{i:05}.md"),
                     revision: B32(mdbn_core::ids::Hash::of(title.as_bytes()).0),
-                    frontmatter: wire_map(
-                        json!({
+                    frontmatter: DataMap(
+                        serde_json::from_value::<Fields>(json!({
                             "title": title,
                             "rank": i,
                             "tags": ["alpha", "beta"],
                             "meta": { "z": true, "a": "café" },
-                        })
-                        .as_object()
-                        .unwrap(),
+                        }))
+                        .unwrap()
+                        .0,
                     ),
                     effective: None,
                     body: (i % 3 != 0).then(|| body.into()),

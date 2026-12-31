@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use self::ordered::Fields;
 use clap::{Args, Subcommand};
 use mdbn_core::ids::Uuid;
 use mdbn_local_host::{FolderError, FolderOptions, HostKind, OpenFolder, OsEntropy};
@@ -28,7 +29,7 @@ use mdbn_wire::client::{
 use mdbn_wire::common::{B16, B32, DataMap, Text, Value as WireValue, Version};
 use mdbn_wire::intent::{self, ConflictMode};
 use mdbn_wire::render::hex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::client::ClientError;
@@ -366,6 +367,7 @@ pub(crate) async fn run(
                 type_name,
                 fields: fields_arg(fields.as_deref())?,
                 body: body.read()?,
+                document: None,
             };
             submit(&target, profile, json, vec![op], write.dry_run).await
         }
@@ -943,13 +945,34 @@ enum WriteOp {
         #[serde(rename = "type")]
         type_name: Option<String>,
         #[serde(default)]
-        fields: Map<String, Value>,
+        fields: Fields,
         body: Option<String>,
+        /// The whole file, instead of `fields` and `body`.
+        document: Option<String>,
+    },
+    /// Give a record exactly this text.
+    Document {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+    },
+    /// Write a type, contract or settings file.
+    ResourcePut {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+        #[serde(default)]
+        must_not_exist: bool,
+    },
+    /// Take a type or contract file away.
+    ResourceDelete {
+        path: String,
+        if_revision: Option<String>,
     },
     Update {
         path: String,
         #[serde(default)]
-        fields: Map<String, Value>,
+        fields: Fields,
         body: Option<String>,
         if_revision: Option<String>,
     },
@@ -1002,19 +1025,12 @@ impl BodyArgs {
     }
 }
 
-fn fields_arg(fields: Option<&str>) -> Result<Map<String, Value>, ControlError> {
-    match fields.map(serde_json::from_str::<Value>) {
-        None => Ok(Map::new()),
-        Some(Ok(Value::Object(m))) => Ok(m),
-        Some(Ok(_)) => Err(ControlError::invalid(
-            "invalid_fields",
-            "--fields must be a JSON object",
-        )),
-        Some(Err(e)) => Err(ControlError::invalid(
-            "invalid_fields",
-            format!("--fields: {e}"),
-        )),
-    }
+fn fields_arg(fields: Option<&str>) -> Result<Fields, ControlError> {
+    let Some(text) = fields else {
+        return Ok(Fields::default());
+    };
+    serde_json::from_str(text)
+        .map_err(|e| ControlError::invalid("invalid_fields", format!("--fields: {e}")))
 }
 
 /// A revision as `read --json` prints it (hex, optionally `sha256:`-prefixed).
@@ -1027,15 +1043,6 @@ fn revision(r: Option<String>) -> Result<Option<B32>, ControlError> {
             ControlError::invalid("invalid_revision", format!("{r:?} is not a revision"))
         })?;
     Ok(Some(B32(bytes)))
-}
-
-fn wire_map(fields: &Map<String, Value>) -> DataMap<WireValue> {
-    DataMap(
-        fields
-            .iter()
-            .map(|(k, v)| (k.clone(), to_wire(v)))
-            .collect(),
-    )
 }
 
 /// The ID this route gives the record at `path`.
@@ -1070,7 +1077,8 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
-    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true, None).await?;
+    let show = include(false, false, true);
+    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true, show, None).await?;
     report(receipt, &planned, json, dry_run)
 }
 
@@ -1081,6 +1089,7 @@ async fn submit_on(
     ops: Vec<WriteOp>,
     dry_run: bool,
     in_files: bool,
+    show: Include,
     mutation: Option<B16>,
 ) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
@@ -1097,6 +1106,7 @@ async fn submit_on(
                 type_name,
                 fields,
                 body,
+                document,
             } => {
                 let id = B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy));
                 planned.push(Planned {
@@ -1109,9 +1119,61 @@ async fn submit_on(
                     id,
                     path,
                     type_name,
-                    frontmatter: Some(wire_map(&fields)),
+                    frontmatter: document.is_none().then_some(DataMap(fields.0)),
                     body: body.map(Text::Inline),
-                    document: None,
+                    document: document.map(Text::Inline),
+                }));
+            }
+            WriteOp::Document {
+                path,
+                document,
+                if_revision,
+            } => {
+                let was: RecordView = decode(
+                    &t.call(
+                        Method::Get,
+                        params(vec![
+                            Cbor::Text(path.clone()),
+                            include(false, true, false).to_cbor(),
+                        ]),
+                    )
+                    .await?,
+                )?;
+                planned.push(Planned {
+                    verb: ("updated", "update"),
+                    id: was.id,
+                    path: Some(path),
+                    to: None,
+                });
+                let at = |doc| intent::DocVersion {
+                    path: was.path.clone(),
+                    doc: Text::Inline(doc),
+                };
+                wire_ops.push(intent::Op::Document(intent::Document {
+                    id: was.id,
+                    base: was.document.clone().map(at),
+                    new: Some(at(document)),
+                    if_revision: match if_revision {
+                        Some(r) => revision(Some(r))?,
+                        None => Some(was.revision),
+                    },
+                }));
+            }
+            WriteOp::ResourcePut {
+                path,
+                document,
+                if_revision,
+                must_not_exist,
+            } => wire_ops.push(intent::Op::ResourcePut(intent::ResourcePut {
+                path,
+                doc: Text::Inline(document),
+                base_revision: revision(if_revision)?,
+                must_not_exist: must_not_exist.then_some(true),
+            })),
+            WriteOp::ResourceDelete { path, if_revision } => {
+                wire_ops.push(intent::Op::ResourceDelete(intent::ResourceDelete {
+                    path,
+                    base_revision: revision(if_revision)?,
                 }));
             }
             WriteOp::Update {
@@ -1121,8 +1183,10 @@ async fn submit_on(
                 if_revision,
             } => {
                 let id = record_id(t, &path).await?;
-                let (unset, set): (Map<String, Value>, Map<String, Value>) =
-                    fields.into_iter().partition(|(_, v)| v.is_null());
+                let (unset, set): (Vec<_>, Vec<_>) = fields
+                    .0
+                    .into_iter()
+                    .partition(|(_, v)| *v == WireValue::Null);
                 planned.push(Planned {
                     verb: ("updated", "update"),
                     id,
@@ -1131,7 +1195,7 @@ async fn submit_on(
                 });
                 wire_ops.push(intent::Op::Update(intent::Update {
                     id,
-                    patch: (!set.is_empty()).then(|| wire_map(&set)),
+                    patch: (!set.is_empty()).then_some(DataMap(set)),
                     unset: (!unset.is_empty()).then(|| unset.into_iter().map(|(k, _)| k).collect()),
                     add: None,
                     remove: None,
@@ -1226,7 +1290,7 @@ async fn submit_on(
         allow_partial: None,
         mutation_ids: None,
         dry_run: dry_run.then_some(true),
-        include: Some(include(false, false, true)),
+        include: Some(show),
         wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {
@@ -1642,6 +1706,8 @@ fn to_wire(v: &Value) -> WireValue {
 
 #[path = "data/files.rs"]
 mod files;
+#[path = "data/ordered.rs"]
+mod ordered;
 #[path = "data/serve.rs"]
 mod serve;
 

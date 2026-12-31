@@ -545,15 +545,22 @@ fn finalize_with(
         let level = ctx.submit_level().unwrap_or(collection_level);
         if level != Level::Off || ctx.submit_level().is_none() {
             let issues = validate::validate_record_at(&catalog, path, &src, Some(&ctx.m.clock));
-            let blocking = ctx.submit_level() == Some(Level::Error)
-                && issues
-                    .iter()
-                    .any(|i| i.severity == Severity::Error && i.tier == Tier::SingleRecord);
-            if blocking {
+            let blocking = issues
+                .iter()
+                .find(|i| i.severity == Severity::Error && i.tier == Tier::SingleRecord)
+                .filter(|_| ctx.submit_level() == Some(Level::Error));
+            if let Some(first) = blocking {
+                // Not every caller gets the issues, so the message names the first.
+                let at = first.location.as_deref().unwrap_or_default();
+                let at = at.trim_start_matches('/');
                 let mut r = Rejection::new(
                     RejectCode::InvalidRecord,
                     None,
-                    format!("`{path}` would not be valid"),
+                    format!(
+                        "`{path}` would not be valid: {at}{}{}",
+                        if at.is_empty() { "" } else { ": " },
+                        first.message
+                    ),
                 );
                 r.issues = issues;
                 return Err(r);

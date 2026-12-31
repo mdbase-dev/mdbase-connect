@@ -51,7 +51,7 @@ use private_commands::*;
 use requests::*;
 use system::*;
 
-pub(crate) use requests::{collections, pick};
+pub(crate) use requests::{call, collections, pick};
 
 /// How long `daemon start` waits for readiness.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
