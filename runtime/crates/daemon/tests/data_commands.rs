@@ -376,6 +376,71 @@ fn writes_apply_and_report() {
     assert_eq!(v["error"]["reason"], "invalid_request");
 }
 
+/// What a batch puts on disk, whether its request comes from stdin or a file.
+fn batch_keeps_property_order(tag: &str, from_file: bool) {
+    let f = fixture(tag);
+    let request = r#"{"ops":[
+        {"op":"create","path":"new.md","fields":{"zebra":1,"iris":{"y":1,"b":2},"amber":3},"body":"New.\n"},
+        {"op":"update","path":"tasks/a.md","fields":{"willow":4,"title":"Docs","gold":5,"berry":6}}
+    ]}"#;
+    let out = if from_file {
+        let file = f.root.parent().unwrap().join("request.json");
+        std::fs::write(&file, request).unwrap();
+        f.run(&["batch", "--request", file.to_str().unwrap()])
+    } else {
+        f.run_with_stdin(&["batch", "--request", "-"], request)
+    };
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let keys = |path: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(f.root.join(path)).unwrap();
+        let block = text.split("---\n").nth(1).unwrap();
+        block
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, _)| k.trim().to_owned())
+            .collect()
+    };
+    // Both files are looked at before either is judged, so a failure shows both.
+    assert_eq!(
+        (keys("new.md"), keys("tasks/a.md")),
+        (
+            ["zebra", "iris", "y", "b", "amber"]
+                .map(String::from)
+                .to_vec(),
+            ["type", "title", "status", "willow", "gold", "berry"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+}
+
+#[test]
+fn batch_from_stdin_keeps_property_order() {
+    batch_keeps_property_order("boi", false);
+}
+
+#[test]
+fn batch_from_a_file_keeps_property_order() {
+    batch_keeps_property_order("bof", true);
+}
+
+#[test]
+fn batch_tells_bad_json_from_a_bad_request() {
+    let f = fixture("bbr");
+    for (request, code) in [
+        (r#"{"ops":["#, "invalid_json"),
+        (r#"{"ops":[{"op":"nope"}]}"#, "invalid_request"),
+        (r#"{"ops":[],"more":1}"#, "invalid_request"),
+        (r#"{"ops":[]}"#, "invalid_request"),
+    ] {
+        let out = f.run_with_stdin(&["--json", "batch", "--request", "-"], request);
+        assert!(!out.status.success(), "{request}");
+        let said = stdout(&out) + &stderr(&out);
+        assert!(said.contains(code), "{request}: {said}");
+    }
+}
+
 #[test]
 fn in_process_commands_finish_external_deletions_and_moves() {
     let fixture = fixture("external");
