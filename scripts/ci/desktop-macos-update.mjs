@@ -200,16 +200,9 @@ async function quit(pid) {
 const STATUS = "window.mdbaseConnect.updateStatus()";
 const CHECK_RETRIES = 2;
 
-export async function drive(env = process.env) {
-  const from = releaseTag(env.FROM).slice(1);
-  const to = releaseTag(env.TO).slice(1);
-  const options = { port: Number(env.DEBUG_PORT ?? 9333), logDir: resolve(env.LOG_DIR) };
-  assert.equal(bundleVersion(), from, "The installed app is not the older release.");
-
-  const older = await launch("older", options);
-  let status = await older.window.evaluate(STATUS);
-  assert.equal(status.current_version, from);
+export async function waitForUpdate(older, to) {
   let phase;
+  let requestedDeferred = false;
   // A failed check is retried only at the next six-hourly check. GitHub can
   // refuse a shared runner's address (HTTP 403), so a failed check is repeated
   // with Check now, at most twice and 30 seconds apart, through the same feed.
@@ -218,9 +211,9 @@ export async function drive(env = process.env) {
   // When Check now was pressed. A check that fails again between two polls
   // shows no phase change, so it counts as failed after 90 seconds.
   let pressedAt = 0;
-  await until("the update to be downloaded and staged", 10 * MINUTE, async () => {
+  const ready = await until("the update to be downloaded and staged", 10 * MINUTE, async () => {
     if (!alive(older.pid)) throw new Error("The app exited before its update was ready.");
-    status = await older.window.evaluate(STATUS);
+    const status = await older.window.evaluate(STATUS);
     if (status.phase !== phase) {
       phase = status.phase;
       step(`update ${phase}${status.target_version ? ` ${status.target_version}` : ""}: ${status.message}`);
@@ -228,7 +221,16 @@ export async function drive(env = process.env) {
       retryAt = 0;
     }
     if (phase === "idle" && status.checked_at) throw new Error("The app found no newer release.");
-    if (phase === "failed" && pressedAt && Date.now() - pressedAt < 90_000) return false;
+    // The runner may be outside the automatic rollout. Exercise the same
+    // manual check a user can request, once, only for the planned release.
+    if (phase === "deferred" && status.target_version === to && status.can_check && !requestedDeferred) {
+      requestedDeferred = true;
+      pressedAt = Date.now();
+      step("Pressing Check now for the staged rollout");
+      older.window.send("window.mdbaseConnect.checkForUpdates()");
+      return false;
+    }
+    if ((phase === "failed" || phase === "deferred") && pressedAt && Date.now() - pressedAt < 90_000) return false;
     if (phase === "failed" && checksLeft > 0) {
       pressedAt = 0;
       retryAt ||= Date.now() + 30_000;
@@ -242,9 +244,21 @@ export async function drive(env = process.env) {
       return false;
     }
     if (["failed", "external", "deferred", "unavailable"].includes(phase)) throw new Error(`The update stopped: ${phase}.`);
-    return phase === "ready";
+    return phase === "ready" && status;
   });
-  assert.equal(status.target_version, to, "The app staged a different release.");
+  assert.equal(ready.target_version, to, "The app staged a different release.");
+}
+
+export async function drive(env = process.env) {
+  const from = releaseTag(env.FROM).slice(1);
+  const to = releaseTag(env.TO).slice(1);
+  const options = { port: Number(env.DEBUG_PORT ?? 9333), logDir: resolve(env.LOG_DIR) };
+  assert.equal(bundleVersion(), from, "The installed app is not the older release.");
+
+  const older = await launch("older", options);
+  let status = await older.window.evaluate(STATUS);
+  assert.equal(status.current_version, from);
+  await waitForUpdate(older, to);
 
   step("Restart and update");
   older.window.send("window.mdbaseConnect.installUpdate()");
