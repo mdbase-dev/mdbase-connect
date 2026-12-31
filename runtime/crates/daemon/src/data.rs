@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use self::ordered::Fields;
 use clap::{Args, Subcommand};
 use mdbn_core::ids::Uuid;
 use mdbn_local_host::{FolderError, FolderOptions, HostKind, OpenFolder, OsEntropy};
@@ -28,7 +29,7 @@ use mdbn_wire::client::{
 use mdbn_wire::common::{B16, B32, DataMap, Text, Value as WireValue, Version};
 use mdbn_wire::intent::{self, ConflictMode};
 use mdbn_wire::render::hex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::client::ClientError;
@@ -106,6 +107,13 @@ pub(crate) enum DataCmd {
         target: Target,
         /// Only these records (default: all).
         paths: Vec<String>,
+    },
+    /// Answer requests about one collection over stdin and stdout until stdin
+    /// closes: one JSON object per line each way.
+    #[command(hide = true)]
+    Serve {
+        #[command(flatten)]
+        target: Target,
     },
     /// The collection's types.
     #[command(subcommand)]
@@ -356,6 +364,7 @@ pub(crate) async fn run(
                 type_name,
                 fields: fields_arg(fields.as_deref())?,
                 body: body.read()?,
+                document: None,
             };
             submit(&target, profile, json, vec![op], write.dry_run).await
         }
@@ -422,6 +431,7 @@ pub(crate) async fn run(
             )
             .await
         }
+        DataCmd::Serve { target } => serve::run(&target, profile).await,
         DataCmd::Types(TypesCmd::List { target }) => {
             let mut t = open(&target, profile).await?;
             let result = t
@@ -466,6 +476,10 @@ enum Method {
     Validate,
     Describe,
     Submit,
+    ListResources,
+    Backlinks,
+    Changes,
+    BasesExecute,
 }
 
 impl Method {
@@ -476,6 +490,10 @@ impl Method {
             Method::Validate => "validate",
             Method::Describe => "describe",
             Method::Submit => "submit",
+            Method::ListResources => "list_resources",
+            Method::Backlinks => "backlinks",
+            Method::Changes => "changes",
+            Method::BasesExecute => "app_bases_execute_v1",
         }
     }
 }
@@ -896,13 +914,34 @@ enum WriteOp {
         #[serde(rename = "type")]
         type_name: Option<String>,
         #[serde(default)]
-        fields: Map<String, Value>,
+        fields: Fields,
         body: Option<String>,
+        /// The whole file, instead of `fields` and `body`.
+        document: Option<String>,
+    },
+    /// Give a record exactly this text.
+    Document {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+    },
+    /// Write a type, contract or settings file.
+    ResourcePut {
+        path: String,
+        document: String,
+        if_revision: Option<String>,
+        #[serde(default)]
+        must_not_exist: bool,
+    },
+    /// Take a type or contract file away.
+    ResourceDelete {
+        path: String,
+        if_revision: Option<String>,
     },
     Update {
         path: String,
         #[serde(default)]
-        fields: Map<String, Value>,
+        fields: Fields,
         body: Option<String>,
         if_revision: Option<String>,
     },
@@ -942,19 +981,12 @@ impl BodyArgs {
     }
 }
 
-fn fields_arg(fields: Option<&str>) -> Result<Map<String, Value>, ControlError> {
-    match fields.map(serde_json::from_str::<Value>) {
-        None => Ok(Map::new()),
-        Some(Ok(Value::Object(m))) => Ok(m),
-        Some(Ok(_)) => Err(ControlError::invalid(
-            "invalid_fields",
-            "--fields must be a JSON object",
-        )),
-        Some(Err(e)) => Err(ControlError::invalid(
-            "invalid_fields",
-            format!("--fields: {e}"),
-        )),
-    }
+fn fields_arg(fields: Option<&str>) -> Result<Fields, ControlError> {
+    let Some(text) = fields else {
+        return Ok(Fields::default());
+    };
+    serde_json::from_str(text)
+        .map_err(|e| ControlError::invalid("invalid_fields", format!("--fields: {e}")))
 }
 
 /// A revision as `read --json` prints it (hex, optionally `sha256:`-prefixed).
@@ -967,15 +999,6 @@ fn revision(r: Option<String>) -> Result<Option<B32>, ControlError> {
             ControlError::invalid("invalid_revision", format!("{r:?} is not a revision"))
         })?;
     Ok(Some(B32(bytes)))
-}
-
-fn wire_map(fields: &Map<String, Value>) -> DataMap<WireValue> {
-    DataMap(
-        fields
-            .iter()
-            .map(|(k, v)| (k.clone(), to_wire(v)))
-            .collect(),
-    )
 }
 
 /// The ID this route gives the record at `path`.
@@ -1010,6 +1033,20 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
+    let (receipt, planned) =
+        submit_on(&mut t, ops, dry_run, true, include(false, false, true)).await?;
+    report(receipt, &planned, json, dry_run)
+}
+
+/// Submit `ops` as one mutation on an open transport and check its receipt.
+/// Without `in_files` it returns once the change is recorded, before its files are written.
+async fn submit_on(
+    t: &mut Transport,
+    ops: Vec<WriteOp>,
+    dry_run: bool,
+    in_files: bool,
+    show: Include,
+) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
@@ -1020,6 +1057,7 @@ async fn submit(
                 type_name,
                 fields,
                 body,
+                document,
             } => {
                 let id = B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy));
                 planned.push(Planned {
@@ -1032,9 +1070,61 @@ async fn submit(
                     id,
                     path,
                     type_name,
-                    frontmatter: Some(wire_map(&fields)),
+                    frontmatter: document.is_none().then_some(DataMap(fields.0)),
                     body: body.map(Text::Inline),
-                    document: None,
+                    document: document.map(Text::Inline),
+                }));
+            }
+            WriteOp::Document {
+                path,
+                document,
+                if_revision,
+            } => {
+                let was: RecordView = decode(
+                    &t.call(
+                        Method::Get,
+                        params(vec![
+                            Cbor::Text(path.clone()),
+                            include(false, true, false).to_cbor(),
+                        ]),
+                    )
+                    .await?,
+                )?;
+                planned.push(Planned {
+                    verb: ("updated", "update"),
+                    id: was.id,
+                    path: Some(path),
+                    to: None,
+                });
+                let at = |doc| intent::DocVersion {
+                    path: was.path.clone(),
+                    doc: Text::Inline(doc),
+                };
+                wire_ops.push(intent::Op::Document(intent::Document {
+                    id: was.id,
+                    base: was.document.clone().map(at),
+                    new: Some(at(document)),
+                    if_revision: match if_revision {
+                        Some(r) => revision(Some(r))?,
+                        None => Some(was.revision),
+                    },
+                }));
+            }
+            WriteOp::ResourcePut {
+                path,
+                document,
+                if_revision,
+                must_not_exist,
+            } => wire_ops.push(intent::Op::ResourcePut(intent::ResourcePut {
+                path,
+                doc: Text::Inline(document),
+                base_revision: revision(if_revision)?,
+                must_not_exist: must_not_exist.then_some(true),
+            })),
+            WriteOp::ResourceDelete { path, if_revision } => {
+                wire_ops.push(intent::Op::ResourceDelete(intent::ResourceDelete {
+                    path,
+                    base_revision: revision(if_revision)?,
                 }));
             }
             WriteOp::Update {
@@ -1043,9 +1133,11 @@ async fn submit(
                 body,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &path).await?;
-                let (unset, set): (Map<String, Value>, Map<String, Value>) =
-                    fields.into_iter().partition(|(_, v)| v.is_null());
+                let id = record_id(t, &path).await?;
+                let (unset, set): (Vec<_>, Vec<_>) = fields
+                    .0
+                    .into_iter()
+                    .partition(|(_, v)| *v == WireValue::Null);
                 planned.push(Planned {
                     verb: ("updated", "update"),
                     id,
@@ -1054,7 +1146,7 @@ async fn submit(
                 });
                 wire_ops.push(intent::Op::Update(intent::Update {
                     id,
-                    patch: (!set.is_empty()).then(|| wire_map(&set)),
+                    patch: (!set.is_empty()).then_some(DataMap(set)),
                     unset: (!unset.is_empty()).then(|| unset.into_iter().map(|(k, _)| k).collect()),
                     add: None,
                     remove: None,
@@ -1068,7 +1160,7 @@ async fn submit(
                 }));
             }
             WriteOp::Delete { path, if_revision } => {
-                let id = record_id(&mut t, &path).await?;
+                let id = record_id(t, &path).await?;
                 planned.push(Planned {
                     verb: ("deleted", "delete"),
                     id,
@@ -1087,7 +1179,7 @@ async fn submit(
                 update_refs,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &from).await?;
+                let id = record_id(t, &from).await?;
                 planned.push(Planned {
                     verb: ("renamed", "rename"),
                     id,
@@ -1115,8 +1207,8 @@ async fn submit(
         allow_partial: None,
         mutation_ids: None,
         dry_run: dry_run.then_some(true),
-        include: Some(include(false, false, true)),
-        wait: Some(if dry_run {
+        include: Some(show),
+        wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {
             WaitFor::Published
@@ -1129,7 +1221,7 @@ async fn submit(
         .next()
         .ok_or_else(|| ControlError::internal("submit returned no receipt"))?;
     match (receipt.state, &receipt.problem) {
-        (ReceiptState::Rejected, Some(p)) => return Err(problem(p).into()),
+        (ReceiptState::Rejected, Some(p)) => return Err(refused_write(p).into()),
         (ReceiptState::Rejected, None) => {
             return Err(ControlError::internal("the write was rejected without a reason").into());
         }
@@ -1143,11 +1235,45 @@ async fn submit(
         // Pending or confirmed: the change is recorded. It is done for the CLI
         // once its file is written (or known not to be); a local-only write is
         // confirmed on the replica's next tick, a synced one when the log appends.
-        _ if !dry_run && receipt.published == Some(PublishState::Publishing) => {
+        _ if !dry_run && in_files && receipt.published == Some(PublishState::Publishing) => {
             return Err(ClientError::Timeout);
         }
         _ => {}
     }
+    Ok((receipt, planned))
+}
+
+/// Why a write was refused. An error has room for a message only, so for a record that
+/// would be invalid it names the first thing wrong with it.
+fn refused_write(p: &Problem) -> ControlError {
+    let mut e = problem(p);
+    let first = p
+        .issues
+        .iter()
+        .flatten()
+        .find(|i| i.severity == Severity::Error);
+    if let Some(i) = first {
+        let at = match &i.details {
+            Some(WireValue::Map(m)) => m.iter().find(|(k, _)| k == "location"),
+            _ => None,
+        };
+        let at = match at {
+            Some((_, WireValue::Text(at))) => at.trim_start_matches('/'),
+            _ => "",
+        };
+        let sep = if at.is_empty() { "" } else { ": " };
+        e.message = format!("{}: {at}{sep}{}", e.message, i.message);
+    }
+    e
+}
+
+/// Print what a write did.
+fn report(
+    receipt: Receipt,
+    planned: &[Planned],
+    json: bool,
+    dry_run: bool,
+) -> Result<ExitCode, ClientError> {
     let records = receipt.records.unwrap_or_default();
     if json {
         let mut output = json!({
@@ -1162,7 +1288,7 @@ async fn submit(
         output["records"] = records_json(&records);
         print_json(&output);
     } else {
-        for p in &planned {
+        for p in planned {
             let path = records
                 .iter()
                 .find(|r| r.id == p.id)
@@ -1518,6 +1644,11 @@ fn to_wire(v: &Value) -> WireValue {
         }
     }
 }
+
+#[path = "data/ordered.rs"]
+mod ordered;
+#[path = "data/serve.rs"]
+mod serve;
 
 #[cfg(test)]
 #[path = "cli/record_json_tests.rs"]
