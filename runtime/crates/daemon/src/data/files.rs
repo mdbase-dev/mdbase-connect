@@ -64,12 +64,13 @@ pub(super) async fn get(t: &mut Transport, path: &str, to: &Path) -> Result<Valu
 
 /// Store the local file `from` at `path`: a new attachment, or with `if_revision` the
 /// next content of the one that is there. Sent again with the same `mutation` it is
-/// the same write.
+/// the same write. With `soon` it isn't waited for: the replica has the bytes.
 pub(super) async fn put(
     t: &mut Transport,
     path: &str,
     from: &Path,
     if_revision: Option<String>,
+    soon: bool,
     mutation: Option<B16>,
 ) -> Result<Value, ClientError> {
     remote(t)?;
@@ -94,11 +95,17 @@ pub(super) async fn put(
         };
         send(t, &open, &bytes).await?;
     }
-    let p = params(vec![mutation.to_cbor(), Cbor::Uint(CONFIRM_MS)]);
-    let receipt: Receipt = decode(&t.call(Method::Await, p).await?)?;
+    let (method, p) = if soon {
+        (Method::Receipt, params(vec![mutation.to_cbor()]))
+    } else {
+        let p = vec![mutation.to_cbor(), Cbor::Uint(CONFIRM_MS)];
+        (Method::Await, params(p))
+    };
+    let receipt: Receipt = decode(&t.call(method, p).await?)?;
     match (receipt.state, &receipt.problem) {
         (ReceiptState::Confirmed, _) => Ok(file_json(&view(t, path).await?)),
         (_, Some(p)) => Err(problem(p).into()),
+        _ if soon => Ok(json!({"pending": true})),
         _ => Err(ControlError::unavailable(
             "outcome_unknown",
             "the attachment is not confirmed yet; send it again with the same mutation",

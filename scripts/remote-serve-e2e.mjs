@@ -305,6 +305,12 @@ try {
   assert.ok(readFileSync(here("got.svg"), "utf8").includes("id='b'"));
   step("an attachment is made, replaced and read; one changed since is not replaced");
 
+  const soon = { path: "ink/soon.svg", from: here("page.svg"), soon: true, mutation: randomUUID() };
+  const early = await app.ask("file_put", soon);
+  assert.ok(early.pending === true || early.revision, JSON.stringify(early));
+  await poll(async () => (await app.ask("file_put", soon)).revision === sha(readFileSync(here("page.svg"))), "the upload was never confirmed");
+  step("an upload can be asked about later instead of waited for");
+
   const upload = { path: "ink/big.bin", from: here("big.bin"), mutation: randomUUID() };
   net.dropAfter(cut);
   const sent = await app.ask("file_put", upload);
@@ -324,7 +330,7 @@ try {
   }
   step("a connection cut inside a transfer is not noticed; an upload sent again is the same upload");
 
-  assert.deepEqual((await app.ask("files", { folder: "ink" })).map((f) => f.path).sort(), ["ink/big.bin", "ink/page.svg"]);
+  assert.deepEqual((await app.ask("files", { folder: "ink" })).map((f) => f.path).sort(), ["ink/big.bin", "ink/page.svg", "ink/soon.svg"]);
   assert.equal((await refused("file_get", { path: "ink/none.svg", to: here("none") })).code, "not_found");
   assert.ok(!existsSync(here("none")));
   await app.ask("write", { ops: [{ op: "file_move", from: "ink/big.bin", to: "ink/moved.bin" }] });
@@ -332,7 +338,7 @@ try {
   await refused("write", { ops: [{ op: "delete", path: "tasks/11.md" }, { op: "file_delete", path: "ink/page.svg", if_revision: page1.revision }] });
   assert.ok(await app.ask("read", { path: "tasks/11.md" }));
   await app.ask("write", { ops: [{ op: "delete", path: "tasks/11.md" }, { op: "file_delete", path: "ink/page.svg", if_revision: page2.revision }] });
-  assert.deepEqual((await app.ask("files")).map((f) => f.path), ["ink/moved.bin"]);
+  assert.deepEqual((await app.ask("files")).map((f) => f.path).sort(), ["ink/moved.bin", "ink/soon.svg"]);
   await poll(() => !existsSync(join(folder, "ink/page.svg")) && !existsSync(join(folder, "tasks/11.md")) && existsSync(join(folder, "ink/moved.bin")), "the computer's folder never followed");
   step("attachments are listed and moved, and deleted in one write with a record");
 

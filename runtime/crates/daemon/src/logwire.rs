@@ -70,6 +70,10 @@ pub const OUTBOUND_BUDGET: usize = 32 * 1024 * 1024;
 /// A call unanswered this long ends the session: every call then in flight is lost
 /// (outcome unknown) and the transport reconnects.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Silence after which the service is asked for a sign of life while no call waits. By
+/// the wall clock, so a computer that slept asks soon after it wakes. No sign within a
+/// third of this ends the session.
+const QUIET: Duration = Duration::from_secs(45);
 const MAX_FRAME: usize = mdbn_replica::log_codec::MAX_LOG_FRAME;
 /// Direct transfers running at once on one connection (each buffers at most one
 /// sealed object, ≤ 9 MiB).
@@ -124,6 +128,8 @@ pub struct LinkConfig {
     pub outbound_budget: usize,
     /// How long a call may stay unanswered ([`CALL_TIMEOUT`] unless testing).
     pub call_timeout: Duration,
+    /// The silence an idle connection may keep ([`QUIET`] unless testing).
+    pub quiet: Duration,
 }
 
 impl LinkConfig {
@@ -136,6 +142,7 @@ impl LinkConfig {
             inbound_budget: INBOUND_BUDGET,
             outbound_budget: OUTBOUND_BUDGET,
             call_timeout: CALL_TIMEOUT,
+            quiet: QUIET,
         }
     }
 }
@@ -636,6 +643,10 @@ async fn session(
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_DIRECT_TRANSFERS));
     let mut commits: BTreeMap<u64, u64> = BTreeMap::new();
     let mut next_raw = HELLO_ID;
+    let mut look = tokio::time::interval(cfg.quiet / 9);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = now_ms();
+    let mut asked: Option<tokio::time::Instant> = None;
     let ended = loop {
         tokio::select! {
             _ = &mut renew => break Ended::Renew,
@@ -728,8 +739,20 @@ async fn session(
             ), if !pending.is_empty() => {
                 break Ended::Retry("a call went unanswered".into());
             }
+            // A call has its own deadline, and a long transfer may hold up the answer.
+            _ = look.tick(), if pending.is_empty() => match asked {
+                Some(at) if at.elapsed() >= cfg.quiet / 3 => break Ended::Retry("no sign of life".into()),
+                Some(_) => {}
+                None if now_ms().abs_diff(heard) >= cfg.quiet.as_millis() as u64 => {
+                    asked = Some(tokio::time::Instant::now());
+                    if sink.send(Message::Ping(Default::default())).await.is_err() { break Ended::Retry("send".into()); }
+                }
+                None => {}
+            },
             m = stream.next() => {
                 if generation.check().is_err() { break Ended::Retry("stale receive completion".into()); }
+                heard = now_ms();
+                asked = None;
                 let b = match m {
                     Some(Ok(Message::Binary(b))) => b,
                     Some(Ok(Message::Close(_))) | None => break Ended::Retry("closed".into()),

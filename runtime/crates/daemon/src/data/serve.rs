@@ -130,6 +130,10 @@ enum Op {
         path: String,
         from: PathBuf,
         if_revision: Option<String>,
+        /// Answer once the replica has the bytes: `{"pending": true}` until the write is
+        /// confirmed. Sent again with the same `mutation` it says how that ended.
+        #[serde(default)]
+        soon: bool,
         /// As for `write`.
         #[serde(default)]
         mutation: Option<String>,
@@ -1030,8 +1034,12 @@ async fn answer(
             path,
             from,
             if_revision,
+            soon,
             mutation,
-        } => files::put(t, &path, &from, if_revision, mutation_id(mutation)?).await,
+        } => {
+            let mutation = mutation_id(mutation)?;
+            files::put(t, &path, &from, if_revision, soon, mutation).await
+        }
         Op::Read { path } => {
             let view: RecordView = decode(
                 &t.call(

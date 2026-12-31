@@ -55,6 +55,8 @@ enum Script {
     Serve,
     /// Accept the hello; take one call and drop the connection without answering.
     DropAfterCall,
+    /// Accept the hello, then neither read nor close: a connection that died unnoticed.
+    Dead,
     /// Refuse the hello as unauthenticated.
     Refuse,
     /// Permanently refuse the device at hello.
@@ -141,6 +143,7 @@ async fn peer(scripts: Vec<Script>, hellos: Arc<Mutex<Vec<LsHelloParams>>>) -> S
                         .unwrap();
                     }
                 }
+                Script::Dead => std::mem::forget((tx, rx)),
                 Script::Silent => while rx.next().await.is_some() {},
                 Script::DropAfterCall => {
                     let _ = rx.next().await;
@@ -431,6 +434,26 @@ async fn a_call_in_flight_is_lost_then_the_link_reconnects() {
         "token-1",
         "a fresh token per session"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_connection_that_died_is_replaced_and_a_quiet_one_is_kept() {
+    for (first, ups) in [(Script::Dead, 2), (Script::Silent, 1)] {
+        let url = peer(vec![first, Script::Silent], Arc::default()).await;
+        let (events, seen) = sink();
+        let _link = Link::spawn(
+            LinkConfig {
+                quiet: Duration::from_millis(450),
+                ..LinkConfig::new(url, COL, Some(DEV))
+            },
+            tokens(),
+            events,
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|s| *s == "up").count(), ups, "{seen:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
