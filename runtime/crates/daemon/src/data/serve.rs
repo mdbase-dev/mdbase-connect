@@ -126,7 +126,18 @@ struct Full<'a> {
     mtime: Option<i64>,
 }
 
-fn full(r: &RecordView) -> Full<'_> {
+/// The replica dates a file from when it first saw it, which for one that was there before is too
+/// late. A copy that sync made is newer than the change it holds. The earlier of the two is right.
+fn edited(r: &RecordView, root: &Path) -> Option<i64> {
+    let file = std::fs::metadata(root.join(&r.path))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok());
+    r.mtime.into_iter().chain(file).min()
+}
+
+fn full<'a>(r: &'a RecordView, root: &Path) -> Full<'a> {
     Full {
         path: &r.path,
         revision: hex(&r.revision.0),
@@ -138,7 +149,7 @@ fn full(r: &RecordView) -> Full<'_> {
             .filter(|e| **e != r.frontmatter)
             .map(|e| ShownMap(&e.0)),
         document: r.document.as_deref(),
-        mtime: r.mtime,
+        mtime: edited(r, root),
     }
 }
 
@@ -182,6 +193,11 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let started = std::time::Instant::now();
     let (mut t, mut stand_in) = take(target, profile).await?;
+    let root = match (&t, &target.root) {
+        (Transport::InProcess { folder, .. }, _) => folder.root.clone(),
+        (_, Some(root)) => std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()),
+        _ => PathBuf::new(),
+    };
     // Started before the first answer, so a change made after `ready` is always seen.
     let watcher = match &t {
         Transport::InProcess { folder, .. } => {
@@ -243,7 +259,7 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             Ok(None | Some(Input::End)) => return Ok(ExitCode::SUCCESS),
             Ok(Some(Input::Line(line))) if !line.trim().is_empty() => {
                 match serde_json::from_str::<Request>(&line) {
-                    Ok(Request { id, op }) => match answer(&mut t, id, op).await {
+                    Ok(Request { id, op }) => match answer(&mut t, &root, id, op).await {
                         Ok(v) => say(&json!({"id": id, "ok": v}))?,
                         Err(e) => say(&json!({"id": id, "error": error_json(e)}))?,
                     },
@@ -405,17 +421,18 @@ async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientErr
 
 /// How much of each record is said.
 #[derive(Clone, Copy)]
-enum Row {
-    Full,
+enum Row<'a> {
+    /// Everything, with the folder it is in.
+    Full(&'a Path),
     Found,
 }
 
-impl Row {
+impl Row<'_> {
     fn say(self, id: u64, records: &[RecordView]) -> Result<(), ClientError> {
         match self {
-            Self::Full => say(&Part {
+            Self::Full(root) => say(&Part {
                 id,
-                part: records.iter().map(full).collect(),
+                part: records.iter().map(|r| full(r, root)).collect(),
             }),
             Self::Found => say(&Part {
                 id,
@@ -431,7 +448,7 @@ async fn pages(
     id: u64,
     mut query: Value,
     show: &Include,
-    row: Row,
+    row: Row<'_>,
 ) -> Result<Value, ClientError> {
     let whole = query.get("limit").is_none();
     if whole {
@@ -466,7 +483,7 @@ async fn all_pages(
     id: u64,
     query: Value,
     show: Include,
-    row: Row,
+    row: Row<'_>,
 ) -> Result<Value, ClientError> {
     for _ in 0..RESTARTS {
         match pages(t, id, query.clone(), &show, row).await {
@@ -606,9 +623,11 @@ async fn changes(
     ))
 }
 
-async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError> {
+async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value, ClientError> {
     match op {
-        Op::Load { text } => all_pages(t, id, json!({}), everything(text, false), Row::Full).await,
+        Op::Load { text } => {
+            all_pages(t, id, json!({}), everything(text, false), Row::Full(root)).await
+        }
         Op::Sync => Ok(Value::Null),
         Op::Definitions => {
             let mut out = Vec::new();
@@ -642,14 +661,14 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
                 )
                 .await?,
             )?;
-            Row::Full.say(id, &[view])?;
+            Row::Full(root).say(id, &[view])?;
             Ok(Value::Null)
         }
         Op::ReadMany { paths } => {
             let query = json!({
                 "where": format!("file.path in {}", json!(paths)),
             });
-            all_pages(t, id, query, everything(true, false), Row::Full).await
+            all_pages(t, id, query, everything(true, false), Row::Full(root)).await
         }
         Op::Query { query } => {
             let show = include(false, false, false);
@@ -660,7 +679,7 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
                 settle(folder, &ops).await?;
             }
             let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, false)).await?;
-            Row::Full.say(id, &receipt.records.unwrap_or_default())?;
+            Row::Full(root).say(id, &receipt.records.unwrap_or_default())?;
             Ok(json!({"published": receipt.published != Some(PublishState::NotPublished)}))
         }
         Op::Validate { paths: Some(paths) } => {
