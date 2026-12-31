@@ -107,6 +107,13 @@ pub(crate) enum DataCmd {
         /// Only these records (default: all).
         paths: Vec<String>,
     },
+    /// Answer requests about one collection over stdin and stdout until stdin
+    /// closes: one JSON object per line each way.
+    #[command(hide = true)]
+    Serve {
+        #[command(flatten)]
+        target: Target,
+    },
     /// The collection's types.
     #[command(subcommand)]
     Types(TypesCmd),
@@ -422,6 +429,7 @@ pub(crate) async fn run(
             )
             .await
         }
+        DataCmd::Serve { target } => serve::run(&target, profile).await,
         DataCmd::Types(TypesCmd::List { target }) => {
             let mut t = open(&target, profile).await?;
             let result = t
@@ -466,6 +474,10 @@ enum Method {
     Validate,
     Describe,
     Submit,
+    ListResources,
+    Backlinks,
+    Changes,
+    BasesExecute,
 }
 
 impl Method {
@@ -476,6 +488,10 @@ impl Method {
             Method::Validate => "validate",
             Method::Describe => "describe",
             Method::Submit => "submit",
+            Method::ListResources => "list_resources",
+            Method::Backlinks => "backlinks",
+            Method::Changes => "changes",
+            Method::BasesExecute => "app_bases_execute_v1",
         }
     }
 }
@@ -1010,6 +1026,18 @@ async fn submit(
     dry_run: bool,
 ) -> Result<ExitCode, ClientError> {
     let mut t = open(target, profile).await?;
+    let (receipt, planned) = submit_on(&mut t, ops, dry_run, true).await?;
+    report(receipt, &planned, json, dry_run)
+}
+
+/// Submit `ops` as one mutation on an open transport and check its receipt.
+/// Without `in_files` it returns once the change is recorded, before its files are written.
+async fn submit_on(
+    t: &mut Transport,
+    ops: Vec<WriteOp>,
+    dry_run: bool,
+    in_files: bool,
+) -> Result<(Receipt, Vec<Planned>), ClientError> {
     let now = mdbn_local_host::host::now_ms();
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
@@ -1043,7 +1071,7 @@ async fn submit(
                 body,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &path).await?;
+                let id = record_id(t, &path).await?;
                 let (unset, set): (Map<String, Value>, Map<String, Value>) =
                     fields.into_iter().partition(|(_, v)| v.is_null());
                 planned.push(Planned {
@@ -1068,7 +1096,7 @@ async fn submit(
                 }));
             }
             WriteOp::Delete { path, if_revision } => {
-                let id = record_id(&mut t, &path).await?;
+                let id = record_id(t, &path).await?;
                 planned.push(Planned {
                     verb: ("deleted", "delete"),
                     id,
@@ -1087,7 +1115,7 @@ async fn submit(
                 update_refs,
                 if_revision,
             } => {
-                let id = record_id(&mut t, &from).await?;
+                let id = record_id(t, &from).await?;
                 planned.push(Planned {
                     verb: ("renamed", "rename"),
                     id,
@@ -1116,7 +1144,7 @@ async fn submit(
         mutation_ids: None,
         dry_run: dry_run.then_some(true),
         include: Some(include(false, false, true)),
-        wait: Some(if dry_run {
+        wait: Some(if dry_run || !in_files {
             WaitFor::Pending
         } else {
             WaitFor::Published
@@ -1143,11 +1171,21 @@ async fn submit(
         // Pending or confirmed: the change is recorded. It is done for the CLI
         // once its file is written (or known not to be); a local-only write is
         // confirmed on the replica's next tick, a synced one when the log appends.
-        _ if !dry_run && receipt.published == Some(PublishState::Publishing) => {
+        _ if !dry_run && in_files && receipt.published == Some(PublishState::Publishing) => {
             return Err(ClientError::Timeout);
         }
         _ => {}
     }
+    Ok((receipt, planned))
+}
+
+/// Print what a write did.
+fn report(
+    receipt: Receipt,
+    planned: &[Planned],
+    json: bool,
+    dry_run: bool,
+) -> Result<ExitCode, ClientError> {
     let records = receipt.records.unwrap_or_default();
     if json {
         let mut output = json!({
@@ -1162,7 +1200,7 @@ async fn submit(
         output["records"] = records_json(&records);
         print_json(&output);
     } else {
-        for p in &planned {
+        for p in planned {
             let path = records
                 .iter()
                 .find(|r| r.id == p.id)
@@ -1518,6 +1556,9 @@ fn to_wire(v: &Value) -> WireValue {
         }
     }
 }
+
+#[path = "data/serve.rs"]
+mod serve;
 
 #[cfg(test)]
 #[path = "cli/record_json_tests.rs"]
