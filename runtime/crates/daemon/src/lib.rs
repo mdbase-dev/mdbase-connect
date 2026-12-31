@@ -64,6 +64,8 @@ pub mod registry;
 pub mod relay;
 mod remote;
 pub mod runtime;
+#[cfg(any(target_os = "android", test))]
+mod sealed_secrets;
 pub mod secrets;
 pub mod server;
 pub mod service;

@@ -5,7 +5,8 @@
 //! Keyring, KWallet) on Linux, through the `keyring` crate. They never appear in
 //! files, process arguments, logs, status output or control errors. Production
 //! never falls back to a plaintext file: an unavailable credential store makes the
-//! daemon report `credential_store_unavailable`.
+//! daemon report `credential_store_unavailable`. Android has none a program can reach,
+//! so there they are files sealed with a key from its Keystore (`sealed_secrets`).
 //!
 //! Debug builds and unit tests may select an owner-only file backend with **both**
 //! `MDBASE_ENV=test` and `MDBASE_SECRET_BACKEND=insecure-test-file`. The type and
@@ -118,9 +119,16 @@ pub fn store_for(namespace: &str, _state_dir: &Path) -> Box<dyn SecretStore> {
             });
         }
     }
-    Box::new(KeychainStore {
-        namespace: namespace.to_string(),
-    })
+    #[cfg(target_os = "android")]
+    return Box::new(crate::sealed_secrets::SealedStore::new(
+        namespace,
+        _state_dir,
+        std::env::var(crate::sealed_secrets::KEY_VAR)
+            .ok()
+            .as_deref(),
+    ));
+    #[cfg(not(target_os = "android"))]
+    Box::new(KeychainStore { namespace })
 }
 
 fn profile_namespace(namespace: &str) -> String {

@@ -4,4 +4,4 @@
 - `mdbase serve` answers where links lead (`links`), as the runtime resolves them.
 - `mdbase serve --remote` lists, downloads and uploads attachments. An upload survives a dropped connection and can be sent again safely.
 - `mdbase batch` and `mdbase serve` can delete and move attachments, in the same atomic write as records.
-- The runtime's platform layer and certificate loading build for Android.
+- The runtime builds and runs on Android. An app starts the sync service there and hands it a key kept by the Android Keystore; the service's secrets are sealed with it.
