@@ -8,27 +8,31 @@
 // own: it asks for approval, the test approves as the portal would and follows the
 // redirect as a browser would, and everything after that goes through the relay to
 // the daemon. The test then breaks what a tablet's network and a person can break.
+// With `--cloud-copy` the collection is a cloud copy on the real hosted Worker, and
+// the computer is off for part of it.
 //
-//   pnpm build:packages && node scripts/remote-serve-e2e.mjs
+//   pnpm build:packages && node scripts/remote-serve-e2e.mjs [--cloud-copy]
 //
 // Needs Docker, the keychain tools listed in `app-private-device-local-e2e.mjs` and
 // `npm ci` in runtime/packages/sdk. `--rebuild` rebuilds the native binaries, which
-// are otherwise kept between runs.
+// are otherwise kept between runs. `--cloud-copy` also needs `openssl` and what
+// `apps/editor/scripts/offline-conflict-e2e.mjs` lists for the hosted Worker.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, connect } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { bundleLocalServer, checkout, e2eRoot, ensureDesktop, ensureStack, ensureTools } from "../runtime/packages/sdk/scripts/app-private-device-local-stack.mjs";
+import { bundleLocalServer, checkout, e2eRoot, ensureAppRuntime, ensureDesktop, ensureLocalSdk, ensureStack, ensureTools } from "../runtime/packages/sdk/scripts/app-private-device-local-stack.mjs";
 import { useRcargo } from "./lib/rcargo.mjs";
 import { availableTcpPort, delay, poll } from "./lib/test-runtime.mjs";
 
-const rebuild = process.argv.includes("--rebuild");
+const rebuild = process.argv.includes("--rebuild"), cloud = process.argv.includes("--cloud-copy");
 // Never the blocking kind: the test is also the network everything here talks through.
 const exec = promisify(execFile);
 const step = (name) => console.log(`ok - ${name}`);
@@ -59,13 +63,17 @@ function child(name, command, args, env, options = {}) {
   return { process: process_, exited, stop };
 }
 
-/** The way to Connect, on which the test can take the helper's connections away. The
- * computer uses the same address, so the helper's are known by what they ask for. */
-async function network(target) {
-  const asksAsApp = /^(GET|POST) \/(v1\/next\/(collections\/[^/]+\/route|relay\/client)|oauth\/token)\b/;
-  const all = new Set(), helpers = new Set();
-  let up = true;
-  const listener = createServer((near) => {
+const helpers = new Set();
+let up = true;
+const drop = () => { for (const end of helpers) end(); };
+const net = { drop, down: () => { up = false; drop(); }, up: () => { up = true; } };
+
+/** A way to a server, on which the test can take the helper's connections away. The
+ * computer uses Connect's address too, so there the helper's are known by what they
+ * ask for. */
+async function front(port, target, { tls, asksAsApp = /(?:)/ } = {}) {
+  const all = new Set();
+  const carry = (near) => {
     const far = connect(target, "127.0.0.1");
     const end = () => { near.destroy(); far.destroy(); all.delete(end); helpers.delete(end); };
     all.add(end);
@@ -76,13 +84,12 @@ async function network(target) {
     });
     far.on("data", (part) => near.write(part));
     for (const socket of [near, far]) socket.on("error", end).on("close", end);
-  });
-  const port = Number(new URL(connectOrigin).port);
+  };
+  const listener = tls ? createTlsServer(tls, carry) : createServer(carry);
   await new Promise((ready, failed) => { listener.once("error", failed); listener.listen(port, "127.0.0.1", ready); });
   cleanup.push(() => { for (const end of all) end(); listener.close(); });
-  const drop = () => { for (const end of helpers) end(); };
-  return { drop, down: () => { up = false; drop(); }, up: () => { up = true; } };
 }
+const APP_REQUESTS = /^(GET|POST) \/(v1\/next\/(collections\/[^/]+\/route|relay\/client)|oauth\/token)\b/;
 
 /** The helper as an app runs it: one JSON line each way. */
 function helper(args, env) {
@@ -137,8 +144,25 @@ try {
   child("log-service", tools.log, ["--listen", new URL(logOrigin).host, "--backend", "mem", "--public-base", logOrigin], { PATH: process.env.PATH, ...stack.logEnv });
   await poll(async () => (await fetch(`${logOrigin}/health`)).ok, "the log service never answered");
   const inner = await availableTcpPort();
-  child("connect", process.execPath, [server.entry], { PATH: process.env.PATH, ...stack.serverEnv, PORT: String(inner), DATABASE_URL: databaseUrl });
-  const net = await network(inner);
+  const connectEnv = { PATH: process.env.PATH, ...stack.serverEnv, PORT: String(inner), DATABASE_URL: databaseUrl };
+  const authority = join(scratch, "tls.pem");
+  let startCloud;
+  if (cloud) {
+    for (const key of ["HOSTED_SERVICE", "ESCROW_SERVICE", "HOSTED_INTERNAL", "ESCROW_INTERNAL"]) connectEnv[`MDBASE_NEXT_${key}_TOKEN`] = randomBytes(24).toString("hex");
+    connectEnv.MDBASE_NEXT_CLOUD_COPY_BOOTSTRAP = "1";
+    const { cloudCopyServices } = await import("../apps/editor/scripts/offline-conflict-e2e.mjs");
+    const sdkLocal = ensureLocalSdk(stack, tools.verifier, ensureAppRuntime(rebuild));
+    startCloud = await cloudCopyServices({ checkout, run, sdkLocal, stack, env: connectEnv, cleanup });
+    // Connect names the hosted replica only by a `wss:` address, so it gets a front
+    // with a certificate that only the helper is told to trust.
+    const key = join(scratch, "tls.key"), port = await availableTcpPort();
+    await exec("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+      "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", key, "-out", authority]);
+    await front(port, Number(new URL(connectEnv.MDBASE_NEXT_HOSTED_SERVICE_URL).port), { tls: { key: readFileSync(key), cert: readFileSync(authority) } });
+    connectEnv.MDBASE_NEXT_HOSTED_CLIENT_URL = `wss://localhost:${port}`;
+  }
+  child("connect", process.execPath, [server.entry], connectEnv);
+  await front(Number(new URL(connectOrigin).port), inner, { asksAsApp: APP_REQUESTS });
   await poll(async () => (await fetch(`${connectOrigin}/health`)).ok, "Connect never answered", 300, 100);
   const pool = new (createRequire(join(checkout, "services/server/package.json"))("pg").Pool)({ connectionString: databaseUrl, max: 2 });
   pool.on("error", () => {});
@@ -183,8 +207,10 @@ try {
   await poll(async () => { const { account: a } = await mdbase("status"); return a.signed_in && !a.pairing; }, "the computer never signed in", 300, 100);
   const collection = (await mdbase("collection", "add", folder, "--name", "Notes")).id;
   await poll(async () => (await mdbase("collection", "list")).some((c) => c.id === collection && c.state === "ready"), "the collection never became ready", 300, 100);
-  await mdbase("sync", "enable", collection, "--mode", "private");
-  step("a computer with a Private collection");
+  const activate = await startCloud?.(collection);
+  await mdbase("sync", "enable", collection, "--mode", cloud ? "cloud-copy" : "private", "--yes");
+  await activate?.();
+  step(`a computer with a ${cloud ? "cloud copy" : "Private collection"}`);
 
   // ------------------------------------------------------------------ approval
   const callback = `http://127.0.0.1:${await availableTcpPort()}`;
@@ -194,7 +220,7 @@ try {
     requirements: { access: "full_collection", contracts: [], capabilities: { contract_version: 2, required: ["collection.read"], optional: ["records.create", "records.edit", "records.delete"] },
       files: { required: ["list", "read"], optional: ["add", "replace", "move", "delete"], scope: { kind: "collection" } } } }));
   const args = ["--remote", grant, "--app", manifest, "--server", connectOrigin];
-  const helperEnv = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8" };
+  const helperEnv = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8", ...(cloud ? { SSL_CERT_FILE: authority } : {}) };
 
   const abandoned = helper(args, helperEnv);
   await abandoned.event("approve");
@@ -215,7 +241,7 @@ try {
   assert.equal((await fetch(redirect)).status, 200);
   await app.event("ready", 60_000);
   assert.equal((await stat(grant)).mode & 0o077, 0, "the approval is readable by its owner only");
-  step("approved in the browser; connected through the relay");
+  step(`approved in the browser; connected ${cloud ? "to the hosted replica" : "through the relay"}`);
 
   // --------------------------------------------------------- reading and writing
   const loaded = await app.ask("load");
@@ -251,9 +277,11 @@ try {
   step("offline says so and comes back; a write sent again is the same write");
 
   await daemon.stop();
-  await app.event("offline", 90_000);
+  if (cloud) await app.ask("write", update("tasks/10.md", "While it was off"));
+  else await app.event("offline", 90_000);
   const again = child("daemon", binary, ["--state-dir", state, "daemon", "run"], env);
-  await app.event("online", 90_000);
+  if (cloud) await poll(() => file("tasks/10.md").includes("While it was off"), "the change never reached the computer's file", 300, 200);
+  else await app.event("online", 90_000);
   assert.ok(JSON.stringify(await app.ask("read", { path: "tasks/9.md" })).includes("And then this"));
   step("the computer goes away and comes back");
   assert.equal(await app.end(), 0);
