@@ -1981,10 +1981,7 @@ impl<S: Store> Replica<S> {
             match super::check_paths(r) {
                 Ok(p) => p,
                 Err(rej) => {
-                    return Ok(rejected_receipt(
-                        id,
-                        super::submit::rejection_problem(&rej),
-                    ));
+                    return Ok(rejected_receipt(id, super::submit::rejection_problem(&rej)));
                 }
             }
         };
@@ -2041,10 +2038,7 @@ impl<S: Store> Replica<S> {
                 match super::check_paths(r) {
                     Ok(p) => p,
                     Err(rej) => {
-                        return Ok(rejected_receipt(
-                            id,
-                            super::submit::rejection_problem(&rej),
-                        ));
+                        return Ok(rejected_receipt(id, super::submit::rejection_problem(&rej)));
                     }
                 }
             };
@@ -2563,6 +2557,7 @@ impl<S: Store> Replica<S> {
         if let Some(path) = path {
             keys.push(format!("p:{}", mdbn_core::paths::path_key(path)));
         }
+        let on_disk = self.store.has_files() || self.store.materializes_attachments();
         for order in self.touch.affected(&keys) {
             let Some(row) = self.pending_at(order)? else {
                 continue;
@@ -2577,7 +2572,12 @@ impl<S: Store> Replica<S> {
             {
                 return Ok(true);
             }
-            if row.submitted || row.mutation.origin != self.cfg.replica_id {
+            // An app's own write (no files on disk) shows its result; only disk
+            // edits and answered holds keep the file as it is until confirmed.
+            if row.submitted
+                || row.mutation.origin != self.cfg.replica_id
+                || (row.mutation.source != Source::External && !on_disk)
+            {
                 continue;
             }
             let is_file_op = |op: &rt::Op| {
@@ -2852,6 +2852,14 @@ impl<S: Store> Replica<S> {
         } else {
             Vec::new()
         };
+        // The version the person chose against. A peer's edit that arrived since
+        // (or arrives before this is confirmed) survives: the log records a
+        // conflict, and a kept file is held again (contract §8.1).
+        let base = match &hold.theirs {
+            Some(TextOrBlob::Attachment(c)) => Some(c.whole_plain_hash),
+            Some(TextOrBlob::Blob(b)) => Some(b.plain_hash),
+            Some(TextOrBlob::Text(_)) | None => None,
+        };
         let shown_meta = match &hold.mine {
             TextOrBlob::Attachment(c) => {
                 let on_disk = self
@@ -2921,7 +2929,7 @@ impl<S: Store> Replica<S> {
                 let mut ops = vec![Op::FileDelete(mdbn_wire::intent::FileDelete {
                     id,
                     if_revision: None,
-                    base: None,
+                    base,
                 })];
                 ops.extend(dismiss);
                 let m = self.capture(ops, Source::Api);
@@ -2963,9 +2971,10 @@ impl<S: Store> Replica<S> {
                                     .err("attachment inventory unavailable for hold resolution")
                             })?;
                         let (target_id, target_path, extra_touches) = if keep_both {
-                            let label = self.conflict_label.clone().unwrap_or_else(|| {
-                                self.cfg.device_id.to_hex()[..8].to_string()
-                            });
+                            let label = self
+                                .conflict_label
+                                .clone()
+                                .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
                             (
                                 self.mint_v7(),
                                 conflict_path(&hold.path, &label, &super::utc_date(self.now())),
@@ -2992,7 +3001,7 @@ impl<S: Store> Replica<S> {
                                 path: target_path,
                                 content: mine.clone(),
                                 if_revision: None,
-                                base: None,
+                                base: if keep_both { None } else { base },
                                 mtime: Some(instant),
                             },
                         )];
@@ -3006,7 +3015,13 @@ impl<S: Store> Replica<S> {
                                 local_date,
                             },
                             seed: mdbn_wire::common::B32(seed),
-                            source: Source::Api,
+                            // Keeping mine publishes the file as it is on
+                            // disk, so losing again must hold it again.
+                            source: if keep_both {
+                                Source::Api
+                            } else {
+                                Source::External
+                            },
                             ops: rt_ops,
                             on_behalf: None,
                             conflict_mode: None,
@@ -3031,9 +3046,10 @@ impl<S: Store> Replica<S> {
                     }
                     TextOrBlob::Blob(blob) => {
                         let (target_id, target_path) = if keep_both {
-                            let label = self.conflict_label.clone().unwrap_or_else(|| {
-                                self.cfg.device_id.to_hex()[..8].to_string()
-                            });
+                            let label = self
+                                .conflict_label
+                                .clone()
+                                .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
                             (
                                 self.mint_v7(),
                                 conflict_path(&hold.path, &label, &super::utc_date(self.now())),
@@ -3046,10 +3062,15 @@ impl<S: Store> Replica<S> {
                             path: target_path,
                             blob,
                             if_revision: None,
-                            base: None,
+                            base: if keep_both { None } else { base },
                         })];
                         ops.extend(dismiss);
-                        let m = self.capture(ops, Source::Api);
+                        let source = if keep_both {
+                            Source::Api
+                        } else {
+                            Source::External
+                        };
+                        let m = self.capture(ops, source);
                         let r = self
                             .queue_mutation_inner(
                                 m,

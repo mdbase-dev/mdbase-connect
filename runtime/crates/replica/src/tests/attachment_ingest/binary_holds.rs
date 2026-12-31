@@ -1024,7 +1024,10 @@ fn binary_hold_keep_both_fences_held_bytes_until_confirmed() {
         "hold resolution rows must have submitted=false"
     );
     assert!(
-        origin.r.file_materialization_fenced(id, Some(PATH)).unwrap(),
+        origin
+            .r
+            .file_materialization_fenced(id, Some(PATH))
+            .unwrap(),
         "KeepBoth must fence hold.id/hold.path until new_id confirms"
     );
     origin.r.reconcile_attachments().unwrap();
@@ -1058,7 +1061,10 @@ fn binary_hold_keep_mine_and_delete_fence_until_confirmed() {
         let receipt = origin.r.resolve_hold(origin.s, id, how.clone()).unwrap();
         assert_eq!(receipt.state, ReceiptState::Pending, "{how:?}");
         assert!(
-            origin.r.file_materialization_fenced(id, Some(PATH)).unwrap(),
+            origin
+                .r
+                .file_materialization_fenced(id, Some(PATH))
+                .unwrap(),
             "{how:?} must fence hold.id/hold.path until confirmed"
         );
         origin.r.reconcile_attachments().unwrap();
@@ -1139,4 +1145,70 @@ fn binary_hold_keep_mine_commit_abort_preserves_next_order_and_hold() {
     assert_ne!(receipt.state, ReceiptState::Rejected);
     sync(&mut origin);
     assert!(origin.r.list_holds(origin.s).unwrap().is_empty());
+}
+
+/// A peer's edit that arrives after the person was shown the two versions is
+/// never overwritten unseen: keeping mine is held again against the new one.
+#[test]
+fn binary_hold_keep_mine_does_not_replace_a_version_nobody_was_shown() {
+    use crate::api::{ClientApi, HoldResolution};
+    for arrived in [false, true] {
+        let svc = FakeLogService::new();
+        let (mut winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+        user(&mut winner, |d| d.user_write(PATH, b"unseen"));
+        if arrived {
+            sync(&mut origin);
+        }
+        origin
+            .r
+            .resolve_hold(origin.s, id, HoldResolution::KeepMine)
+            .unwrap();
+        sync(&mut origin);
+        sync(&mut winner);
+        assert_eq!(winner.r.store().att_disk().files[PATH], b"unseen");
+        assert_eq!(origin.r.store().att_disk().files[PATH], b"lost");
+        assert!(origin.r.store().hold(&id).unwrap().is_some());
+        // The second choice is against the version now shown.
+        origin
+            .r
+            .resolve_hold(origin.s, id, HoldResolution::KeepMine)
+            .unwrap();
+        sync(&mut origin);
+        sync(&mut winner);
+        assert!(origin.r.list_holds(origin.s).unwrap().is_empty());
+        assert_eq!(winner.r.store().att_disk().files[PATH], b"lost");
+    }
+}
+
+#[test]
+fn binary_hold_delete_spares_a_version_nobody_was_shown() {
+    use crate::api::{ClientApi, HoldResolution};
+    let svc = FakeLogService::new();
+    let (mut winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    user(&mut winner, |d| d.user_write(PATH, b"unseen"));
+    origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::Delete)
+        .unwrap();
+    sync(&mut origin);
+    sync(&mut winner);
+    assert_eq!(winner.r.store().att_disk().files[PATH], b"unseen");
+    assert_eq!(origin.r.store().att_disk().files[PATH], b"unseen");
+}
+
+/// Taking theirs and then saving a merge of both is an ordinary edit.
+#[test]
+fn binary_hold_take_theirs_then_a_save_syncs_to_the_peer() {
+    use crate::api::{ClientApi, HoldResolution};
+    let svc = FakeLogService::new();
+    let (mut winner, mut origin, id) = make_binary_conflict(&svc, b"base", b"rival", b"lost");
+    origin
+        .r
+        .resolve_hold(origin.s, id, HoldResolution::TakeTheirs)
+        .unwrap();
+    sync(&mut origin);
+    user(&mut origin, |d| d.user_write(PATH, b"rival+lost"));
+    sync(&mut winner);
+    assert!(origin.r.list_holds(origin.s).unwrap().is_empty());
+    assert_eq!(winner.r.store().att_disk().files[PATH], b"rival+lost");
 }
