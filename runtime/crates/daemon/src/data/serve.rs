@@ -12,6 +12,7 @@
 use std::io::Write as _;
 use std::sync::Arc;
 
+use mdbn_core::types::Catalog;
 use mdbn_store_file::platform::{FileEvent, FileEventKind, RelPath};
 use mdbn_store_file::publish::revision;
 use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
@@ -230,8 +231,13 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
     let mut cursor = None;
     changes(&mut t, &mut cursor).await?;
     let mut told = trouble(&mut t);
-    let mut shape = definitions(&mut t).await?;
+    let mut shape = match definitions(&mut t).await {
+        // Said to have changed once they can be listed.
+        Err(ClientError::Remote(_)) => Vec::new(),
+        r => r?,
+    };
     let mut looked = std::time::Instant::now();
+    let mut missed = false;
     say(&json!({
         "trouble": told,
         "event": "ready",
@@ -273,10 +279,30 @@ pub(super) async fn run(target: &Target, profile: &Profile) -> Result<ExitCode, 
             }
             _ => {}
         }
-        let moved = changes(&mut t, &mut cursor).await?;
+        // A refusal here is about this moment, such as a definition being switched over: look
+        // again on the next turn. Whatever was missed is covered by reading everything again.
+        let moved = match changes(&mut t, &mut cursor).await {
+            Ok(moved) if missed => {
+                missed = false;
+                drop(moved);
+                Some(json!({"event": "changed", "paths": [], "gone": [], "reset": true}))
+            }
+            Ok(moved) => moved,
+            Err(ClientError::Remote(e)) => {
+                eprintln!("mdbase serve: changes: {e}");
+                missed = true;
+                cursor = None;
+                None
+            }
+            Err(e) => return Err(e),
+        };
         if moved.is_some() || looked.elapsed() >= IDLE {
             looked = std::time::Instant::now();
-            let now = definitions(&mut t).await?;
+            let now = match definitions(&mut t).await {
+                Ok(now) => now,
+                Err(ClientError::Remote(_)) => shape.clone(),
+                Err(e) => return Err(e),
+            };
             if now != shape {
                 shape = now;
                 say(&json!({"event": "definitions"}))?;
@@ -421,6 +447,86 @@ async fn definitions(t: &mut Transport) -> Result<Vec<(String, Cbor)>, ClientErr
     }
 }
 
+/// Every definition with its text.
+async fn documents(t: &mut Transport) -> Result<Value, ClientError> {
+    let mut out = Vec::new();
+    let mut cursor = None;
+    loop {
+        let mut p = vec![
+            (Cbor::Uint(1), Cbor::Bool(true)),
+            (Cbor::Uint(3), Cbor::Uint(128)),
+        ];
+        if let Some(c) = cursor {
+            p.insert(1, (Cbor::Uint(2), Cbor::Text(c)));
+        }
+        let r = t.call(Method::ListResources, Cbor::Map(p)).await?;
+        if let Some(Cbor::Array(rows)) = field(&r, 0) {
+            out.extend(
+                rows.iter()
+                    .map(|x| json!({"path": text(x, 0), "document": text(x, 4)})),
+            );
+        }
+        cursor = text(&r, 2);
+        if cursor.is_none() {
+            return Ok(out.into());
+        }
+    }
+}
+
+/// The same from the folder. A synced collection doesn't list its definitions while a change to
+/// one is on its way to the log, which offline can be days. The files have that change.
+fn on_disk(root: &Path) -> Value {
+    let mut files = std::collections::BTreeMap::new();
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            let path = if folder.is_empty() {
+                name
+            } else {
+                format!("{folder}/{name}")
+            };
+            match e.file_type() {
+                Ok(k) if k.is_dir() => folders.push(path),
+                Ok(k) if k.is_file() => {
+                    files.insert(path, None);
+                }
+                _ => {}
+            }
+        }
+    }
+    // Which files are definitions depends on the settings, then on what the contracts name.
+    let mut sources = std::collections::BTreeMap::<String, String>::new();
+    loop {
+        let catalog = Catalog::load(sources.iter().map(|(p, s)| (p.as_str(), s.as_str())));
+        let mut more = false;
+        for (path, seen) in &mut files {
+            if seen.is_none() && catalog.is_resource_path(path) {
+                *seen = Some(());
+                if let Ok(source) = std::fs::read_to_string(root.join(path)) {
+                    sources.insert(path.clone(), source);
+                    more = true;
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    sources
+        .into_iter()
+        .map(|(path, document)| json!({"path": path, "document": document}))
+        .collect()
+}
+
 /// How much of each record is said.
 #[derive(Clone, Copy)]
 enum Row<'a> {
@@ -493,7 +599,25 @@ async fn all_pages(
             r => return r,
         }
     }
-    Err(ControlError::unavailable("busy", "the collection kept changing").into())
+    // Cursors also don't work while a definition is on its way to the log. By place instead.
+    let mut total = 0usize;
+    loop {
+        let mut some = query.clone();
+        some["limit"] = json!(1000);
+        some["offset"] = json!(total);
+        let r: QueryResult = decode(
+            &t.call(
+                Method::Query,
+                params(vec![to_wire(&some).to_cbor(), show.to_cbor()]),
+            )
+            .await?,
+        )?;
+        total += r.records.len();
+        row.say(id, &r.records)?;
+        if r.records.len() < 1000 {
+            return Ok(json!({"total": total, "more": false}));
+        }
+    }
 }
 
 /// Take in what is known to have changed on disk. The store hands out a large scan in
@@ -670,30 +794,14 @@ async fn answer(t: &mut Transport, root: &Path, id: u64, op: Op) -> Result<Value
             all_pages(t, id, json!({}), everything(text, false), Row::Full(root)).await
         }
         Op::Sync => Ok(Value::Null),
-        Op::Definitions => {
-            let mut out = Vec::new();
-            let mut cursor = None;
-            loop {
-                let mut p = vec![
-                    (Cbor::Uint(1), Cbor::Bool(true)),
-                    (Cbor::Uint(3), Cbor::Uint(128)),
-                ];
-                if let Some(c) = cursor {
-                    p.insert(1, (Cbor::Uint(2), Cbor::Text(c)));
-                }
-                let r = t.call(Method::ListResources, Cbor::Map(p)).await?;
-                if let Some(Cbor::Array(rows)) = field(&r, 0) {
-                    out.extend(
-                        rows.iter()
-                            .map(|x| json!({"path": text(x, 0), "document": text(x, 4)})),
-                    );
-                }
-                cursor = text(&r, 2);
-                if cursor.is_none() {
-                    return Ok(out.into());
-                }
+        Op::Definitions => match documents(t).await {
+            Err(ClientError::Remote(e))
+                if e.reason.as_deref() == Some("resource_inventory_pending") =>
+            {
+                Ok(on_disk(root))
             }
-        }
+            r => r,
+        },
         Op::Read { path } => {
             let view: RecordView = decode(
                 &t.call(
