@@ -169,6 +169,8 @@ interface Window {
     updateStatus(): Promise<DesktopUpdateStatus>;
     checkForUpdates(): Promise<DesktopUpdateStatus>;
     installUpdate(): Promise<DesktopUpdateStatus>;
+    bloodPreview(): Promise<boolean>;
+    openBloodPreview(): Promise<void>;
     setEarlyAccess(enabled: boolean): Promise<DesktopUpdateStatus>;
     legacyFolders(): Promise<LegacyRecovery>;
     reconnectFolder(folder: LegacyFolder, epoch: number): Promise<boolean>;

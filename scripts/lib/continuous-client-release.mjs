@@ -84,7 +84,7 @@ export function contractSensitive(path) {
   if (/^(?:apps\/(?:desktop|portal)\/src|packages\/app-ui\/src|packages\/ui)\/locales\/[^/]+\/messages\.po$/.test(path)) return false;
   if (/^\.github\/workflows\/(?:desktop-release|publish-sdk-npm|publish-npm)\.yml$/.test(path)) return false;
   if (/^scripts\/(?:lib\/)?(?:continuous-(?:client|desktop|sdk)-release|generate-update-manifest|write-update-input|package-headless-cli|public-packages)(?:[./-]|$)/.test(path)) return false;
-  if (path === "config/desktop-update-minimum.json") return false;
+  if (path === "config/desktop-update-minimum.json" || path === "config/desktop-audience.json") return false;
   return true;
 }
 

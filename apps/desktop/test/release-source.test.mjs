@@ -644,3 +644,50 @@ test("an unsigned, missigned or mismatched rollout document is refused", async (
     async verifyBundle() {}
   }), /invalid release tag/);
 });
+
+test("exclusive releases require opt-in, the separate asset and its signed audience marker", async () => {
+  const calls = [];
+  const early = manifestUrl("v1.2.0").replace("channel-v1", "early-v1");
+  const exclusive = { ...manifest("1.2.0"), early_access_only: true };
+  const entries = releases(["v1.2.0", "v1.1.0"], ["1.1.0"], {
+    [early]: exclusive, [early + ".sigstore.json"]: { early: true }
+  });
+  const options = {
+    channel: "stable", trustCacheDirectory: "unused", fetchImpl: fetchMap(entries, calls),
+    async verifyBundle(bundle, bytes) {
+      assert.equal(Boolean(bundle.early), Boolean(JSON.parse(bytes).early_access_only));
+    }
+  };
+  assert.equal((await findLatestRelease(options)).manifest.version, "1.1.0");
+  assert(!calls.includes(early));
+  assert.equal((await findLatestRelease({ ...options, earlyAccess: true })).manifest.early_access_only, true);
+  entries[manifestUrl("v1.2.0")] = exclusive;
+  entries[bundleUrl("v1.2.0")] = { early: true };
+  assert.equal((await findLatestRelease(options)).manifest.version, "1.1.0");
+  delete entries[manifestUrl("v1.2.0")];
+  entries[early] = manifest("1.2.0");
+  entries[early + ".sigstore.json"] = {};
+  assert.equal((await findLatestRelease({ ...options, earlyAccess: true })).manifest.version, "1.1.0");
+});
+
+test("Blood preview tags and failures cannot displace Electron or supply an external URL", async () => {
+  const { bloodPreview } = require("../dist/main/release-source.js");
+  const entries = releases(["v1.2.3", "blood-desktop-v10.0.0", "blood-desktop-v2.0.0"], ["1.2.3"]);
+  const sums = "https://github.com/mdbase-dev/mdbase-connect/releases/download/blood-desktop-v10.0.0/SHA256SUMS";
+  const calls = [];
+  const fetchImpl = fetchMap(entries, calls);
+  assert.equal(await bloodPreview("darwin-arm64", fetchImpl), null);
+  assert.equal(calls.length, 0);
+  assert.equal(await bloodPreview("linux-x64", fetchImpl), null);
+  entries[sums] = "a".repeat(64) + "  mdbase-blood-10.0.0-linux-x64.zip\n";
+  assert.equal(await bloodPreview("linux-x64", fetchImpl),
+    "https://github.com/mdbase-dev/mdbase-connect/releases/tag/blood-desktop-v10.0.0");
+  assert.equal(await bloodPreview("win32-x64", fetchImpl), null);
+  entries[sums] = 503;
+  await assert.rejects(bloodPreview("linux-x64", fetchImpl));
+  calls.length = 0;
+  const electron = await findLatestRelease({ channel: "stable", earlyAccess: true,
+    trustCacheDirectory: "unused", fetchImpl, verifyBundle: async () => {} });
+  assert.equal(electron.manifest.version, "1.2.3");
+  assert(!calls.some(url => url.includes("blood-desktop")));
+});

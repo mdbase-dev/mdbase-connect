@@ -23,7 +23,7 @@ const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 // schema stays intentionally small and frozen. Richer release metadata belongs
 // in separately versioned assets.
 const MANIFEST_NAME = "mdbase-connect-channel-v1.json";
-const MANIFEST_BUNDLE_NAME = `${MANIFEST_NAME}.sigstore.json`;
+const EARLY_MANIFEST_NAME = "mdbase-connect-early-v1.json";
 // Release tags come from the repository's git refs, not GitHub's REST API: an
 // unauthenticated client shares 60 REST requests an hour with everything else
 // behind its public IP. One protocol-v2 `ls-refs` request lists every version
@@ -31,8 +31,8 @@ const MANIFEST_BUNDLE_NAME = `${MANIFEST_NAME}.sigstore.json`;
 // not count.
 const TAG_INDEX_URL = `${GITHUB}/${REPOSITORY}.git/git-upload-pack`;
 const TAG_PREFIX = "refs/tags/";
-const TAG_INDEX_REQUEST =
-  `${pktLine("command=ls-refs\n")}${pktLine("object-format=sha1\n")}0001${pktLine(`ref-prefix ${TAG_PREFIX}v\n`)}0000`;
+const tagIndexRequest = (prefix: string) =>
+  `${pktLine("command=ls-refs\n")}${pktLine("object-format=sha1\n")}0001${pktLine(`ref-prefix ${TAG_PREFIX}${prefix}\n`)}0000`;
 const MAX_TAG_INDEX_BYTES = 1024 * 1024;
 // Most version tags have no desktop release (other trains tag them too), so
 // manifests are probed a few at a time, newest first.
@@ -57,6 +57,7 @@ export interface ReleaseCandidate {
 
 export interface ReleaseSourceOptions {
   channel: UpdateChannel;
+  earlyAccess?: boolean;
   trustCacheDirectory: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -106,8 +107,12 @@ export async function* releaseCandidates(options: ReleaseSourceOptions): AsyncGe
   for (let start = 0; start < tags.length; start += MANIFEST_PROBE_BATCH) {
     const batch = tags.slice(start, start + MANIFEST_PROBE_BATCH);
     const manifests = await Promise.allSettled(batch.map(async (tag) => {
-      const response = await request(fetchImpl, assetUrl(tag, MANIFEST_NAME), options.signal, { missing: "null" });
-      return response && await readLimited(response, MAX_MANIFEST_BYTES);
+      const names = options.earlyAccess ? [MANIFEST_NAME, EARLY_MANIFEST_NAME] : [MANIFEST_NAME];
+      for (const name of names) {
+        const response = await request(fetchImpl, assetUrl(tag, name), options.signal, { missing: "null" });
+        if (response) return { name, bytes: await readLimited(response, MAX_MANIFEST_BYTES) };
+      }
+      return null;
     }));
     for (const [index, tag] of batch.entries()) {
       const manifest = manifests[index];
@@ -118,7 +123,7 @@ export async function* releaseCandidates(options: ReleaseSourceOptions): AsyncGe
       if (!manifest.value) continue;
       let candidate: ReleaseCandidate;
       try {
-        candidate = await verifiedCandidate(tag, manifest.value, fetchImpl, options);
+        candidate = await verifiedCandidate(tag, manifest.value.name, manifest.value.bytes, fetchImpl, options);
       } catch (error) {
         reject(tag, error);
         continue;
@@ -180,12 +185,13 @@ export async function fetchRolloutDocument(
 
 async function verifiedCandidate(
   tag: string,
+  name: string,
   manifestBytes: Buffer,
   fetchImpl: typeof fetch,
   options: ReleaseSourceOptions
 ): Promise<ReleaseCandidate> {
   const bundleBytes = await readLimited(
-    await request(fetchImpl, assetUrl(tag, MANIFEST_BUNDLE_NAME), options.signal),
+    await request(fetchImpl, assetUrl(tag, `${name}.sigstore.json`), options.signal),
     MAX_BUNDLE_BYTES
   );
   options.signal?.throwIfAborted();
@@ -194,7 +200,7 @@ async function verifiedCandidate(
     verifyReleaseBundle(bundle, payload, signer, cache, options.signal));
   await verifyBundle(JSON.parse(bundleBytes.toString("utf8")), manifestBytes, identity, options.trustCacheDirectory);
   options.signal?.throwIfAborted();
-  const manifest = parseUpdateManifest(JSON.parse(manifestBytes.toString("utf8")));
+  const manifest = parseUpdateManifest(JSON.parse(manifestBytes.toString("utf8")), name === EARLY_MANIFEST_NAME);
   const url = `${GITHUB}/${REPOSITORY}/releases/tag/${tag}`;
   if (manifest.tag !== tag) {
     throw new Error("Signed update manifest does not match its release tag.");
@@ -215,8 +221,26 @@ function assetUrl(tag: string, name: string): string {
   return `${GITHUB}/${REPOSITORY}/releases/download/${tag}/${name}`;
 }
 
+// A separate manual preview. Neither its version nor its artifacts ever enter
+// the signed Electron updater. Only return a link to the fixed repository.
+export async function bloodPreview(platform: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  if (platform !== "linux-x64" && platform !== "win32-x64") return null;
+  const signal = AbortSignal.timeout(15_000);
+  const tags = await fetchReleaseTags(fetchImpl, signal, "blood-desktop-");
+  const latest = tags.filter(tag => !tag.includes("-"))
+    .sort((a, b) => compareVersions(b.slice(1), a.slice(1)))[0];
+  if (!latest) return null;
+  const tag = `blood-desktop-${latest}`;
+  const response = await request(fetchImpl, assetUrl(tag, "SHA256SUMS"), signal, { missing: "null" });
+  if (!response) return null;
+  const sums = (await readLimited(response, 4096)).toString("utf8");
+  const archive = `mdbase-blood-${latest.slice(1)}-${platform}.zip`;
+  if (!sums.split("\n").some(line => /^[a-f0-9]{64}  /.test(line) && line.slice(66) === archive)) return null;
+  return `${GITHUB}/${REPOSITORY}/releases/tag/${tag}`;
+}
+
 /** Every version tag in the repository, from one git protocol-v2 `ls-refs` request. */
-async function fetchReleaseTags(fetchImpl: typeof fetch, signal?: AbortSignal): Promise<string[]> {
+async function fetchReleaseTags(fetchImpl: typeof fetch, signal?: AbortSignal, prefix = ""): Promise<string[]> {
   const response = await request(fetchImpl, TAG_INDEX_URL, signal, {
     method: "POST",
     headers: {
@@ -224,13 +248,13 @@ async function fetchReleaseTags(fetchImpl: typeof fetch, signal?: AbortSignal): 
       accept: "application/x-git-upload-pack-result",
       "git-protocol": "version=2"
     },
-    body: TAG_INDEX_REQUEST
+    body: tagIndexRequest(prefix + "v")
   });
   const tags: string[] = [];
   for (const line of parsePktLines(await readLimited(response, MAX_TAG_INDEX_BYTES))) {
     const match = /^[0-9a-f]{40} refs\/tags\/(\S+)$/.exec(line);
     if (!match) throw new Error("Update service returned an invalid tag index.");
-    if (TAG_PATTERN.test(match[1])) tags.push(match[1]);
+    if (match[1].startsWith(prefix) && TAG_PATTERN.test(match[1].slice(prefix.length))) tags.push(match[1].slice(prefix.length));
   }
   return tags;
 }

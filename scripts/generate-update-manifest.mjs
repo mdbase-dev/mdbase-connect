@@ -80,7 +80,10 @@ for (const name of names) {
   };
 }
 
+const audience = options.has("audience") ? required(options, "audience") : "everyone";
+if (!["everyone", "early-access"].includes(audience)) fail("Invalid desktop audience.");
 const manifest = {
+  ...(audience === "early-access" ? { early_access_only: true } : {}),
   schema_version: 1,
   version,
   tag,

@@ -412,6 +412,10 @@ msgctxt "Connect interface"
 msgid "Background behavior"
 msgstr "Comportamiento en segundo plano"
 
+#: src/renderer/main.tsx
+msgid "Blood preview"
+msgstr "Vista previa de Blood"
+
 #. placeholder {0}: capabilityPhrase(entry.capabilities)
 #: src/renderer/access-view.tsx
 msgid "Can {0}"
@@ -891,8 +895,8 @@ msgstr "Instalar {0}"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"
-msgid "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day."
-msgstr "Instala cada versión en cuanto empiece su despliegue. Si no, las versiones llegan a los ordenadores por etapas y mdbase se actualiza como máximo una vez al día."
+msgid "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations."
+msgstr "Instala antes las actualizaciones, incluidas las versiones exclusivas de acceso anticipado. Al buscar actualizaciones se envía este ajuste con un identificador que cambia a diario para contar instalaciones."
 
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
@@ -1345,6 +1349,7 @@ msgid "Open navigation"
 msgstr "Abrir navegación"
 
 #: src/main/update-coordinator.ts
+#: src/renderer/main.tsx
 msgid "Open release page"
 msgstr "Abrir la página de la versión"
 
@@ -2008,6 +2013,10 @@ msgstr "Las horas sin desfase se interpretarán en la nueva zona horaria."
 #: src/renderer/collections-view.tsx
 msgid "Try again"
 msgstr "Volver a intentarlo"
+
+#: src/renderer/main.tsx
+msgid "Try the native app separately. This app will keep receiving updates."
+msgstr "Prueba la aplicación nativa por separado. Esta aplicación seguirá recibiendo actualizaciones."
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"

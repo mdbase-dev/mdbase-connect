@@ -1,4 +1,5 @@
 import { app, autoUpdater, shell } from "electron";
+import { createHmac } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, mkdir, rm, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -80,8 +81,25 @@ export class ElectronUpdateBackend implements UpdateBackend {
     return findLatestRelease({ channel: this.channel, trustCacheDirectory: this.trustCacheDirectory, signal });
   }
 
-  findReleases(signal: AbortSignal): AsyncIterable<{ manifest: UpdateManifest }> {
-    return releaseCandidates({ channel: this.channel, trustCacheDirectory: this.trustCacheDirectory, signal });
+  // Deduplicate repeated checks within one UTC day without sending a stable ID.
+  private lastReport = "";
+  private reporting = Promise.resolve();
+
+  reportAudience(installationId: string, earlyAccess: boolean): void {
+    const day = new Date().toISOString().slice(0, 10);
+    const token = createHmac("sha256", installationId).update(`desktop-audience/v1/${day}`).digest("hex");
+    const body = `${day} ${token} ${Number(earlyAccess)}`;
+    this.reporting = this.reporting.then(async () => {
+      if (this.lastReport === body) return;
+      const response = await fetch("https://usage-ingest.mdbase.dev/v1/desktop-audience", {
+        method: "POST", body, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(5000)
+      });
+      if (response.ok) this.lastReport = body;
+    }).catch(() => { /* Reporting never delays or fails an update. */ });
+  }
+
+  findReleases(signal: AbortSignal, earlyAccess: boolean): AsyncIterable<{ manifest: UpdateManifest }> {
+    return releaseCandidates({ earlyAccess, channel: this.channel, trustCacheDirectory: this.trustCacheDirectory, signal });
   }
 
   async fetchRollout(manifest: UpdateManifest, signal: AbortSignal): Promise<RolloutDocument | null> {

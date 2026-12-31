@@ -225,3 +225,65 @@ test("automatic desktop jobs preserve tag-bound signing, full CI, e2e and notari
   assert.match(source, /verifyCompatibility\(env, \{ settleMs: promotionSettleMs \}\)/);
   assert.match(workflow, /if: github.event_name == 'workflow_dispatch' && startsWith\(github.ref, 'refs\/tags\/v'\) && inputs.operation == 'release'/);
 });
+
+test("the tag's audience selects exactly the signed bootstraps its clients can discover", () => {
+  assert(desktopChanged(["config/desktop-audience.json"]));
+  const stage = stepCommand("Stage release artifacts")
+    .replaceAll("${{ matrix.platform }}", "linux")
+    .replaceAll("${{ matrix.arch }}", "x64")
+    .replaceAll("${{ steps.version.outputs.value }}", "1.1.0");
+  const bootstrap = stepCommand("Create and verify permanent update bootstrap");
+  const draft = stepCommand("Create draft prerelease with every asset");
+  for (const audience of ["everyone", "early-access", "invalid"]) {
+    const directory = mkdtempSync(join(tmpdir(), "desktop-audience-"));
+    try {
+      const assets = join(directory, "release-artifacts");
+      mkdirSync(assets);
+      mkdirSync(join(directory, "config"));
+      mkdirSync(join(directory, "scripts"));
+      writeFileSync(join(directory, "scripts/generate-update-manifest.mjs"),
+        readFileSync(new URL("../generate-update-manifest.mjs", import.meta.url)));
+      writeFileSync(join(directory, "config/desktop-audience.json"), JSON.stringify({ audience }));
+      writeFileSync(join(directory, "config/desktop-update-minimum.json"), '{"minimum_version":"1.0.0"}');
+      const linuxPackage = `mdbase-${audience === "early-access" ? "early" : "connect"}-1.1.0-linux-x64.deb`;
+      writeFileSync(join(assets, "update-input-linux-x64.json"), JSON.stringify({
+        schema_version: 1, platform: "linux", arch: "x64", mode: "manual", action_url: "$RELEASE_URL", artifacts: [linuxPackage]
+      }));
+      writeFileSync(join(assets, linuxPackage + ".sigstore.json"), "{}");
+      const result = spawnSync("bash", ["-eo", "pipefail", "-c", `
+git() { echo 'ref refs/tags/v1.0.0'; }
+cosign() { if [[ "$1" == sign-blob ]]; then touch "$4"; else test -f "$3"; fi; }
+gh() { echo "$*"; }
+mkdir -p apps/desktop/out/make
+echo fixture > apps/desktop/out/make/test.deb
+touch apps/desktop/out/make/test.rpm
+export GITHUB_ENV="$PWD/env"
+${stage}
+source "$GITHUB_ENV"
+test "$LINUX_PACKAGE" = "${linuxPackage}"
+${bootstrap}
+sha256sum --check release-artifacts/SHA256SUMS-update
+${draft}
+`], { cwd: directory, encoding: "utf8", env: {
+        ...process.env, GITHUB_REF_NAME: "v1.1.0", GITHUB_REF: "refs/tags/v1.1.0",
+        GITHUB_REPOSITORY: "mdbase-dev/mdbase-connect", GITHUB_OUTPUT: join(directory, "outputs")
+      } });
+      if (audience === "invalid") {
+        assert.match(result.stderr, /Invalid desktop audience/);
+        assert.notEqual(result.status, 0);
+        continue;
+      }
+      assert.equal(result.status, 0, result.stderr);
+      const exclusive = audience === "early-access";
+      assert.equal(result.stdout.includes("--prerelease"), exclusive);
+      for (const name of ["early-v1", "channel-v1", "update"]) {
+        const file = "mdbase-connect-" + name + ".json";
+        const expected = (name === "early-v1") === exclusive;
+        assert.equal(result.stdout.includes(file), expected, file);
+        if (expected) assert.equal(JSON.parse(readFileSync(join(assets, file))).early_access_only, exclusive || undefined);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});

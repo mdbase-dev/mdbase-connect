@@ -412,6 +412,10 @@ msgctxt "Connect interface"
 msgid "Background behavior"
 msgstr "后台行为"
 
+#: src/renderer/main.tsx
+msgid "Blood preview"
+msgstr "Blood 预览版"
+
 #. placeholder {0}: capabilityPhrase(entry.capabilities)
 #: src/renderer/access-view.tsx
 msgid "Can {0}"
@@ -891,8 +895,8 @@ msgstr "安装 {0}"
 
 #: src/renderer/main.tsx
 msgctxt "Connect interface"
-msgid "Install each release as soon as it starts rolling out. Otherwise releases reach computers in stages, and mdbase updates at most once a day."
-msgstr "每个版本一开始推送就安装。否则，版本会分阶段推送到计算机，mdbase 每天最多更新一次。"
+msgid "Install updates first, including early-access-only releases. Update checks report this setting with a daily rotating identifier to count installations."
+msgstr "优先安装更新，包括抢先体验专属版本。检查更新时会发送此设置和每天更换的标识符，以统计安装数量。"
 
 #: src/main/update-coordinator.ts
 msgid "Installing version {target}. mdbase keeps syncing while the app restarts."
@@ -1345,6 +1349,7 @@ msgid "Open navigation"
 msgstr "打开导航"
 
 #: src/main/update-coordinator.ts
+#: src/renderer/main.tsx
 msgid "Open release page"
 msgstr "打开发布页面"
 
@@ -2008,6 +2013,10 @@ msgstr "不带偏移量的时间将按新时区解读。"
 #: src/renderer/collections-view.tsx
 msgid "Try again"
 msgstr "重试"
+
+#: src/renderer/main.tsx
+msgid "Try the native app separately. This app will keep receiving updates."
+msgstr "单独试用原生应用。此应用将继续接收更新。"
 
 #: src/main/confirmation.ts
 msgctxt "Confirmation dialog"
