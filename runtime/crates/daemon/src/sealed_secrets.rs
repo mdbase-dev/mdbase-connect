@@ -144,6 +144,24 @@ mod tests {
         assert!(s.get("a").unwrap().is_none());
     }
 
+    /// It may hold what a private collection's enrolment needs; test stores may not.
+    #[test]
+    fn it_keeps_the_state_of_a_private_enrolment() {
+        let dir = crate::testutil::TestDir::new("sealed-private");
+        let journal = |s: std::sync::Arc<dyn SecretStore>| {
+            crate::approval_journal::RequesterJournal::new(s, [1; 16], [2; 16], [3; 16], 1)
+        };
+        let store =
+            || std::sync::Arc::new(SealedStore::new("default".into(), dir.path(), Some(KEY)));
+        journal(store()).unwrap().save(b"synthetic state").unwrap();
+        let mut again = journal(store()).unwrap();
+        assert_eq!(
+            again.load().unwrap().unwrap().as_slice(),
+            b"synthetic state"
+        );
+        assert!(journal(std::sync::Arc::new(crate::secrets::MemoryStore::default())).is_err());
+    }
+
     #[test]
     fn without_a_key_nothing_is_stored() {
         let dir = crate::testutil::TestDir::new("sealed-no-key");

@@ -50,7 +50,7 @@ impl RequesterJournal {
         device: [u8; 16],
         account_epoch: u64,
     ) -> Result<Self, JournalError> {
-        if store.backend() != "keychain" {
+        if !store.guarded() {
             return Err(JournalError::BackendDenied);
         }
         if [collection, account, device].contains(&[0; 16]) || account_epoch == 0 {

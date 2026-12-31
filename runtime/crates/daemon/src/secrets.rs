@@ -82,8 +82,15 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, name: &str, value: &[u8]) -> Result<(), SecretError>;
     /// Delete a secret; deleting a missing one is not an error.
     fn delete(&self, name: &str) -> Result<(), SecretError>;
-    /// Short backend name for status (`keychain`, `insecure-test-file`, `memory`).
+    /// Short backend name for status (`keychain`, `android-keystore`,
+    /// `insecure-test-file`, `memory`).
     fn backend(&self) -> &'static str;
+    /// Whether the operating system guards what is in here, so that it may hold the
+    /// keys of private collections (`R`, and SAS requester state): its credential
+    /// store, or files sealed by Android's Keystore.
+    fn guarded(&self) -> bool {
+        matches!(self.backend(), "keychain" | "android-keystore")
+    }
 }
 
 impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {

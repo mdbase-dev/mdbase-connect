@@ -665,6 +665,30 @@ pub(super) async fn run_command(
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Account(AccountCmd::Collections) => {
+            let v = call(profile, Method::ACCOUNT_COLLECTIONS, json!({})).await?;
+            if out.json {
+                out.value(&v);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let all = v["collections"].as_array().map_or(&[][..], Vec::as_slice);
+            for c in all {
+                println!(
+                    "{}  {}{}",
+                    c["id"].as_str().unwrap_or(""),
+                    crate::control::terminal_text(c["name"].as_str().unwrap_or("(no name)")),
+                    if c["sync"] == "private" {
+                        "  (private)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if all.is_empty() {
+                println!("No synced collections in this account.");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Account(AccountCmd::Rename { name }) => {
             let v = call(profile, Method::ACCOUNT_RENAME, json!({ "name": name })).await?;
             if out.json {

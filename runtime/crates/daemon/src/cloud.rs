@@ -44,8 +44,9 @@ pub use account_key::{AccountKeyRecord, RecoveryDevices};
 pub use collections::{Created, Joined};
 pub use config::{AccountRecord, CloudConfig};
 pub use connector::{
-    AccountApplication, AccountApplicationCollection, AppDistribution, GrantApprovalReport,
-    Paired, Pairing, device_bind_sig, pairing_exchange, pairing_start,
+    AccountApplication, AccountApplicationCollection, AccountCollection, AccountCollectionSync,
+    AppDistribution, GrantApprovalReport, Paired, Pairing, device_bind_sig, pairing_exchange,
+    pairing_start,
 };
 pub use transport::{canonical_server_url, tls_config};
 

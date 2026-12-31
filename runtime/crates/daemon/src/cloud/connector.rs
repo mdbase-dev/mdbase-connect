@@ -172,15 +172,31 @@ impl Cloud {
     /// (`GET /v1/connectors/self/applications`). Only well-formed entries are
     /// returned; a malformed reply is refused whole.
     pub async fn account_applications(&self) -> Result<Vec<AccountApplication>, CloudError> {
+        self.about_account("applications", parse_account_applications)
+            .await
+    }
+
+    /// The account's synced collections, on this computer or not
+    /// (`GET /v1/connectors/self/collections`). A malformed reply is refused whole.
+    pub async fn account_collections(&self) -> Result<Vec<AccountCollection>, CloudError> {
+        self.about_account("collections", parse_account_collections)
+            .await
+    }
+
+    async fn about_account<T>(
+        &self,
+        what: &str,
+        parse: fn(Value) -> Option<T>,
+    ) -> Result<T, CloudError> {
         let r = self
             .http
-            .get(format!("{}/v1/connectors/self/applications", self.server))
+            .get(format!("{}/v1/connectors/self/{what}", self.server))
             .bearer_auth(self.token.as_str())
             .send()
             .await
             .map_err(CloudError::network)?;
         let (status, v) = json_response(r).await?;
-        parse_account_applications(v).ok_or_else(|| CloudError::Server(status, "malformed".into()))
+        parse(v).ok_or_else(|| CloudError::Server(status, "malformed".into()))
     }
 
     /// Publish the collection inventory (`POST /v1/connectors/sync`).
@@ -344,6 +360,45 @@ pub struct AccountApplicationCollection {
     pub name: String,
 }
 
+/// A synced collection of the account, as `account.collections` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCollection {
+    /// Collection ID.
+    pub id: String,
+    /// Display name, when the account knows one.
+    pub name: Option<String>,
+    /// How it syncs.
+    pub sync: AccountCollectionSync,
+    /// Whether this account owns it. A computer can only join its own account's.
+    pub owned: bool,
+}
+
+/// How a collection of the account syncs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountCollectionSync {
+    /// End-to-end encrypted.
+    Private,
+    /// With a copy that the service can read.
+    CloudCopy,
+}
+
+fn parse_account_collections(value: Value) -> Option<Vec<AccountCollection>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        collections: Vec<AccountCollection>,
+    }
+    let reply: Reply = serde_json::from_value(value).ok()?;
+    let id = |c: &AccountCollection| {
+        secrets::hex_decode(&c.id.replace('-', "")).is_ok_and(|b| b.len() == 16)
+    };
+    reply
+        .collections
+        .iter()
+        .all(id)
+        .then_some(reply.collections)
+}
+
 fn parse_account_applications(value: Value) -> Option<Vec<AccountApplication>> {
     #[derive(Deserialize)]
     struct Reply {
@@ -504,15 +559,21 @@ mod tests {
         );
         assert_eq!(report.client_pk, [7; 32]);
         let other = approval_state([2; 16]);
-        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &other, &here).is_none());
+        assert!(
+            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &other, &here).is_none()
+        );
         let mut pending = approval_state(here);
         pending.approved_capabilities = None;
         pending.approved_seq = None;
         pending.approved_by = None;
-        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &pending, &here).is_none());
+        assert!(
+            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &pending, &here).is_none()
+        );
         let mut revoked = approval_state(here);
         revoked.active = false;
-        assert!(GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &revoked, &here).is_none());
+        assert!(
+            GrantApprovalReport::approved_by_device(COLLECTION, GRANT, &revoked, &here).is_none()
+        );
     }
 
     #[tokio::test]
@@ -559,11 +620,17 @@ mod tests {
             request.starts_with(&format!("POST /v1/next/grants/{GRANT}/approval ")),
             "{request}"
         );
-        assert!(request.contains("authorization: Bearer synthetic-token"), "{request}");
+        assert!(
+            request.contains("authorization: Bearer synthetic-token"),
+            "{request}"
+        );
         let body: Value = serde_json::from_str(&request[request.find('{').unwrap()..]).unwrap();
         assert_eq!(body["device_id"], secrets::uuid_string(&identity.device_id));
         assert_eq!(body["seq"], 42);
-        assert_eq!(body["capabilities"], json!(["background.schedule", "collection.read"]));
+        assert_eq!(
+            body["capabilities"],
+            json!(["background.schedule", "collection.read"])
+        );
         let client_fp = mdbn_wire::hash::h("mdbase/v1/client-fp", &[7; 32]).0;
         assert_eq!(body["client_fp"], secrets::hex(&client_fp));
         let sig: [u8; 64] = secrets::hex_decode(body["sig"].as_str().unwrap())

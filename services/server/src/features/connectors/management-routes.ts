@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { DatabasePool } from "../../database-types.js";
 import type { RelayHub } from "../relay/relay.js";
 import { randomToken, tokenHash } from "../../security.js";
 import { audit } from "../../platform/audit-events.js";
 import { apiError } from "../../platform/http-errors.js";
+import { listNativeCollectionsVisibleToUser } from "../collections/collection-catalog.js";
 import {
   requireConnector,
   requireUser
@@ -55,6 +56,19 @@ function accountApplications(rows: AccountApplicationRow[]) {
   return [...apps.values()]
     .map(app => ({ ...app, collections: [...app.collections.values()].sort(byName) }))
     .sort(byName);
+}
+
+/** The computer that is asking. An app installation has a connector too, but may not see the whole account. */
+async function requireComputer(request: FastifyRequest, reply: FastifyReply, db: DatabasePool) {
+  const connector = await requireConnector(request, reply, db);
+  if (!connector) return null;
+  const installation = await db.query(
+    "SELECT 1 FROM installation_device_credentials WHERE connector_id = $1 LIMIT 1",
+    [connector.id]
+  );
+  if (!installation.rows[0]) return connector;
+  await reply.code(403).send(apiError("computer_credential_required", "Use a computer's credential."));
+  return null;
 }
 
 export function registerConnectorManagementRoutes(
@@ -112,15 +126,8 @@ export function registerConnectorManagementRoutes(
   // Launch metadata only: no operations, origins of individual grants or paths.
   app.get("/v1/connectors/self/applications", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
     reply.header("cache-control", "no-store");
-    const connector = await requireConnector(request, reply, options.db);
+    const connector = await requireComputer(request, reply, options.db);
     if (!connector) return reply;
-    const installation = await options.db.query(
-      "SELECT 1 FROM installation_device_credentials WHERE connector_id = $1 LIMIT 1",
-      [connector.id]
-    );
-    if (installation.rows[0]) {
-      return reply.code(403).send(apiError("computer_credential_required", "Use a computer's credential."));
-    }
     const rows = await options.db.query<AccountApplicationRow>(
       `SELECT CASE WHEN a.family_identity = '' THEN a.id::text ELSE a.family_identity END AS id, a.name, a.distribution, a.homepage, a.icon,
               COALESCE(col.local_id, g.hosted_collection_id, g.next_collection_id) AS collection_id,
@@ -143,6 +150,21 @@ export function registerConnectorManagementRoutes(
       [connector.user_id]
     );
     return { applications: accountApplications(rows.rows) };
+  });
+
+  // What a signed-in computer or tablet can offer to add. Names and how each one
+  // syncs: no computers, paths, members or keys, and it gives no access. An app
+  // installation sees only the collections it was approved for, on its own route.
+  app.get("/v1/connectors/self/collections", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const connector = await requireComputer(request, reply, options.db);
+    if (!connector) return reply;
+    const collections = await listNativeCollectionsVisibleToUser(options.db, connector.user_id);
+    return {
+      collections: collections.map(({ id, display_name, sync, access }) => ({
+        id, name: display_name, sync, owned: access.relationship === "owner"
+      }))
+    };
   });
 
   app.patch("/v1/connectors/:connectorId", async (request, reply) => {

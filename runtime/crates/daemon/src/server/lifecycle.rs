@@ -421,7 +421,7 @@ impl Daemon {
         .map_err(|e| match e {
             JournalError::BackendDenied => ControlError::unavailable(
                 "credential_store_unsupported",
-                "private collections need the OS keychain",
+                "private collections need the operating system's credential store",
             ),
             _ => ControlError::internal("requester journal"),
         })?;

@@ -35,9 +35,6 @@ const READY_WAIT: Duration = Duration::from_secs(10);
 /// Poll interval while waiting for a replica to become ready.
 const READY_POLL: Duration = Duration::from_millis(500);
 
-/// The only credential-store backend that may hold `R` (or SAS requester state).
-const CUSTODY_BACKEND: &str = "keychain";
-
 use mdbn_local_host::OsEntropy;
 
 /// Accounts whose stored `R` is in an uncertain state in this process (a write,
@@ -599,7 +596,7 @@ fn keys_in_background(
 
 impl Daemon {
     /// The account incarnation, the sync context and this device's identity, with
-    /// the credential store checked to be the OS keychain.
+    /// the credential store checked to be one the operating system guards.
     pub(super) fn account_parts(
         &self,
     ) -> Result<
@@ -610,10 +607,10 @@ impl Daemon {
         ),
         ControlError,
     > {
-        if self.secrets.backend() != CUSTODY_BACKEND {
+        if !self.secrets.guarded() {
             return Err(ControlError::unavailable(
                 "credential_store_unsupported",
-                "private collections need the OS keychain",
+                "private collections need the operating system's credential store",
             ));
         }
         let (ctx, _trust) = self.sync_parts()?;
