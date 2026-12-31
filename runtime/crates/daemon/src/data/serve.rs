@@ -12,6 +12,8 @@
 use std::io::Write as _;
 use std::sync::Arc;
 
+use mdbn_store_file::platform::{FileEvent, FileEventKind, RelPath};
+use mdbn_store_file::publish::revision;
 use mdbn_wire::client::{BacklinksResult, Change, ChangeKind};
 
 use super::ordered::ShownMap;
@@ -22,6 +24,9 @@ use crate::watch::Watcher;
 const ASK_DAEMON: Duration = Duration::from_millis(250);
 /// The longest wait before an in-process folder's own timers are looked at.
 const IDLE: Duration = Duration::from_millis(1000);
+/// How many times, 20 ms apart, a write looks whether a file that someone else just changed
+/// has been taken in.
+const SETTLE_TURNS: u32 = 150;
 /// How many times a paged read starts over when a change ends its cursor.
 const RESTARTS: usize = 5;
 
@@ -493,6 +498,51 @@ fn catch_up(folder: &mut OpenFolder) -> Result<(), ControlError> {
     }
 }
 
+/// Take in what someone else just did to files these changes are about. A file that isn't as the
+/// store last knew it keeps its text whatever is written, so a change made on the older text
+/// has to be refused, not recorded and then dropped.
+async fn settle(folder: &mut OpenFolder, ops: &[WriteOp]) -> Result<(), ControlError> {
+    for turn in 0..SETTLE_TURNS {
+        let events: Vec<FileEvent> = ops
+            .iter()
+            .filter_map(|op| match op {
+                WriteOp::Create { .. } => None,
+                WriteOp::Document { path, .. }
+                | WriteOp::ResourcePut { path, .. }
+                | WriteOp::ResourceDelete { path, .. }
+                | WriteOp::Update { path, .. }
+                | WriteOp::Delete { path, .. }
+                | WriteOp::Rename { from: path, .. } => Some(path),
+            })
+            .filter(|path| {
+                let store = folder.replica.replica_ref().store();
+                store.disk_revision(path).is_some_and(|known| {
+                    let found = std::fs::read(folder.root.join(path)).ok();
+                    found.as_deref().map(revision) != Some(known)
+                })
+            })
+            .filter_map(|path| {
+                Some(FileEvent {
+                    path: RelPath::new(path).ok()?,
+                    kind: FileEventKind::Changed,
+                    id: None,
+                    cookie: None,
+                })
+            })
+            .collect();
+        if events.is_empty() {
+            break;
+        }
+        // Being told again puts off the reading, so not every time.
+        if turn % 20 == 0 {
+            folder.replica.replica().store_mut().on_events(&events);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        catch_up(folder)?;
+    }
+    Ok(())
+}
+
 /// Why the folder's files are not all in, when this process holds it.
 fn trouble(t: &mut Transport) -> Vec<String> {
     match t {
@@ -606,6 +656,9 @@ async fn answer(t: &mut Transport, id: u64, op: Op) -> Result<Value, ClientError
             all_pages(t, id, query, show, Row::Found).await
         }
         Op::Write { ops, dry_run, soon } => {
+            if let Transport::InProcess { folder, .. } = t {
+                settle(folder, &ops).await?;
+            }
             let (receipt, _) = submit_on(t, ops, dry_run, !soon, everything(true, false)).await?;
             Row::Full.say(id, &receipt.records.unwrap_or_default())?;
             Ok(json!({"published": receipt.published != Some(PublishState::NotPublished)}))
