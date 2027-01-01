@@ -28,3 +28,12 @@ not creator equality. No global triple-owner filter is introduced.
 
 This wire contract does not change application signing transcripts, advertise
 new support in typed legacy clients, grant data access, or enable next features.
+
+## Renewals with unchanged grants
+
+A connector that offers `policy-grants-unchanged-v1` beside
+`policy-freshness-lease-v1` may receive a `policy_snapshot` with
+`grants_unchanged: true` and no `grants`. They are then the grants of the last
+snapshot it acknowledged on the same socket. It puts them back before it checks
+the revision, which is computed over the complete body either way. The first
+snapshot on a socket, and the one after any refusal or timeout, carries them.

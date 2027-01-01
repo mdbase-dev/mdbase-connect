@@ -8,7 +8,7 @@ import type { DatabasePool } from "../../database-types.js";
 import type { NextRelayDevices } from "../next/devices.js";
 import { RelayHub } from "./relay.js";
 import { LocalRelayBroker } from "./relay-broker.js";
-import { POLICY_PUSH_SIGNAL, POLICY_PUSH_TIMEOUT_MS } from "./relay-policy-session.js";
+import { POLICY_PUSH_SIGNAL, POLICY_PUSH_TIMEOUT_MS, UnchangedGrants } from "./relay-policy-session.js";
 import type { PolicySnapshot } from "./relay-policy.js";
 
 interface Deferred<T> {
@@ -246,6 +246,38 @@ describe("exact-session policy renewal scheduler", () => {
       ? "Initial connector policy unavailable" : "Connector policy acknowledgement failed"));
     vi.useRealTimers();
     await attach(relay, connectorId, new PolicySocket());
+    expect(relay.isConnected(connectorId)).toBe(true);
+  });
+
+  it("leaves grants out of a policy only where this socket acknowledged the same ones", async () => {
+    const wire = async (send: UnchangedGrants, grants: Array<Record<string, unknown>>, fail = false) => {
+      let sent: Record<string, unknown> = {};
+      await send.send({ type: "policy_snapshot", protocol_version: 1, request_id: "r", revision: "x", grants }, (message) => {
+        sent = message as Record<string, unknown>;
+        return fail ? Promise.reject(new Error("refused")) : Promise.resolve();
+      }).catch(() => undefined);
+      return "grants" in sent ? sent.grants : sent.grants_unchanged;
+    };
+    const send = new UnchangedGrants(), a = [{ id: "a" }], b = [{ id: "b" }];
+    expect(await wire(send, a)).toEqual(a);
+    expect(await wire(send, a)).toBe(true);
+    expect(await wire(send, b)).toEqual(b);
+    expect(await wire(send, b, true)).toBe(true);
+    expect(await wire(send, b)).toEqual(b);
+    expect(await wire(send, [])).toEqual([]);
+    expect(await wire(new UnchangedGrants(), b)).toEqual(b);
+  });
+
+  it.each([[true], [false]])("repeats grants to a connector unless it knows better: %s", async (knows) => {
+    const { relay, connectorId } = await fixture();
+    const socket = new PolicySocket();
+    const offer = await hello();
+    if (knows) offer.capabilities.push("policy-grants-unchanged-v1");
+    await relay.attach(connectorId, socket as unknown as WebSocket, Promise.resolve(offer));
+    await relay.pushPolicy(connectorId);
+    expect(socket.policies).toHaveLength(2);
+    expect("grants" in socket.policies[0]!).toBe(true);
+    expect("grants" in socket.policies[1]!).toBe(!knows);
     expect(relay.isConnected(connectorId)).toBe(true);
   });
 
