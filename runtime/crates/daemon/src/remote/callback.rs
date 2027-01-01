@@ -23,11 +23,39 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub(super) struct Callback {
     listener: TcpListener,
     path: String,
+    /// What opens the app again.
+    back: Option<String>,
+}
+
+/// An address of an app's own. Nothing a browser shows or runs itself, and nothing that
+/// could end the attribute it is written into.
+pub(crate) fn app_address(text: &str) -> Result<String, String> {
+    let own = |u: &Url| {
+        ![
+            "http",
+            "https",
+            "file",
+            "data",
+            "blob",
+            "javascript",
+            "about",
+            "view-source",
+        ]
+        .contains(&u.scheme())
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-._~:/?=#".contains(c);
+    match Url::parse(text) {
+        Ok(u) if own(&u) && text.chars().all(plain) => Ok(text.into()),
+        _ => Err("an address that opens an app, such as my-app://back".into()),
+    }
 }
 
 impl Callback {
     /// Listen where `redirect` points, which has to be on this device.
-    pub(super) async fn listen(redirect: &str) -> Result<Callback, ControlError> {
+    pub(super) async fn listen(
+        redirect: &str,
+        back: Option<String>,
+    ) -> Result<Callback, ControlError> {
         let url = Url::parse(redirect)
             .ok()
             .filter(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1"))
@@ -44,20 +72,21 @@ impl Callback {
         Ok(Callback {
             listener,
             path: url.path().into(),
+            back,
         })
     }
 
     /// The code the browser brings for the request with this `state`.
     pub(super) async fn code(self, state: &str) -> Result<String, ControlError> {
         let (tx, mut rx) = mpsc::channel(1);
-        let expected = Arc::new((self.path, state.to_string()));
+        let expected = Arc::new((self.path, state.to_string(), self.back));
         loop {
             tokio::select! {
                 Some(answer) = rx.recv() => return answer,
                 Ok((stream, _)) = self.listener.accept() => {
                     let (tx, expected) = (tx.clone(), expected.clone());
                     tokio::spawn(async move {
-                        let visit = visit(stream, &expected.0, &expected.1);
+                        let visit = visit(stream, &expected.0, &expected.1, expected.2.as_deref());
                         if let Ok(Some(answer)) = tokio::time::timeout(PATIENCE, visit).await {
                             let _ = tx.send(answer).await;
                         }
@@ -73,6 +102,7 @@ async fn visit(
     mut stream: TcpStream,
     path: &str,
     state: &str,
+    back: Option<&str>,
 ) -> Option<Result<String, ControlError>> {
     let mut head = Vec::new();
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -89,10 +119,19 @@ async fn visit(
         ),
         None => ("404 Not Found", "There is nothing here."),
     };
+    let back = back
+        .filter(|_| outcome.is_some())
+        .map_or(String::new(), |to| {
+            format!(
+                "<meta http-equiv=refresh content=\"0;url={to}\"><p><a href=\"{to}\" style=\"\
+             display:inline-block;padding:.6em 1em;border:1px solid;border-radius:.5em;\
+             color:inherit;text-decoration:none\">Back to the app</a>"
+            )
+        });
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>mdbase</title><body style=\"font:18px system-ui;margin:20vh auto;max-width:24em;\
-         padding:0 1em\"><p>{text}"
+         padding:0 1em\"><p>{text}{back}"
     );
     // The address holds the code, so nothing may keep it.
     let answer = format!(
@@ -154,21 +193,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_an_apps_own_address_is_gone_back_to() {
+        assert!(app_address("my-app://back").is_ok() && app_address("dev.example:back").is_ok());
+        for t in [
+            "https://example.com",
+            "javascript:alert",
+            "data:text",
+            "x://a\"b",
+            "x://a b",
+            "back",
+        ] {
+            assert!(app_address(t).is_err(), "{t}");
+        }
+    }
+
     #[tokio::test]
     async fn an_idle_connection_does_not_hold_up_the_answer() {
         assert!(
-            Callback::listen("https://example.com/approved")
+            Callback::listen("https://example.com/approved", None)
                 .await
                 .is_err()
         );
         assert!(
-            Callback::listen("http://localhost:1/approved")
+            Callback::listen("http://localhost:1/approved", None)
                 .await
                 .is_err()
         );
         let callback = Callback {
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             path: "/approved".into(),
+            back: Some("my-app://back".into()),
         };
         let at = callback.listener.local_addr().unwrap();
         let waiting = tokio::spawn(async move { callback.code("s1").await });
@@ -187,6 +242,7 @@ mod tests {
             said.push(text);
         }
         assert!(said[0].starts_with("HTTP/1.1 404") && said[1].starts_with("HTTP/1.1 200"));
+        assert!(!said[0].contains("my-app:") && said[1].contains("href=\"my-app://back\""));
         assert_eq!(waiting.await.unwrap().unwrap(), "yes");
     }
 }

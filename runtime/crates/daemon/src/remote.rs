@@ -22,6 +22,7 @@ use mdbn_wire::client::{ClientFrame, ClientRequest, ClientResponse, FileChunk, F
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+pub(crate) use callback::app_address;
 pub(crate) use carrier::WebSocketCarrier;
 pub(crate) use grant::{Account, Approval};
 
@@ -85,6 +86,11 @@ impl Remote {
         };
         r.begin();
         r
+    }
+
+    /// What the account calls the collection.
+    pub(crate) async fn name(&self) -> String {
+        self.account.name().await
     }
 
     /// Whether requests have somewhere to go now.

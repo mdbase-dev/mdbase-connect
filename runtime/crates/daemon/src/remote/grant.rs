@@ -57,6 +57,9 @@ struct Grant {
     version: u32,
     server: String,
     collection: String,
+    /// What the account calls the collection, as of the last refresh.
+    #[serde(default)]
+    name: String,
     client_id: String,
     /// PKCS#8, base64url: signs token refreshes.
     signing_key: String,
@@ -104,12 +107,13 @@ impl Account {
         path: PathBuf,
         server: &str,
         manifest: &Value,
+        back: Option<String>,
         show: impl FnOnce(&Approval) -> Result<(), ControlError>,
     ) -> Result<Account, ControlError> {
         let server = crate::cloud::canonical_server_url(server)
             .map_err(|e| ControlError::invalid("server", e.to_string()))?;
         let redirect = manifest["redirect_uris"][0].as_str().unwrap_or_default();
-        let callback = Callback::listen(redirect).await?;
+        let callback = Callback::listen(redirect, back).await?;
         let (http, tls) = http()?;
         let (status, app) = answer(
             http.post(format!("{server}/v1/apps/register"))
@@ -238,6 +242,7 @@ impl Account {
                 .as_str()
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
+            name: String::new(),
             client_id: client_id.into(),
             signing_key: URL_SAFE_NO_PAD.encode(signing_key),
             noise_key: URL_SAFE_NO_PAD.encode(noise_key),
@@ -251,6 +256,11 @@ impl Account {
         };
         account.keep(&mut *account.held.lock().await, &tokens)?;
         Ok(account)
+    }
+
+    /// What the account calls the collection, or nothing when it was approved before that was kept.
+    pub(crate) async fn name(&self) -> String {
+        self.held.lock().await.0.name.clone()
     }
 
     /// Take the tokens Connect answered with, the lasting one first to disk.
@@ -280,6 +290,9 @@ impl Account {
             ));
         }
         grant.refresh_token = refresh.into();
+        if let Some(name) = answer["collection_name"].as_str() {
+            grant.name = name.into();
+        }
         *token = Some(Token {
             value: access.into(),
             until_ms: fsutil::now_ms() + u128::from(lasts) * 1000,
