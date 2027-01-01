@@ -9,7 +9,7 @@ import type {
 import {
   CONNECT_CONTRACT_SUPPORT, CONTROL_PROTOCOL_VERSION,
   isConnectProblem, normalizeConnectProblem,
-  OPERATION_TRANSPORT_PROTOCOL_VERSION, POLICY_FRESHNESS_LEASE_CAPABILITY,
+  OPERATION_TRANSPORT_PROTOCOL_VERSION, POLICY_FRESHNESS_LEASE_CAPABILITY, POLICY_GRANTS_UNCHANGED_CAPABILITY,
   POLICY_FRESHNESS_LEASE_MINIMUM_CONNECTOR_VERSION, PROTOCOL_USAGE_REPORT_CAPABILITY,
   RELAY_CAPABILITIES, APPLICATION_DECLARATION_EVIDENCE_CAPABILITY
 } from "@mdbase-dev/connect-protocol";
@@ -25,7 +25,7 @@ import { RelayFileBridge } from "./relay-file.js";
 import { observeConnectorPolicyStage, reportConnectorRelayClose, resolvePolicyAppliedAck, type PolicyMode } from "./relay-policy.js";
 import {
   ExactPolicyPublisher, handlePolicyPushCommand, RelayPolicySession,
-  requestPolicyPush, type ExactPolicyAcknowledgement
+  requestPolicyPush, UnchangedGrants, type ExactPolicyAcknowledgement
 } from "./relay-policy-session.js";
 import { desktopSyncMinimum } from "../next/desktop-sync-policy.js";
 import type { WebSocket } from "ws";
@@ -199,6 +199,10 @@ export class RelayHub {
       socket.close(4001, "Replaced by a newer connector session");
       return;
     }
+    const unchangedGrants = mode === "lease_v1"
+        && hello.capabilities.includes(POLICY_GRANTS_UNCHANGED_CAPABILITY)
+      ? new UnchangedGrants()
+      : undefined;
     const policy = new RelayPolicySession(
       { connectorId, generation, socket },
       {
@@ -216,11 +220,14 @@ export class RelayHub {
               nextDevice: this.nextDevices?.negotiated(hello.capabilities) ?? false,
               nextAccount: nextAccountNegotiated(hello.capabilities)
             },
-            (message) => this.sendToConnector(
-              identity.socket, identity.connectorId, undefined, message.request_id,
-              message, undefined, "policy_applied", message.revision, identity.generation,
-              mode, initial
-            )
+            (message) => {
+              const send = (wire: object) => this.sendToConnector(
+                identity.socket, identity.connectorId, undefined, message.request_id,
+                wire, undefined, "policy_applied", message.revision, identity.generation,
+                mode, initial
+              );
+              return unchangedGrants ? unchangedGrants.send(message, send) : send(message);
+            }
           ),
         renewalFailed: () => {
           // Payload-free: connector identities and provider errors are not log data.

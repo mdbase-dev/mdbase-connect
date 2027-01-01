@@ -19,6 +19,9 @@
 //! snapshot's lease, so nothing is served once the lease lapses, including after
 //! a restart.
 //!
+//! A renewal may say `grants_unchanged` instead of repeating the grants this socket
+//! received last; they are put back before the checks, and the revision covers them.
+//!
 //! **Pipes**: never Host; the prologue is built from `pipe_open`'s
 //! collection and grant; the session's key must match the access list. Open
 //! pipes are closed as soon as their grant is no longer live (revoked, or the
@@ -59,6 +62,7 @@ pub const CAPABILITIES: &[&str] = &[
     "encrypted-relay",
     "policy-ack",
     "policy-freshness-lease-v1",
+    "policy-grants-unchanged-v1",
     "application-declaration-evidence-v1",
     "next_device_v1",
     "collection_mode_switch_v2",
@@ -544,6 +548,7 @@ async fn session<H: RelayHost>(
         out_tx.clone(),
         applied_tx,
     ));
+    let mut held_grants: Option<Vec<Value>> = None;
     let mut open: BTreeMap<[u8; 16], Pipe> = BTreeMap::new();
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     let ended = loop {
@@ -556,10 +561,14 @@ async fn session<H: RelayHost>(
                 };
                 match msg {
                     Message::Text(t) => {
-                        let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                        let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
+                        if v["type"] == "policy_snapshot" {
+                            restore_grants(&mut v, held_grants.as_ref());
+                        }
                         match v.get("type").and_then(Value::as_str) {
                             Some("policy_snapshot") => match receive_snapshot(cfg, &v) {
                                 Ok(snapshot) => {
+                                    held_grants = Some(snapshot.grants.clone());
                                     policy_tx.send_replace(Some(snapshot));
                                 }
                                 Err(refusal) => {
@@ -686,6 +695,17 @@ where
             Some(Err(e)) => return Err(Ended::Retry(e.to_string())),
             None => return Err(Ended::Retry("closed".into())),
         }
+    }
+}
+
+/// Put back the grants of the last snapshot where the server says they are the same.
+/// Without any they stay absent, which refuses the snapshot, and the next one is whole.
+fn restore_grants(v: &mut Value, held: Option<&Vec<Value>>) {
+    if v.get("grants_unchanged") == Some(&Value::Bool(true))
+        && v.get("grants").is_none()
+        && let Some(grants) = held
+    {
+        v["grants"] = grants.clone().into();
     }
 }
 
@@ -1049,6 +1069,34 @@ mod tests {
             check_snapshot(&ok, &other, now).unwrap_err().code,
             "policy_authority_mismatch"
         );
+    }
+
+    #[test]
+    fn unchanged_grants_are_put_back_before_the_revision_is_checked() {
+        let now = 1_000_000;
+        let grant =
+            |id: &str| json!({"id": id, "account_id":"11111111-1111-4111-8111-111111111111"});
+        let full = snap(6, now, now + 55_000, vec![grant("a")]);
+        let mut short = full.clone();
+        short.as_object_mut().unwrap().remove("grants");
+        short["grants_unchanged"] = json!(true);
+        let check = |held: Option<&Vec<Value>>| {
+            let mut v = short.clone();
+            restore_grants(&mut v, held);
+            check_snapshot(&v, &CloudConfig::default(), now)
+        };
+        assert_eq!(check(Some(&vec![grant("a")])).unwrap().grants, [grant("a")]);
+        assert_eq!(check(None).unwrap_err().code, "invalid_policy_snapshot");
+        // Other grants than the server means are never taken for them.
+        assert_eq!(
+            check(Some(&vec![grant("b")])).unwrap_err().code,
+            "invalid_policy_revision"
+        );
+        // Grants that came with the message are what it says.
+        let mut both = full;
+        both["grants_unchanged"] = json!(true);
+        restore_grants(&mut both, Some(&vec![grant("b")]));
+        assert_eq!(both["grants"], json!([grant("a")]));
     }
 
     #[test]

@@ -372,6 +372,7 @@ pub(super) async fn run(
     let mut away: Option<ControlError> = None;
     let mut looked = std::time::Instant::now();
     let mut missed = false;
+    let mut known: Option<Place> = None;
     loop {
         let wait = match &t {
             Transport::Remote(_) if missed => IDLE,
@@ -399,14 +400,19 @@ pub(super) async fn run(
             }
             catch_up(folder)?;
         }
+        // Only reading leaves the collection where it was.
+        let mut read = false;
         match input {
             Some(None | Some(Input::End)) => return Ok(ExitCode::SUCCESS),
             Some(Some(Input::Line(line))) if !line.trim().is_empty() => {
                 match serde_json::from_str::<Request>(&line) {
-                    Ok(Request { id, op }) => match answer(&mut t, root, id, op).await {
-                        Ok(v) => say(&json!({"id": id, "ok": v}))?,
-                        Err(e) => say(&json!({"id": id, "error": error_json(e)}))?,
-                    },
+                    Ok(Request { id, op }) => {
+                        read = !matches!(op, Op::Write { .. } | Op::FilePut { .. });
+                        match answer(&mut t, root, id, op).await {
+                            Ok(v) => say(&json!({"id": id, "ok": v}))?,
+                            Err(e) => say(&json!({"id": id, "error": error_json(e)}))?,
+                        }
+                    }
                     Err(e) => say(&json!({
                         "id": serde_json::from_str::<Value>(&line).ok().map(|v| v["id"].clone()),
                         "error": {"code": "invalid_request", "message": e.to_string()},
@@ -439,24 +445,45 @@ pub(super) async fn run(
             }
         }
         // A refusal here is about this moment, such as a definition being switched over: look
-        // again on the next turn. Whatever was missed is covered by reading everything again.
+        // again on the next turn. Whatever was missed is covered by reading everything again,
+        // unless it is a collection far away, which goes on from the cursor or says it can't.
+        let far = matches!(t, Transport::Remote(_));
+        let before = if far && !read {
+            place(&mut t).await?
+        } else {
+            None
+        };
         let moved = match changes(&mut t, &mut cursor).await {
-            Ok(moved) if missed => {
+            Ok(Some(event)) if far && starts_over(&event) => {
+                missed = false;
+                // Its cursors end whenever it restarts, which is not a change.
+                let same = known.is_some() && place(&mut t).await? == known;
+                (!same).then_some(event)
+            }
+            Ok(moved) if missed && !far => {
                 missed = false;
                 drop(moved);
                 Some(json!({"event": "changed", "paths": [], "gone": [], "reset": true}))
             }
-            Ok(moved) => moved,
+            Ok(moved) => {
+                missed = false;
+                moved
+            }
             // The connection went while asking: the next one starts from the same place.
             Err(_) if matches!(&t, Transport::Remote(r) if !r.is_open()) => continue,
             Err(ClientError::Remote(e)) => {
                 eprintln!("mdbase serve: changes: {e}");
                 missed = true;
-                cursor = None;
+                if !far {
+                    cursor = None;
+                }
                 None
             }
             Err(e) => return Err(e),
         };
+        if before.is_some() && !missed {
+            known = before;
+        }
         if !ready {
             if !missed {
                 ready = true;
@@ -465,7 +492,6 @@ pub(super) async fn run(
             }
             continue;
         }
-        let far = matches!(t, Transport::Remote(_));
         if moved.is_some() || looked.elapsed() >= if far { ASK_REMOTE } else { IDLE } {
             looked = std::time::Instant::now();
             if let Some(now) = listed(&mut t).await?
@@ -1029,7 +1055,28 @@ fn trouble(t: &mut Transport) -> Vec<String> {
     }
 }
 
-/// What moved since `cursor`, as an event, and the cursor after it.
+/// Where a collection far away is: its confirmed position, and the head there.
+type Place = (Option<Cbor>, Option<Cbor>);
+
+/// None while that says too little: a write waits to be confirmed, or it can't be asked now.
+/// Everything up to a place asked for before `changes` has been told of after it.
+async fn place(t: &mut Transport) -> Result<Option<Place>, ClientError> {
+    match t.call(Method::Status, params(vec![])).await {
+        Ok(s) => Ok((field(&s, 3) == Some(&Cbor::Uint(0)))
+            .then(|| (field(&s, 1).cloned(), field(&s, 11).cloned()))),
+        Err(ClientError::Remote(_)) => Ok(None),
+        Err(_) if matches!(t, Transport::Remote(r) if !r.is_open()) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether an event says only that what changed is not known.
+fn starts_over(event: &Value) -> bool {
+    event["reset"] == true && event["paths"] == json!([]) && event["gone"] == json!([])
+}
+
+/// What moved since `cursor`, as an event, and the cursor after it, which stays as it was
+/// when asking fails part of the way.
 async fn changes(
     t: &mut Transport,
     cursor: &mut Option<String>,
@@ -1038,8 +1085,9 @@ async fn changes(
     let mut gone = std::collections::BTreeSet::new();
     let mut reset = false;
     let first = cursor.is_none();
+    let mut reached = cursor.clone();
     loop {
-        let at = cursor.clone().map_or(Cbor::Null, Cbor::Text);
+        let at = reached.clone().map_or(Cbor::Null, Cbor::Text);
         // Asked for once per connection, a collection far away says when it changes.
         let watch = matches!(t, Transport::Remote(r) if !r.watching);
         let ask = if watch { Cbor::Bool(true) } else { Cbor::Null };
@@ -1052,8 +1100,8 @@ async fn changes(
         let list: Vec<Change> = field(&r, 0).map(decode).transpose()?.unwrap_or_default();
         reset |= matches!(field(&r, 2), Some(Cbor::Bool(true)));
         let next = text(&r, 1);
-        let more = !list.is_empty() && next != *cursor;
-        *cursor = next;
+        let more = !list.is_empty() && next != reached;
+        reached = next;
         for c in list {
             if c.kind == ChangeKind::Remove {
                 put.remove(&c.path);
@@ -1067,6 +1115,7 @@ async fn changes(
             break;
         }
     }
+    *cursor = reached;
     if first || (put.is_empty() && gone.is_empty() && !reset) {
         return Ok(None);
     }

@@ -126,7 +126,7 @@ function helper(args, env) {
   };
   const answer = (n) => until(() => { const a = answers.get(n); return a && ("ok" in a || "error" in a) ? a : null; }, `answer ${n}`);
   return {
-    exited, stop, send, answer,
+    exited, stop, send, answer, events,
     event: (name, limit) => until(() => { const i = events.findIndex((e) => e.event === name); return i < 0 ? null : events.splice(i, 1)[0]; }, `${name} event`, limit),
     ask: async (op, fields) => { const a = await answer(send(op, fields)); if (a.error) throw Object.assign(Error(JSON.stringify(a.error)), a.error); return a.part.length ? a.part : a.ok; },
     end: () => { process_.stdin.end(); return exited; },
@@ -352,11 +352,35 @@ try {
   await daemon.stop();
   if (cloud) await app.ask("write", update("tasks/10.md", "While it was off"));
   else await app.event("offline", 90_000);
-  const again = child("daemon", binary, ["--state-dir", state, "daemon", "run"], env);
+  let again = child("daemon", binary, ["--state-dir", state, "daemon", "run"], env);
   if (cloud) await poll(() => file("tasks/10.md").includes("While it was off"), "the change never reached the computer's file", 300, 200);
   else await app.event("online", 90_000);
   assert.ok(JSON.stringify(await app.ask("read", { path: "tasks/9.md" })).includes("And then this"));
   step("the computer goes away and comes back");
+
+  const resets = () => app.events.filter((e) => e.event === "changed" && e.reset);
+  if (cloud) {
+    // Long enough for the hosted replica to be put away. Its cursors end with that.
+    await app.ask("sync");
+    app.events.length = 0;
+    await delay(75_000);
+    await app.ask("sync");
+    await delay(2_000);
+    assert.deepEqual(resets(), []);
+    step("a cloud copy that was put away and comes back is not told as a change");
+  } else {
+    // Nothing changed meanwhile, so nothing has to be read again.
+    await delay(3_000);
+    assert.deepEqual(resets(), []);
+    await again.stop();
+    await app.event("offline", 90_000);
+    await writeFile(join(folder, "tasks", "12.md"), note("changed while it was off"));
+    again = child("daemon", binary, ["--state-dir", state, "daemon", "run"], env);
+    await app.event("online", 90_000);
+    await poll(() => resets().length || app.events.some((e) => e.event === "changed" && e.paths.includes("tasks/12.md")), "the change made meanwhile was never told", 300, 100);
+    assert.ok(JSON.stringify(await app.ask("read", { path: "tasks/12.md" })).includes("changed while it was off"));
+    step("a restart is told as a change only when there was one");
+  }
   assert.equal(await app.end(), 0);
 
   app = helper(args, helperEnv);

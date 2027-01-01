@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import { canonicalSha256 } from "../../canonical-json.js";
 import type { DatabasePool } from "../../db.js";
 import { confirmLocalGrantRevocations } from "../grants/local-grant-revocation.js";
 import {
@@ -201,6 +202,25 @@ export class RelayPolicySession {
       })();
     }, POLICY_RENEWAL_MS);
     this.renewalTimer.unref();
+  }
+}
+
+/**
+ * Leaves the grants out of a policy whose grants are the ones this socket acknowledged
+ * last. The connector puts them back before it checks the revision, which covers them.
+ * After any failure the next policy carries them again.
+ */
+export class UnchangedGrants {
+  private acknowledged?: string;
+
+  async send<T>(message: PolicySnapshot, send: (wire: object) => Promise<T>): Promise<T> {
+    const { grants, ...rest } = message;
+    const digest = canonicalSha256(grants);
+    const unchanged = digest === this.acknowledged;
+    this.acknowledged = undefined;
+    const settled = await send(unchanged ? { ...rest, grants_unchanged: true } : message);
+    this.acknowledged = digest;
+    return settled;
   }
 }
 

@@ -61,6 +61,11 @@ export const CONTRACT_SETUP_CAPABILITY = "contract-setup-v1" as const;
 export const FILE_RELAY_CAPABILITY = "file-relay-v1" as const;
 export const PROTOCOL_USAGE_REPORT_CAPABILITY = "protocol-usage-report-v1" as const;
 export const POLICY_FRESHNESS_LEASE_CAPABILITY = "policy-freshness-lease-v1" as const;
+/**
+ * A policy renewal may say `grants_unchanged` in place of the grants the connector
+ * acknowledged last on the same socket. The revision still covers them.
+ */
+export const POLICY_GRANTS_UNCHANGED_CAPABILITY = "policy-grants-unchanged-v1" as const;
 /** Opt-in raw account-bound next policy projection; never a legacy default. */
 export const NEXT_ACCOUNT_CAPABILITY = "next_account_v1" as const;
 /** Advertised beta capabilities are intentionally broader than the beta baseline. */
