@@ -1188,3 +1188,48 @@ async fn account_collections_lists_what_is_synced_anywhere() {
     )
     .await;
 }
+
+/// Android cuts an app's network while the browser that approves it is in front.
+#[cfg(not(feature = "local-rehearsal"))]
+#[tokio::test]
+async fn a_sign_in_outlasts_a_lost_connection_and_a_restarting_server() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = crate::testutil::TestDir::new("http-pairing-patience");
+    let d = daemon(&dir);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let approve = format!("{server}/approve");
+    let fixture = tokio::spawn(async move {
+        let started = json!({"pairing_id":"p","verification_uri":approve,"expires_in":60,"pairing_secret":"fixture"});
+        for answer in [
+            Some(("200 OK", started.to_string())),
+            None,
+            Some(("503 Service Unavailable", "{}".to_string())),
+            Some(("202 Accepted", "{}".to_string())),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await.unwrap();
+            let Some((status, body)) = answer else {
+                continue;
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let req = Request {
+        v: PROTOCOL,
+        id: 1,
+        method: Method::ACCOUNT_SIGN_IN.into(),
+        params: json!({"server_url":server}),
+    };
+    d.sign_in(&req).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), fixture)
+        .await
+        .expect("it asks again after each setback")
+        .unwrap();
+    let account = d.account.lock().unwrap();
+    assert!(account.pairing.is_some() && account.pairing_task.is_some());
+}

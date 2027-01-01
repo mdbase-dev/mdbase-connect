@@ -839,6 +839,11 @@ impl Daemon {
                 match crate::cloud::pairing_exchange(&tls, &server, &p2).await {
                     Ok(Some(done)) => break Ok(done),
                     Ok(None) => tokio::time::sleep(Duration::from_millis(1500)).await,
+                    // Android cuts an app's network while the browser that approves it is in front.
+                    Err(e) if e.is_passing() => {
+                        tracing::debug!(error = %e, "sign-in waits for the network");
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                    }
                     Err(e) => {
                         tracing::warn!(error = %e, "sign-in failed");
                         break Err("sign_in_failed");

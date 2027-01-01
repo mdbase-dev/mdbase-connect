@@ -33,6 +33,8 @@ use mdbn_wire::client::ClientRequest;
 
 /// How long an approval request stays open, at most 15 minutes.
 const APPROVE_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// How long to go on collecting an approval that was given, without a network.
+const FINISH_WITHIN: Duration = Duration::from_secs(2 * 60);
 /// A token this close to its end is replaced first.
 const TOKEN_MARGIN_MS: u128 = 60_000;
 /// Which operations each capability stands for, from the protocol's own catalogue.
@@ -208,14 +210,24 @@ impl Account {
             .map_err(|_| {
                 ControlError::unavailable("approval_expired", "access was not approved in time")
             })??;
-        let (status, tokens) = answer(http.post(format!("{server}/oauth/token")).form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("client_id", client_id),
-            ("redirect_uri", redirect),
-            ("code_verifier", &verifier),
-        ]))
-        .await?;
+        // Android cuts an app's network while the browser that approved it is in front.
+        let until = tokio::time::Instant::now() + FINISH_WITHIN;
+        let (status, tokens) = loop {
+            let asked = answer(http.post(format!("{server}/oauth/token")).form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", client_id),
+                ("redirect_uri", redirect),
+                ("code_verifier", &verifier),
+            ]))
+            .await;
+            match asked {
+                Err(_) if tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                done => break done?,
+            }
+        };
         if status != 200 {
             return Err(refused("finish the approval", status, &tokens));
         }
