@@ -62,7 +62,7 @@ pub(crate) struct RemoteTarget {
     #[arg(long, value_name = "FILE")]
     app: Option<PathBuf>,
     /// The mdbase server to ask.
-    #[arg(long, value_name = "URL", default_value = "https://connect.mdbase.dev")]
+    #[arg(long, value_name = "URL", default_value = crate::trust::Environment::embedded().control_plane())]
     server: String,
 }
 
