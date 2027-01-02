@@ -127,8 +127,9 @@ pub fn cached_eligibility(
 /// `Ok(false)` while it should keep opening, `Err(reason)` when it never can
 /// (terminal). Ready needs the pinned genesis applied (`confirmed_through > 0`)
 /// and no missing epoch key, and then either: online, having read up to the head
-/// heard in this connection (`caught_up`); or, only while not online, the verified
-/// cached membership checked before open (`cached`).
+/// heard in this connection (`caught_up`); or, only while not online, a verified
+/// membership (`member`): the cached one checked before open, or this runtime having
+/// been ready before the connection was lost.
 ///
 /// A replica fenced by its own storage ([`mdbn_replica::Fence::Store`]) is
 /// [`crate::collections::STORAGE_FAULT`], to be reopened: its `integrity`
@@ -139,7 +140,7 @@ pub fn synced_ready(
     s: &mdbn_wire::client::SyncStatus,
     fence: Option<mdbn_replica::Fence>,
     caught_up: bool,
-    cached: bool,
+    member: bool,
 ) -> Result<bool, &'static str> {
     use mdbn_replica::Fence;
     use mdbn_wire::client::{Connection, IncidentKind as K};
@@ -165,7 +166,7 @@ pub fn synced_ready(
     }
     Ok(match s.connection {
         Connection::Online => caught_up && s.head_known <= s.confirmed_through,
-        Connection::Connecting | Connection::Offline => cached,
+        Connection::Connecting | Connection::Offline => member,
     })
 }
 

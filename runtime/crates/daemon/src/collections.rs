@@ -190,7 +190,8 @@ enum Readiness {
     Pending,
     /// Adopting the folder: generation 0 is not applied yet.
     Adopting,
-    /// Genesis applied, keyed, caught up (or verified cache while offline).
+    /// Genesis applied, keyed, caught up (or, while offline, a membership verified
+    /// from the cache or by having served).
     Ready,
     /// Never: the runtime was stopped (the reason is a status reason).
     Failed(&'static str),
@@ -475,8 +476,11 @@ impl CollectionHost {
                         let (last_sync_failure, failure_dir) = (last_sync_failure.clone(), failure_dir.clone());
                         handle.spawn(async move {
                             // Maintained for the runtime's life, not latched at the
-                            // first Ready: a reconnect or a missing key returns it to
-                            // opening, a terminal verdict stops it for good.
+                            // first Ready: a reconnect that finds more to read or a
+                            // missing key returns it to opening, a terminal verdict
+                            // stops it for good. Without a connection it serves what it
+                            // has, once it has served or opened from a verified cache.
+                            let mut member = offline;
                             let mut last = Readiness::Pending;
                             let mut journal = journal;
                             loop {
@@ -510,7 +514,7 @@ impl CollectionHost {
                                                     Err(e) => tracing::warn!(collection = %id, error = %e, "adopt journal not removed"),
                                                 }
                                             }
-                                            readiness_of(crate::runtime::synced_ready(&s, fence, caught_up, offline), &s)
+                                            readiness_of(crate::runtime::synced_ready(&s, fence, caught_up, member), &s)
                                         }
                                     }
                                 };
@@ -528,6 +532,7 @@ impl CollectionHost {
                                 } else {
                                     crate::sync_failure::Failure::project(&s, &adopt)
                                 };
+                                member |= now == Readiness::Ready;
                                 if let Readiness::Failed(reason) = now
                                     && let Some(failure) = failure
                                 {
