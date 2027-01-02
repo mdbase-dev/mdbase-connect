@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FrameReader, MAX_APP_FRAME, MAX_PLAINTEXT, PROLOGUE_TAG, evidence, frameChunks, parsePrologue, uuidBytes, uuidString } from "../src/app.ts";
+import { encode } from "../../../packages/sdk/src/cbor.ts";
 
 const col = "61616161-6161-4161-8161-616161616161";
 const dev = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
@@ -35,6 +36,14 @@ test("the prologue must bind this collection, a grant and this device", () => {
   assert.equal(parsePrologue(prologue().subarray(0, 63), col, dev), null);
   const t = prologue(); t[0] ^= 1;
   assert.equal(parsePrologue(t, col, dev), null);
+});
+
+test("a full 1 MiB upload chunk fits with the request around it", () => {
+  const params = new Map([[0, uuidBytes(grant)], [1, 65_536], [2, new Uint8Array(1 << 20).fill(7)]]);
+  const frame = encode(new Map([[0, 0], [1, 2 ** 40], [2, "upload_chunk"], [3, params]]));
+  const r = new FrameReader(), got = [];
+  for (const c of frameChunks(frame)) got.push(...r.push(c) ?? assert.fail("refused"));
+  assert.deepEqual(got, [frame]);
 });
 
 test("frames reassemble across chunks and are chunked to the transport limit", () => {
@@ -89,9 +98,9 @@ test("an invalid length after a complete frame refuses the batch and drops the p
   const first = Uint8Array.of(0, 0);
   assert.deepEqual(reader.push(first), []);
   first.fill(0xff);
-  const next = Uint8Array.of(0, 1, 7, 0, 16, 0, 1);
+  const next = Uint8Array.of(0, 1, 7, 0, 16, 4, 1);
   assert.equal(reader.push(next), null);
-  assert.deepEqual(next, Uint8Array.of(0, 1, 7, 0, 16, 0, 1));
+  assert.deepEqual(next, Uint8Array.of(0, 1, 7, 0, 16, 4, 1));
   assert.equal(reader.buffered, 0);
   assert.deepEqual(reader.push(Uint8Array.of(0, 0, 0, 1, 8)), [Uint8Array.of(8)]);
 });

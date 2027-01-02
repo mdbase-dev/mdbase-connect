@@ -251,7 +251,10 @@ try {
   step(`approved in the browser; connected ${cloud ? "to the hosted replica" : "through the relay"}`);
 
   // --------------------------------------------------------- reading and writing
-  const loaded = await app.ask("load");
+  // A cloud copy made a moment ago refuses long queries until its index is built.
+  const loaded = await poll(async () => {
+    try { return await app.ask("load"); } catch (error) { if (!cloud || error.reason !== "query_budget_exceeded") throw error; return null; }
+  }, "every record could never be read", 120, 250);
   assert.equal(loaded.length, 450);
   assert.equal(new Set(loaded.map((r) => r.path)).size, 450, "no record twice");
   for (let n = 0; n < 150; n += 1) assert.equal(loaded.find((r) => r.path === `articles/${n}.md`).document, article(n));
@@ -293,9 +296,9 @@ try {
   // ---------------------------------------------------------------- attachments
   const here = (name) => join(scratch, name), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const refused = async (op, fields) => { const { error } = await app.answer(app.send(op, fields)); assert.ok(error, `${op} should be refused`); return error; };
-  // The hosted replica takes no larger attachment from an app yet.
-  const mib = 1024 * 1024, [whole, cut] = cloud ? [0.9 * mib, 0.4 * mib] : [5 * mib, 2.5 * mib];
-  const big = randomBytes(Math.floor(whole) + 17), next = randomBytes(Math.floor(whole * 0.8));
+  // More than one stored part (8 MiB), and a connection cut inside the first.
+  const mib = 1024 * 1024, whole = 9 * mib, cut = 2.5 * mib;
+  const big = randomBytes(whole + 17), next = randomBytes(5 * mib);
   await writeFile(here("page.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><path id='a'/></svg>");
   await writeFile(here("big.bin"), big);
   await writeFile(here("next.bin"), next);
@@ -331,10 +334,6 @@ try {
   assert.ok(net.dropped(), "the download was cut");
   assert.equal(got.revision, sha(next));
   assert.equal(sha(readFileSync(here("got.bin"))), sha(next));
-  if (cloud) {
-    await writeFile(here("huge.bin"), randomBytes(2 * mib));
-    assert.equal((await refused("file_put", { path: "ink/huge.bin", from: here("huge.bin") })).code, "too_large");
-  }
   step("a connection cut inside a transfer is not noticed; an upload sent again is the same upload");
 
   assert.deepEqual((await app.ask("files", { folder: "ink" })).map((f) => f.path).sort(), ["ink/big.bin", "ink/page.svg", "ink/soon.svg"]);

@@ -9,7 +9,8 @@
 //! `hd_close`, `hd_tick(now_ms, after_open)`, `hd_next_wakeup(omit_stall_probe)` (−1 = none),
 //! `hd_catchup_facts()` (LAB diagnostics), `hd_poll()` →
 //! `[* [session, bytes / null]]`, `hd_log_calls()` → `[* [call_id, host call]]`
-//! (`mdbn_replica::log_codec::host_call`), `hd_log_reply(call_id, bytes)`,
+//! (`mdbn_replica::log_codec::host_call`, with the length of a sealed object in
+//! place of its bytes), `hd_log_object(call_id, offset, len)`, `hd_log_reply(call_id, bytes)`,
 //! `hd_log_failed(call_id, offline)`, `hd_log_push(bytes)`, `hd_log_event(kind)`
 //! (0 reconnected, 1 disconnected).
 //!
@@ -50,6 +51,9 @@ struct State {
     http: crate::log_http::LogHttpSigner,
     /// Calls that were `subscribe` and went out as `head`.
     as_subscribe: std::collections::BTreeSet<u64>,
+    /// Sealed objects over the inline limit, by call, until their call is answered:
+    /// the host reads them in place with `hd_log_object`.
+    objects: BTreeMap<u64, Vec<u8>>,
     /// This wake's Noise static secret (from custody, RAM only, wiped on drop).
     noise_static: Option<[u8; 32]>,
     /// App Noise sessions (RAM only; gone with the wake).
@@ -204,6 +208,7 @@ pub unsafe extern "C" fn hd_open(ptr: *mut u8, len: usize) -> u64 {
             calls: BTreeMap::new(),
             http,
             as_subscribe: Default::default(),
+            objects: BTreeMap::new(),
             noise_static: None,
             noise: Default::default(),
         })
@@ -410,7 +415,40 @@ pub extern "C" fn hd_poll() -> u64 {
     give(cbor::encode(&c).unwrap_or_default())
 }
 
-/// Log calls to send: `[* [call_id, host call record]]`. A call that does not
+/// Keep a host call's sealed object here, leaving its length in the record: a
+/// chunk of up to 9 MiB is never copied into the output or the host's heap.
+fn detach_object(rec: &mut Cbor) -> Option<Vec<u8>> {
+    let Cbor::Map(fields) = rec else { return None };
+    let (_, value) = fields.iter_mut().find(|(k, _)| *k == Cbor::Uint(2))?;
+    let Cbor::Bytes(object) = value else {
+        return None;
+    };
+    let object = std::mem::take(object);
+    *value = Cbor::Uint(object.len() as u64);
+    Some(object)
+}
+
+/// A call's sealed object, `len` bytes from `offset`: a pointer to read at once
+/// (never across an await), or 0 when the call is over or the range is outside it.
+#[unsafe(no_mangle)]
+pub extern "C" fn hd_log_object(call: f64, offset: f64, len: f64) -> u32 {
+    let (Some(call), Some(offset), Some(len)) =
+        (bounded_uint(call), bounded_uint(offset), bounded_uint(len))
+    else {
+        return 0;
+    };
+    with(|s| {
+        let object = s.objects.get(&call)?;
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(usize::try_from(len).ok()?)?;
+        object.get(start..end).map(|b| b.as_ptr() as u32)
+    })
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Log calls to send: `[* [call_id, host call record]]`. A record's sealed object
+/// (field 2) is its length, read through [`hd_log_object`]. A call that does not
 /// encode is answered `no response` (retried) rather than dropped.
 ///
 /// **HTTP-only transport.** The DO reaches the log Worker by unary RPC, with no
@@ -430,7 +468,10 @@ pub extern "C" fn hd_log_calls() -> u64 {
             }
             let method = call.request.method();
             match mdbn_replica::log_codec::host_call(call) {
-                Ok(rec) => {
+                Ok(mut rec) => {
+                    if let Some(object) = detach_object(&mut rec) {
+                        s.objects.insert(id.0, object);
+                    }
                     s.calls.insert(id.0, method);
                     out.push(Cbor::Array(vec![Cbor::Uint(id.0), rec]));
                 }
@@ -459,6 +500,7 @@ pub unsafe extern "C" fn hd_log_reply(call: f64, ptr: *mut u8, len: usize) {
             return;
         }
         let as_subscribe = s.as_subscribe.remove(&id);
+        s.objects.remove(&id);
         // Decoded only once the engine has validated this call's scope against
         // the current log session, with the call's ORIGINAL method.
         s.engine.on_log_reply_with(CallId(id), |call, method| {
@@ -475,6 +517,7 @@ pub extern "C" fn hd_log_failed(call: f64, offline: u32) {
     with(|s| {
         if s.calls.remove(&id).is_some() {
             s.as_subscribe.remove(&id);
+            s.objects.remove(&id);
             let e = if offline == 1 {
                 LogError::Offline
             } else {
@@ -494,6 +537,7 @@ pub extern "C" fn hd_log_bind() -> u32 {
     with(|s| {
         s.calls.clear();
         s.as_subscribe.clear();
+        s.objects.clear();
         let collection = s.collection;
         u32::from(s.engine.bind_log(collection))
     })
@@ -507,6 +551,7 @@ pub extern "C" fn hd_log_retire() {
     with(|s| {
         s.calls.clear();
         s.as_subscribe.clear();
+        s.objects.clear();
         s.engine.retire_log();
     });
 }

@@ -3,9 +3,9 @@
  * only a fresh <=64KiB native view; no WASM view survives an await. Native must
  * subsequently verify HasObjects and encrypted-journal commit before progress.
  */
-import { decode, type CborValue } from "../../../packages/sdk/src/cbor.ts";
-import type { Engine } from "./engine.js";
-import { sendCall, StaleAppendStore, type LogFence } from "./log.ts";
+import { decode, encode, type CborValue } from "../../../packages/sdk/src/cbor.ts";
+import type { Engine, LogCallOut } from "./engine.js";
+import { sendCall, StaleAppendStore, type LogFence, type SendOutcome } from "./log.ts";
 import { deadline } from "./deadline.ts";
 import type { ObjectOriginPolicy } from "./object-origins.ts";
 
@@ -124,7 +124,7 @@ export async function stageSealedObject(log: Fetcher, signer: Pick<Engine, "sign
   let returned = false;
   try {
     const p = request(putFrame, ticket, "put_object"), c = request(commitFrame, ticket, "commit_object");
-    if (p.size !== 5 || !same(p.get(0), collection) || !same(p.get(1), checksum) || p.get(2) !== 18 ||
+    if (p.size !== 5 || !same(p.get(0), collection) || !same(p.get(1), checksum) || !Number.isSafeInteger(p.get(2)) ||
         p.get(3) !== count || !same(p.get(4), checksum) || p.has(5) ||
         c.size !== 2 || !same(c.get(0), collection) || !same(c.get(1), checksum))
       throw new Error("sealed-object scope changed");
@@ -202,5 +202,40 @@ export async function stageSealedObject(log: Fetcher, signer: Pick<Engine, "sign
   } finally {
     putFrame.fill(0); commitFrame.fill(0); collection.fill(0); checksum.fill(0);
     if (!returned) { put?.fill(0); commit?.fill(0); }
+  }
+}
+
+/** A `put_object` whose bytes are over the log's inline limit: stage and commit them,
+ * then answer the engine's one call with what the log decided (stored, already
+ * there, or its refusal). Anything else is an unknown outcome, never a success. */
+export async function sendObject(log: Fetcher, engine: Pick<Engine, "signRpc" | "logReply" | "logFailed" | "logObject">,
+  token: string, call: LogCallOut & { objectBytes: number }, fence: LogFence, origins: ObjectOriginPolicy,
+  directFetch: typeof fetch = fetch, makeStream: FixedStreamFactory = fixedStream,
+): Promise<SendOutcome> {
+  if (!fence()) return "dropped";
+  const { id, frame } = call;
+  let replies: SealedObjectReplies | null = null;
+  try {
+    const params = request(frame, id, "put_object"), collection = params.get(0), cipherHash = params.get(1);
+    if (!(collection instanceof Uint8Array) || !(cipherHash instanceof Uint8Array)) throw new Error("invalid sealed-object call");
+    replies = await stageSealedObject(log, engine, token, {
+      ticket: id, collection, cipherHash, sealedBytes: call.objectBytes, putFrame: frame,
+      commitFrame: encode(new Map<number, CborValue>([[0, 0], [1, id], [2, "commit_object"],
+        [3, new Map<number, CborValue>([[0, collection], [1, cipherHash]])]])),
+      window: (offset, length) => engine.logObject(id, offset, length),
+    }, fence, origins, directFetch, makeStream);
+    if (!fence()) return "dropped";
+    const { put, commit } = replies;
+    // A commit's refusal answers the put; its success is the put's own `stored`.
+    engine.logReply(id, commit === null ? put : response(commit, id) === null ? commit
+      : encode(new Map<number, CborValue>([[0, 1], [1, id], [2, new Map<number, CborValue>([[0, 0]])]])));
+    return "sent";
+  } catch {
+    if (!fence()) return "dropped";
+    engine.logFailed(id, false);
+    return "failed";
+  } finally {
+    replies?.put.fill(0);
+    replies?.commit?.fill(0);
   }
 }

@@ -18,8 +18,9 @@ import type { LiveHostedEvidence } from "./admission/live-admission.ts";
 export const PROLOGUE_TAG = new TextEncoder().encode("mdbase/v1/client");
 /** Noise transport plaintext per message (65,535 − 16-byte tag). */
 export const MAX_PLAINTEXT = 65_519;
-/** Largest frame an app may send the hosted replica. */
-export const MAX_APP_FRAME = 1 << 20;
+/** Largest frame an app may send the hosted replica: a full 1 MiB `upload_chunk` and
+ * the request around it. */
+export const MAX_APP_FRAME = (1 << 20) + 1024;
 /** App sessions per DO that completed hello. */
 export const MAX_APP_SESSIONS = 32;
 /** Reassembly bytes held across all of a DO's app sessions. */

@@ -40,6 +40,21 @@ export async function cloudCopyServices({ checkout, run, sdkLocal, stack, env, c
       redirect: "error",
     });
   }
+  // The local log keeps objects itself, at plain HTTP addresses the Worker refuses.
+  // It reaches them through its log binding instead. The address is inside CBOR text,
+  // so the one put in its place has the same length.
+  const bound = "https://log.internal".padEnd(logOrigin.length, "/.");
+  assert.ok(bound.length === logOrigin.length && !bound.endsWith("/"), "the log's port has five digits");
+  async function objectsViaLog(response) {
+    // An object's own bytes come as a range, which is passed on as it is.
+    if (response.status !== 200 || !response.body) return response;
+    const body = Buffer.from(await response.arrayBuffer());
+    for (let at = body.indexOf(logOrigin); at >= 0; at = body.indexOf(logOrigin, at)) body.write(bound, at, "latin1");
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(body, { status: response.status, headers });
+  }
   const compiled = await build({ entryPoints: [join(worker, "src/worker.ts")], bundle: true, format: "esm",
     platform: "browser", target: "es2022", write: false, external: ["cloudflare:workers"],
     alias: { "#hosted-local-build": literal, "#hosted-release-trust": join(sdkLocal, "src/application/packaged-trust.ts") },
@@ -72,7 +87,7 @@ export async function cloudCopyServices({ checkout, run, sdkLocal, stack, env, c
           KMS_KEY_ARN: "arn:local:kms:local:000000000000:key/" + randomUUID(), LOCAL_KMS_KEY: randomBytes(32).toString("hex"),
           KMS_COLLECTIONS: collectionId, HOSTED_SERVICE_TOKEN: env[prefix + "_SERVICE_TOKEN"], CP_INBOUND_TOKEN: env[prefix + "_INTERNAL_TOKEN"] },
         durableObjects: { COLLECTIONS: { className: "HostedCollection", useSQLite: true } },
-        serviceBindings: { LOG: request => forward(request, "https://log.internal", logOrigin) },
+        serviceBindings: { LOG: async request => objectsViaLog(await forward(request, "https://log.internal", logOrigin)) },
         outboundService: request => forward(request, connectOrigin, connectOrigin),
       }));
       cleanup.push(() => runtime.dispose());

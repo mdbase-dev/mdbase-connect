@@ -1,7 +1,7 @@
 // Transport unit tests only; native authority/provider/memory gates are separate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stageSealedObject } from "../src/object-writes.ts";
+import { sendObject, stageSealedObject } from "../src/object-writes.ts";
 import { ObjectOriginPolicy, DENY_OBJECT_ORIGINS } from "../src/object-origins.ts";
 const origins = ObjectOriginPolicy.configured(["https://objects.test"]);
 import { encode, decode } from "../../../packages/sdk/src/cbor.ts";
@@ -225,4 +225,38 @@ test("policy snapshot cannot gain PUT destinations from a mutated config during 
   await assert.rejects(stageSealedObject(f.log, f.signer, "test-only", source, () => true, p,
     () => {assert.fail("no direct PUT");}, () => {assert.fail("no stream");}));
   assert.equal(source.seen.length, 0);assert.deepEqual(f.events, ["put_object"]);
+});
+
+function engineFor(f, source) {
+  const seen = [];
+  return { seen, signRpc: f.signer.signRpc, logObject: (id, off, n) => { assert.equal(id, ticket);return source.window(off, n); },
+    logReply: (id, bytes) => seen.push([id, decode(bytes.slice())]), logFailed: (id) => seen.push([id, "failed"]) };
+}
+const call = (source) => ({ id: ticket, frame: source.putFrame, objectBytes: source.sealedBytes });
+
+test("the engine's large put is answered once, with what the log decided", async () => {
+  const stored = new Map([[0, 1], [1, ticket], [2, new Map([[0, 0]])]]);
+  const staged = () => reply(new Map([[0, 1], [1, transfer()]]));
+  for (const [onPut, onCommit, expected, events] of [
+    [staged, undefined, stored, ["put_object", "commit_object"]],
+    [staged, refusal, decode(refusal()), ["put_object", "commit_object"]],
+    [() => reply(new Map([[0, 2]])), undefined, decode(reply(new Map([[0, 2]]))), ["put_object"]],
+    [refusal, undefined, decode(refusal()), ["put_object"]],
+  ]) {
+    const source = lease(), f = fixture(onPut, onCommit), e = engineFor(f, source);
+    assert.equal(await sendObject(f.log, e, "test-only", call(source), () => true, origins, drain, fixed), "sent");
+    assert.deepEqual(e.seen, [[ticket, expected]]);assert.deepEqual(f.events, events);
+  }
+});
+
+test("a large put whose outcome is unknown fails, and one from an earlier session reaches no engine", async () => {
+  const staged = () => reply(new Map([[0, 1], [1, transfer()]]));
+  const broken = async () => new Response(null, { status: 500 });
+  const source = lease(), f = fixture(staged), e = engineFor(f, source);
+  assert.equal(await sendObject(f.log, e, "test-only", call(source), () => true, origins, broken, fixed), "failed");
+  assert.deepEqual(e.seen, [[ticket, "failed"]]);assert.deepEqual(f.events, ["put_object"]);
+  let live = true;
+  const f2 = fixture(() => { live = false;return staged(); }), e2 = engineFor(f2, source);
+  assert.equal(await sendObject(f2.log, e2, "test-only", call(source), () => live, origins, drain, fixed), "dropped");
+  assert.deepEqual(e2.seen, []);
 });
