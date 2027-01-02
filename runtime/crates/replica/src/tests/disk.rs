@@ -2366,7 +2366,47 @@ fn a_crash_before_the_resolution_commits_keeps_the_held_bytes() {
     assert!(loser.r.list_holds(loser.s).unwrap().is_empty());
 }
 
-/// A refused resolution (keep both onto a taken name) commits nothing: the hold
+/// Two copies kept of one note on one day, and a note that already has the name, are
+/// three files: the copy takes the next number.
+#[test]
+fn keep_both_takes_a_free_name() {
+    let svc = FakeLogService::new();
+    let (mut loser, mut winner, _, mine) = held_conflict(&svc);
+    loser.r.set_conflict_label("lab");
+    let id = loser.r.list_holds(loser.s).unwrap().remove(0).id;
+    let date = crate::replica::utc_date(loser.clock.get() as i64);
+    let (first, second, third) = (
+        format!("a (conflict lab {date}).md"),
+        format!("a (conflict lab {date} 2).md"),
+        format!("a (conflict lab {date} 3).md"),
+    );
+    create(&mut winner, 9, &first, "taken");
+    settle(&mut [&mut loser, &mut winner]);
+    loser
+        .r
+        .resolve_hold(loser.s, id, HoldResolution::KeepBoth)
+        .unwrap();
+    settle(&mut [&mut loser, &mut winner]);
+    loser.disk.borrow_mut().user_write("a.md", Some("again"));
+    winner.disk.borrow_mut().user_write("a.md", Some("theirs"));
+    winner.step();
+    loser.step();
+    settle(&mut [&mut winner, &mut loser]);
+    loser
+        .r
+        .resolve_hold(loser.s, id, HoldResolution::KeepBoth)
+        .unwrap();
+    settle(&mut [&mut loser, &mut winner]);
+    for n in [&loser, &winner] {
+        assert_eq!(n.file("a.md").as_deref(), Some("theirs"));
+        assert_eq!(n.file(&first).as_deref(), Some("taken"));
+        assert_eq!(n.file(&second).as_deref(), Some(mine));
+        assert_eq!(n.file(&third).as_deref(), Some("again"));
+    }
+    assert!(loser.r.list_holds(loser.s).unwrap().is_empty());
+}
+
+/// A refused resolution (a text too large to sync) commits nothing: the hold
 /// and the user's bytes stay, the caller gets the refusal, and a restart does
 /// not overwrite the file.
 #[test]
@@ -2374,20 +2414,16 @@ fn a_refused_resolution_keeps_the_hold_and_the_bytes() {
     use mdbn_wire::client::ReceiptState;
     let svc = FakeLogService::new();
     let (mut loser, mut winner, n, mine) = held_conflict(&svc);
-    loser.r.set_conflict_label("lab");
     let held = loser.r.list_holds(loser.s).unwrap().remove(0);
-    // The winner already has a note where keep both would put the copy.
-    let date = crate::replica::utc_date(loser.clock.get() as i64);
-    create(
-        &mut winner,
-        9,
-        &format!("a (conflict lab {date}).md"),
-        "taken",
-    );
-    settle(&mut [&mut loser, &mut winner]);
     let receipt = loser
         .r
-        .resolve_hold(loser.s, held.id, HoldResolution::KeepBoth)
+        .resolve_hold(
+            loser.s,
+            held.id,
+            HoldResolution::Use(
+                "x".repeat(mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES + 1),
+            ),
+        )
         .unwrap();
     assert_eq!(receipt.state, ReceiptState::Rejected);
     assert!(receipt.problem.is_some(), "the refusal reaches the caller");

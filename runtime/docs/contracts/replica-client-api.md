@@ -1096,7 +1096,8 @@ The bare UUID remains the unguarded form for existing clients.
 `records.edit`, the resolving mutation also dismisses the record's conflicts (§8.2),
 so no replica lists a conflict the hold decision settled. `<device>` in a `keep_both`
 path is the host's computer name when it sets one, else the device ID's first eight
-hex digits.
+hex digits. When an earlier copy, or anything else, has that path, a number follows the
+date (`name (conflict <device> <date> 2).ext`).
 
 **`suspect_write`** covers files whose provenance could not be verified: torn writes,
 the first scan after an OS crash, and the rule that one "missing" observation is not
