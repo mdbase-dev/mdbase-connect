@@ -42,6 +42,38 @@ describe("FileInventoryController", () => {
     expect(controller.getSnapshot().files.map(({ path }) => path)).toEqual(["latest.png"]);
   });
 
+  it("reconciles in-flight changes with every page and the completed inventory", async () => {
+    const removed = file("removed.png", "1");
+    const original = file("original.png", "2");
+    const updated = { ...original, path: "renamed.png", revision: "new" };
+    const added = file("added.png", "3");
+    const other = file("other.png", "4");
+    const page = [removed, original, other];
+    let options!: Parameters<CollectionGateway["listFiles"]>[0];
+    let finish!: (files: CollectionFile[]) => void;
+    const controller = new FileInventoryController({
+      listFiles(request) {
+        options = request;
+        return new Promise(resolve => { finish = resolve; });
+      }
+    });
+    const reading = controller.reload();
+    controller.remove(removed.fileId); // Removed before its first page arrived.
+    controller.upsert(updated);
+    controller.upsert(added);
+    options?.onProgress?.({ files: page, complete: false });
+    expect(controller.getSnapshot().files).toHaveLength(3);
+    expect(controller.getSnapshot().files).toEqual(expect.arrayContaining([updated, added, other]));
+    controller.remove(added.fileId);
+    finish(page);
+    expect(await reading).toEqual([other, updated]);
+    expect(controller.getSnapshot().files).toEqual([other, updated]);
+
+    const fresh = controller.reload();
+    finish(page);
+    expect(await fresh).toEqual([original, other, removed]);
+  });
+
   it("reconciles descriptors by stable file id", () => {
     const controller = new FileInventoryController({ listFiles: vi.fn().mockResolvedValue([]) });
     const original = file("Photos/one.png", "1");

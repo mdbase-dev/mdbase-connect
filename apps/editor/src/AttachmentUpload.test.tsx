@@ -77,6 +77,28 @@ describe("shared attachment pipeline", () => {
       .toBe("Attachments/café (2).png");
   });
 
+  it("keeps an attachment confirmed after an inventory snapshot was taken", async () => {
+    const { result, inventory, gateway } = await harness();
+    const snapshot = await gateway.listFiles();
+    let deliver!: () => void;
+    const delayed = new Promise<void>(resolve => { deliver = resolve; });
+    vi.spyOn(gateway, "listFiles").mockImplementationOnce(async ({ onProgress } = {}) => {
+      await delayed;
+      onProgress?.({ files: snapshot, complete: true });
+      return snapshot;
+    });
+    const refresh = inventory.reload();
+    await act(async () => result.current.attach([new File(["paid"], "receipt.txt", { type: "text/plain" })]));
+    const confirmed = inventory.getSnapshot().files;
+    expect(confirmed).toEqual([expect.objectContaining({ path: "Notes/Attachments/receipt.txt" })]);
+    expect(result.current.insertion?.text).toBe("[receipt.txt](<Attachments/receipt.txt>)");
+
+    deliver();
+    expect(await refresh).toEqual(confirmed);
+    expect(inventory.getSnapshot().files).toEqual(confirmed);
+    expect(await gateway.listFiles()).toEqual(confirmed);
+  });
+
   it("accepts one menu or paste upload at a time and reserves a new path for the next selection", async () => {
     const { result, inventory, gateway } = await harness();
     const upload = vi.spyOn(gateway, "uploadFile");
