@@ -2681,6 +2681,41 @@ fn an_attachment_rename_pairs_as_a_move_without_reading_it_whole() {
     assert_eq!(w.p.fs.synthetic_whole_reads(), 0);
 }
 
+/// Two files with the same bytes, only one of them acknowledged, are not a move
+/// in progress: reopening reports the other without waiting out the window.
+/// A source that went missing while closed still pairs.
+#[test]
+fn an_unacknowledged_twin_does_not_wait_for_a_move_at_every_open() {
+    let w = World::new(ReplaceStrategy::Exchange, CaseSensitivity::Sensitive);
+    w.p.fs.write_replace("media/a.bin", b"same").unwrap();
+    let mut s = w.open();
+    let obs = settle_obs(&w, &mut s);
+    let digest = attachment(&obs[0]).unwrap().0;
+    ack(&mut s, &obs);
+    w.p.fs.write_replace("media/b.bin", b"same").unwrap();
+    s.request_rescan();
+    let obs = settle_obs(&w, &mut s);
+    assert_eq!(attachment(&obs[0]).unwrap().0, digest, "{obs:?}");
+    drop(s);
+
+    let mut s = w.open();
+    let obs = s.observe(None).unwrap();
+    assert_eq!(obs.len(), 1, "{obs:?}");
+    assert_eq!(obs[0].path, "media/b.bin");
+    assert_eq!(s.next_wakeup(), None);
+    drop(s);
+
+    w.p.fs.unlink("media/a.bin");
+    let mut s = w.open();
+    let early = s.observe(None).unwrap();
+    assert!(early.is_empty(), "{early:?}");
+    let obs = settle_obs(&w, &mut s);
+    assert_eq!(obs.len(), 1, "{obs:?}");
+    assert_eq!(obs[0].path, "media/b.bin");
+    assert_eq!(obs[0].moved_from.as_deref(), Some("media/a.bin"));
+    assert_eq!(obs[0].base, Some(digest));
+}
+
 /// Two acknowledged files under `dir`: an attachment-class one and a note.
 fn known_folder(w: &World, s: &mut Fs, dir: &str) -> [(String, mdbn_wire::common::Hash); 2] {
     let files = [

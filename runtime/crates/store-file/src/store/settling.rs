@@ -80,10 +80,19 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
             }
         }
         // Appeared paths whose window passed unpaired are creates (or copies).
+        // One that was already here has no window to wait out: the walk that
+        // found it has also found any source that went missing.
         let due: Vec<String> = self
             .appeared
             .iter()
-            .filter(|(_, a)| now_ms >= a.since + self.cfg.move_window_ms)
+            .filter(|(_, a)| {
+                now_ms >= a.since + self.cfg.move_window_ms
+                    || a.seen_before
+                        && !self.missing.values().any(|m| {
+                            m.known.rev == a.seen.rev
+                                || m.known.file_id.is_some() && m.known.file_id == a.seen.meta.id
+                        })
+            })
             .map(|(p, _)| p.clone())
             .collect();
         for p in due {

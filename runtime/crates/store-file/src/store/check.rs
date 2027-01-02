@@ -407,6 +407,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
         {
             return Ok(found);
         }
+        let last_seen = self.seen.get(path).map(|k| k.rev);
         let Some(seen) = self.read_seen(changes, path, &rp, &meta).await? else {
             return Ok(found);
         };
@@ -474,6 +475,7 @@ impl<P: FilePlatform, M: Store, D: DiskDb> FileStore<P, M, D> {
                         .is_some_and(|id| self.disk_ids.contains_key(&id));
                 if could_pair {
                     self.appeared.entry(path.to_string()).or_insert(Appeared {
+                        seen_before: last_seen == Some(rev),
                         seen,
                         since: now_ms,
                     });

@@ -187,6 +187,9 @@ struct Seen {
 struct Appeared {
     seen: Seen,
     since: u64,
+    /// This path held the same bytes at an earlier look, before this open.
+    /// It did not just arrive, so it only waits for a source that is missing.
+    seen_before: bool,
 }
 
 /// An observation handed out and not yet acknowledged.
