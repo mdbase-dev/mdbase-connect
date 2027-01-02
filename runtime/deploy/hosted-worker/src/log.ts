@@ -14,6 +14,8 @@ import type { Engine, LogCallOut } from "./engine.js";
 import { appendObservation, type AppendObservation } from "./append-observe.ts";
 import type { ObjectOriginPolicy } from "./object-origins.ts";
 import { completeObjectReply } from "./object-download.ts";
+import { sendObject } from "./object-writes.ts";
+import { DENY_OBJECT_ORIGINS } from "./object-origins.ts";
 import { deadline } from "./deadline.ts";
 import { nonceFromHex, nonceRefusal, SpareNonces } from "../../../packages/sdk/src/app-host/spare-nonces.ts";
 
@@ -196,11 +198,6 @@ export async function sendCall(
   // key, and exact wire bytes. The same bytes are signed, sent, and (if the
   // session goes stale) retained; a caller mutating `call` later changes nothing.
   const id = call.id;
-  if (call.sidecar) {
-    // Direct object upload (> 1 MiB) is not wired yet: outcome unknown, retried.
-    engine.logFailed(id, false);
-    return "failed";
-  }
   let parsed: { method: string; key0: Uint8Array | null };
   try {
     parsed = lsMethod(call.frame);
@@ -431,7 +428,9 @@ export async function pumpLog(
       try { observeCall?.(c); } catch { /* Telemetry cannot affect transport. */ }
       if (!fence()) { c.frame.fill(0); return; }
       const method = hooks.report || timings ? methodOf(c.frame) : "";
-      const outcome = await sendCall(log, engine, t, c, fence, stale, observeAppend, MAX_REPLY_BYTES, hooks.objectOrigins, nonces);
+      const outcome = c.objectBytes === undefined
+        ? await sendCall(log, engine, t, c, fence, stale, observeAppend, MAX_REPLY_BYTES, hooks.objectOrigins, nonces)
+        : await sendObject(log, engine, t, { ...c, objectBytes: c.objectBytes }, fence, hooks.objectOrigins ?? DENY_OBJECT_ORIGINS);
       note(timings, method, started);
       uploading = method === "put_object" && outcome === "sent";
       if (hooks.report) {

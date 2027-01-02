@@ -54,7 +54,7 @@ import { INSTALL_RETRY_MAX_STEPS, INSTALL_WAKE_MS, installRetryMs } from "./inst
 import { PIN_RESET_KEY, PinParked, isPinMismatch, pinLog, pinsDigest } from "./pin-reset.ts";
 import { readyDiagnostic, type ReadyDiagnostic, type ReadyTrace } from "./ready-diagnostic.ts";
 import { LiveAdmission, type AdmissionContext } from "./admission/live-admission.ts";
-import { FrameReader, MAX_APP_BUFFERED, MAX_APP_SESSIONS, MAX_APP_SOCKETS, evidence, frameChunks, parsePrologue, uuidString } from "./app.ts";
+import { FrameReader, MAX_APP_BUFFERED, MAX_APP_FRAME, MAX_APP_SESSIONS, MAX_APP_SOCKETS, evidence, frameChunks, parsePrologue, uuidString } from "./app.ts";
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 /** Socket-independent hosted polling fallback; committed CP policy also wakes it. */
@@ -97,8 +97,6 @@ const IDLE_MAX_STREAK = 7;
 export const idlePollMs = (base: number, streak: number) =>
   Math.min(IDLE_POLL_CAP_MS, base * 2 ** Math.min(Math.max(0, Math.floor(streak)), IDLE_MAX_STREAK));
 const INSTALL_RETRY_KEY = "service-install-retry";
-/** Largest client frame accepted. */
-const MAX_FRAME_BYTES = 1 << 20;
 
 function uuidBytes(u: string): Uint8Array {
   return Uint8Array.from(u.replace(/-/g, "").match(/../g)!.map((h) => parseInt(h, 16)));
@@ -1437,7 +1435,7 @@ export class HostedCollection extends DurableObject<Env> {
       if (typeof message === "string" || message.byteLength > 65_535 || !this.live) return this.endApp(engine, ws, a, 1009, "frame");
       return this.appMessage(engine, ws, a, new Uint8Array(message));
     }
-    if (typeof message === "string" || message.byteLength > MAX_FRAME_BYTES) {
+    if (typeof message === "string" || message.byteLength > MAX_APP_FRAME) {
       ws.close(1009, "frame");
       return;
     }

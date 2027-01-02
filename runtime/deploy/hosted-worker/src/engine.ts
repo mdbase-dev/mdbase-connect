@@ -32,6 +32,7 @@ interface Exports extends WebAssembly.Exports {
   hd_poll(): bigint;
   hd_log_calls(): bigint;
   hd_log_reply(call: number, p: number, n: number): void;
+  hd_log_object(call: number, offset: number, length: number): number;
   hd_log_failed(call: number, offline: number): void;
   hd_log_push(p: number, n: number): void;
   hd_log_event(kind: number): void;
@@ -68,11 +69,12 @@ interface Exports extends WebAssembly.Exports {
   ): bigint;
 }
 
-/** A log call: its ID, the canonical LS request frame, and an optional sealed sidecar. */
+/** A log call: its ID, the canonical LS request frame and, for a sealed object over
+ * the inline limit, its length. The bytes stay in the engine (`logObject`). */
 export interface LogCallOut {
   id: number;
   frame: Uint8Array;
-  sidecar?: Uint8Array;
+  objectBytes?: number;
 }
 
 export type EngineOut = { session: number; frame: Uint8Array | null };
@@ -282,9 +284,16 @@ export class Engine {
     const items = this.takeDecoded(this.ex.hd_log_calls()) as CborValue[][];
     return items.map(([id, rec]) => {
       const m = rec as Map<number, CborValue>;
-      const sidecar = m.get(2) as Uint8Array | undefined;
-      return { id: Number(id), frame: m.get(1) as Uint8Array, ...(sidecar ? { sidecar } : {}) };
+      const objectBytes = m.get(2);
+      return { id: Number(id), frame: m.get(1) as Uint8Array, ...(objectBytes === undefined ? {} : { objectBytes: Number(objectBytes) }) };
     });
+  }
+
+  /** A view of part of a call's sealed object, or null once the call is over. Valid
+   * only until the next engine call: copy it before anything else. */
+  logObject(id: number, offset: number, length: number): Uint8Array | null {
+    const pointer = this.ex.hd_log_object(id, offset, length) >>> 0;
+    return pointer ? new Uint8Array(this.ex.memory.buffer, pointer, length) : null;
   }
 
   logReply(id: number, bytes: Uint8Array): void {
