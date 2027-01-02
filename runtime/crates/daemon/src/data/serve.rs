@@ -236,6 +236,8 @@ fn full<'a>(r: &'a RecordView, root: Option<&Path>) -> Full<'a> {
 #[derive(Serialize)]
 struct Found<'a> {
     path: &'a str,
+    /// Lets a caller that kept what it read before ask only for what is different.
+    revision: String,
     types: &'a [String],
     values: Option<ShownMap<'a>>,
 }
@@ -243,6 +245,7 @@ struct Found<'a> {
 fn found(r: &RecordView) -> Found<'_> {
     Found {
         path: &r.path,
+        revision: hex(&r.revision.0),
         types: &r.types,
         values: r.values.as_ref().map(|v| ShownMap(&v.0)),
     }

@@ -5,3 +5,4 @@
 - `mdbase serve --remote` takes `--back URL`, an address of the app's own. The page shown after approving goes back to the app there.
 - `mdbase serve --remote` says what the account calls the collection when it is ready.
 - `mdbase serve --remote` tries again every two seconds for the first half minute without a connection, so an app that was just approved or woken opens sooner.
+- Each record a `query` finds in `mdbase serve` comes with its revision, so an app that kept what it read before can ask only for what is different.
