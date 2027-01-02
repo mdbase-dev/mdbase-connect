@@ -2049,7 +2049,12 @@ impl<S: Store> Replica<S> {
                 changed.insert(resource_key(p));
             }
         }
-        if own_match && !own_submitted && payload.mutation.origin == self.cfg.replica_id {
+        // A submission's own client keeps its draft, except where the files are the
+        // draft: there an edit sent as a file edit is held like one.
+        if own_match
+            && (!own_submitted || self.store.has_files())
+            && payload.mutation.origin == self.cfg.replica_id
+        {
             self.prepare_conflict_holds(&payload.mutation, conflicts, tx, &t)?;
         }
         // A confirmed change of a record whose refused bytes the disk keeps.

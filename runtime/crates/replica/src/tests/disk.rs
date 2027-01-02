@@ -4978,6 +4978,76 @@ fn an_app_write_refused_for_its_size_keeps_its_bytes_until_edited() {
     assert!(refused(&a).is_empty());
 }
 
+/// A change made here as a file edit (`submit` with `source: external`, as the
+/// `mdbase` commands do), while another device changed the same note: apart they
+/// merge, and where they clash both are kept. Neither is dropped.
+#[test]
+fn a_submitted_file_edit_survives_another_devices_change() {
+    use mdbn_wire::snapshot::TextOrBlob;
+    let edit = |a: &mut Node, base: &str, new: &str| {
+        let at = |doc: &str| mdbn_wire::intent::DocVersion {
+            path: "a.md".into(),
+            doc: Text::Inline(doc.into()),
+        };
+        a.r.submit(
+            a.s,
+            SubmitParams {
+                ops: vec![Op::Document(mdbn_wire::intent::Document {
+                    id: B16([1; 16]),
+                    base: Some(at(base)),
+                    new: Some(at(new)),
+                    if_revision: None,
+                })],
+                source: Some(mdbn_wire::intent::Source::External),
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                room: None,
+            },
+        )
+        .unwrap()
+    };
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    for n in [&mut a, &mut b] {
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+    }
+    create(&mut a, 1, "a.md", "one\n\ntwo\n");
+    settle(&mut [&mut a, &mut b]);
+
+    save(&mut b, "a.md", Some("ONE\n\ntwo\n"));
+    settle(&mut [&mut b]);
+    edit(&mut a, "one\n\ntwo\n", "one\n\nTWO\n");
+    settle(&mut [&mut a, &mut b]);
+    for n in [&a, &b] {
+        assert_eq!(n.file("a.md").as_deref(), Some("ONE\n\nTWO\n"));
+    }
+    assert!(a.r.list_holds(a.s).unwrap().is_empty());
+
+    save(&mut b, "a.md", Some("ONE\n\ntheirs\n"));
+    settle(&mut [&mut b]);
+    edit(&mut a, "ONE\n\nTWO\n", "ONE\n\nmine\n");
+    settle(&mut [&mut a, &mut b]);
+    let holds = a.r.list_holds(a.s).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, mdbn_wire::client::HoldReason::Conflict);
+    assert_eq!(holds[0].mine, TextOrBlob::Text("ONE\n\nmine\n".into()));
+    assert_eq!(
+        holds[0].theirs,
+        Some(TextOrBlob::Text("ONE\n\ntheirs\n".into()))
+    );
+    assert_eq!(a.file("a.md").as_deref(), Some("ONE\n\nmine\n"));
+    assert_eq!(b.file("a.md").as_deref(), Some("ONE\n\ntheirs\n"));
+    assert!(!integrity(&a));
+}
+
 /// An app's write rejected for anything but the change itself (here a
 /// conflict) reverts as before: no fence, no notice.
 #[test]

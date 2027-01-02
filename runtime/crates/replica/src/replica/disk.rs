@@ -2563,12 +2563,19 @@ impl<S: Store> Replica<S> {
                 continue;
             };
             // Replanning against a peer edit can drop the optimistic effects
-            // before append rejects the answer. Keep the file until that
-            // rejection and its replacement hold commit together.
+            // before append rejects the answer, or records the clash of an edit
+            // submitted as a file edit. Keep the file until that and its hold
+            // commit together.
+            let edits = |op: &rt::Op| matches!(op, rt::Op::Legacy(Op::Document(d)) if d.id == id);
+            let submitted_edit = self.store.has_files()
+                && row.submitted
+                && row.mutation.source == Source::External
+                && row.mutation.ops.iter().any(edits);
             if row.effects.is_empty()
-                && self
+                && (self
                     .resolution_document(&row)
                     .is_some_and(|(doc, _)| doc.id == id)
+                    || submitted_edit)
             {
                 return Ok(true);
             }
