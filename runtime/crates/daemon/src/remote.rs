@@ -22,6 +22,7 @@ use mdbn_wire::client::{ClientFrame, ClientRequest, ClientResponse, FileChunk, F
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+pub(crate) use callback::app_address;
 pub(crate) use carrier::WebSocketCarrier;
 pub(crate) use grant::{Account, Approval};
 
@@ -44,6 +45,10 @@ const REQUEST_LIMIT: Duration = Duration::from_secs(120);
 const READMIT: Duration = Duration::from_secs(10);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
+/// For this long the next try stays soon: a phone that woke, or came back from the
+/// browser that approved the app, has its network again within seconds.
+const SOON: Duration = Duration::from_secs(30);
+const SOON_RETRY: Duration = Duration::from_secs(2);
 
 enum Link {
     Open(Box<Session>),
@@ -58,6 +63,8 @@ pub(crate) struct Remote {
     hello: ClientRequest,
     link: Link,
     retry: Duration,
+    /// Since when there has been no session.
+    since: Instant,
     next_id: u64,
     /// Until when an end that doesn't admit anyone is taken to be starting afresh.
     readmit: Instant,
@@ -77,6 +84,7 @@ impl Remote {
             hello,
             link: Link::Down(Instant::now()),
             retry: FIRST_RETRY,
+            since: Instant::now(),
             next_id: 0,
             readmit: Instant::now(),
             sessions: 0,
@@ -85,6 +93,11 @@ impl Remote {
         };
         r.begin();
         r
+    }
+
+    /// What the account calls the collection.
+    pub(crate) async fn name(&self) -> String {
+        self.account.name().await
     }
 
     /// Whether requests have somewhere to go now.
@@ -110,9 +123,15 @@ impl Remote {
         self.watching = false;
         if self.is_open() {
             self.readmit = Instant::now() + READMIT;
+            self.since = Instant::now();
         }
         self.link = Link::Down(Instant::now() + self.retry);
-        self.retry = (self.retry * 2).min(LAST_RETRY);
+        let longest = if self.since.elapsed() < SOON {
+            SOON_RETRY
+        } else {
+            LAST_RETRY
+        };
+        self.retry = (self.retry * 2).min(longest);
         self.trouble = Some(why);
     }
 

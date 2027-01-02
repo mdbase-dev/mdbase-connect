@@ -33,6 +33,8 @@ use mdbn_wire::client::ClientRequest;
 
 /// How long an approval request stays open, at most 15 minutes.
 const APPROVE_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// How long to go on collecting an approval that was given, without a network.
+const FINISH_WITHIN: Duration = Duration::from_secs(2 * 60);
 /// A token this close to its end is replaced first.
 const TOKEN_MARGIN_MS: u128 = 60_000;
 /// Which operations each capability stands for, from the protocol's own catalogue.
@@ -55,6 +57,9 @@ struct Grant {
     version: u32,
     server: String,
     collection: String,
+    /// What the account calls the collection, as of the last refresh.
+    #[serde(default)]
+    name: String,
     client_id: String,
     /// PKCS#8, base64url: signs token refreshes.
     signing_key: String,
@@ -102,12 +107,13 @@ impl Account {
         path: PathBuf,
         server: &str,
         manifest: &Value,
+        back: Option<String>,
         show: impl FnOnce(&Approval) -> Result<(), ControlError>,
     ) -> Result<Account, ControlError> {
         let server = crate::cloud::canonical_server_url(server)
             .map_err(|e| ControlError::invalid("server", e.to_string()))?;
         let redirect = manifest["redirect_uris"][0].as_str().unwrap_or_default();
-        let callback = Callback::listen(redirect).await?;
+        let callback = Callback::listen(redirect, back).await?;
         let (http, tls) = http()?;
         let (status, app) = answer(
             http.post(format!("{server}/v1/apps/register"))
@@ -208,14 +214,24 @@ impl Account {
             .map_err(|_| {
                 ControlError::unavailable("approval_expired", "access was not approved in time")
             })??;
-        let (status, tokens) = answer(http.post(format!("{server}/oauth/token")).form(&[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("client_id", client_id),
-            ("redirect_uri", redirect),
-            ("code_verifier", &verifier),
-        ]))
-        .await?;
+        // Android cuts an app's network while the browser that approved it is in front.
+        let until = tokio::time::Instant::now() + FINISH_WITHIN;
+        let (status, tokens) = loop {
+            let asked = answer(http.post(format!("{server}/oauth/token")).form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("client_id", client_id),
+                ("redirect_uri", redirect),
+                ("code_verifier", &verifier),
+            ]))
+            .await;
+            match asked {
+                Err(_) if tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                done => break done?,
+            }
+        };
         if status != 200 {
             return Err(refused("finish the approval", status, &tokens));
         }
@@ -226,6 +242,7 @@ impl Account {
                 .as_str()
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
+            name: String::new(),
             client_id: client_id.into(),
             signing_key: URL_SAFE_NO_PAD.encode(signing_key),
             noise_key: URL_SAFE_NO_PAD.encode(noise_key),
@@ -239,6 +256,11 @@ impl Account {
         };
         account.keep(&mut *account.held.lock().await, &tokens)?;
         Ok(account)
+    }
+
+    /// What the account calls the collection, or nothing when it was approved before that was kept.
+    pub(crate) async fn name(&self) -> String {
+        self.held.lock().await.0.name.clone()
     }
 
     /// Take the tokens Connect answered with, the lasting one first to disk.
@@ -268,6 +290,9 @@ impl Account {
             ));
         }
         grant.refresh_token = refresh.into();
+        if let Some(name) = answer["collection_name"].as_str() {
+            grant.name = name.into();
+        }
         *token = Some(Token {
             value: access.into(),
             until_ms: fsutil::now_ms() + u128::from(lasts) * 1000,

@@ -68,6 +68,16 @@ pub enum CloudError {
     Unauthenticated,
 }
 
+impl CloudError {
+    /// Whether the same request can succeed later with nothing else changed.
+    pub fn is_passing(&self) -> bool {
+        matches!(
+            self,
+            Self::Network(_) | Self::RateLimited(_) | Self::Server(500..=599, _)
+        )
+    }
+}
+
 impl std::fmt::Display for CloudError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

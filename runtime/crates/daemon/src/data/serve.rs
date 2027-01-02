@@ -62,8 +62,12 @@ pub(crate) struct RemoteTarget {
     #[arg(long, value_name = "FILE")]
     app: Option<PathBuf>,
     /// The mdbase server to ask.
-    #[arg(long, value_name = "URL", default_value = "https://connect.mdbase.dev")]
+    #[arg(long, value_name = "URL", default_value = crate::trust::Environment::embedded().control_plane())]
     server: String,
+    /// An address that opens this app, such as `my-app://back`. The page that says
+    /// access was given goes there.
+    #[arg(long, value_name = "URL", value_parser = crate::remote::app_address)]
+    back: Option<String>,
 }
 
 enum Input {
@@ -232,6 +236,8 @@ fn full<'a>(r: &'a RecordView, root: Option<&Path>) -> Full<'a> {
 #[derive(Serialize)]
 struct Found<'a> {
     path: &'a str,
+    /// Lets a caller that kept what it read before ask only for what is different.
+    revision: String,
     types: &'a [String],
     values: Option<ShownMap<'a>>,
 }
@@ -239,6 +245,7 @@ struct Found<'a> {
 fn found(r: &RecordView) -> Found<'_> {
     Found {
         path: &r.path,
+        revision: hex(&r.revision.0),
         types: &r.types,
         values: r.values.as_ref().map(|v| ShownMap(&v.0)),
     }
@@ -289,7 +296,7 @@ async fn approved(at: &RemoteTarget, file: &Path) -> Result<Account, ClientError
         }))
         .map_err(|e| ControlError::internal(e.to_string()))
     };
-    Ok(Account::approve(file, &at.server, &manifest, show).await?)
+    Ok(Account::approve(file, &at.server, &manifest, at.back.clone(), show).await?)
 }
 
 pub(super) async fn run(
@@ -353,12 +360,13 @@ pub(super) async fn run(
     let mut cursor = None;
     let mut told = trouble(&mut t);
     let mut shape = Vec::new();
-    let say_ready = |told: &[String], stand_in: bool| {
+    let say_ready = |told: &[String], stand_in: bool, name: Option<String>| {
         say(&json!({
             "trouble": told,
             "event": "ready",
             "daemon": daemon,
             "stand_in": stand_in,
+            "name": name,
             "ms": started.elapsed().as_millis() as u64,
         }))
     };
@@ -367,7 +375,7 @@ pub(super) async fn run(
     if ready {
         changes(&mut t, &mut cursor).await?;
         shape = listed(&mut t).await?.unwrap_or_default();
-        say_ready(&told, stand_in.is_some())?;
+        say_ready(&told, stand_in.is_some(), None)?;
     }
     let mut away: Option<ControlError> = None;
     let mut looked = std::time::Instant::now();
@@ -488,7 +496,11 @@ pub(super) async fn run(
             if !missed {
                 ready = true;
                 shape = listed(&mut t).await?.unwrap_or_default();
-                say_ready(&told, false)?;
+                let name = match &t {
+                    Transport::Remote(r) => Some(r.name().await).filter(|n| !n.is_empty()),
+                    _ => None,
+                };
+                say_ready(&told, false, name)?;
             }
             continue;
         }
