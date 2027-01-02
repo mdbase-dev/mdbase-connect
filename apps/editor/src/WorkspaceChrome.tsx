@@ -215,7 +215,11 @@ export function PaneResizeHandle({ className, label, value, min, max, direction 
   const drag = useRef<{ pointerId: number; startX: number; startValue: number } | undefined>(undefined);
   const boundedMax = Math.max(min, max);
   const directionFactor = direction === "reverse" ? -1 : 1;
-  const setBoundedValue = (next: number) => onChange(Math.round(Math.min(boundedMax, Math.max(min, next))));
+  function setBoundedValue(next: number) {
+    const width = Math.round(Math.min(boundedMax, Math.max(min, next)));
+    // Pushing against a layout limit must not overwrite a wider saved preference.
+    if (width !== value) onChange(width);
+  }
 
   function finishDrag(element: HTMLDivElement, pointerId: number) {
     if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);

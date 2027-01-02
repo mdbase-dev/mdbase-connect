@@ -25,14 +25,12 @@
   --collection-track: 176px;
   --list-track: 304px;
   --inspector-track: 340px;
-  --collection-display: var(--collection-track);
-  --list-display: var(--list-track);
   --inspector-display: 0px;
   position: relative;
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: var(--collection-display) var(--list-display) minmax(380px, 1fr) var(--inspector-display);
+  grid-template-columns: var(--collection-track) var(--list-track) minmax(380px, 1fr) var(--inspector-display);
   background: var(--canvas);
   transition: grid-template-columns var(--motion-slow) var(--ease-out);
 }

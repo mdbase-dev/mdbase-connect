@@ -1709,6 +1709,48 @@ test("resizes, collapses, and restores the desktop sidebars", async ({ page }) =
   await expect.poll(() => page.locator(".note-list-pane").evaluate((element) => element.getBoundingClientRect().width)).toBeCloseTo(after, 0);
 });
 
+test("sidebar resize handles follow the narrow layout without overwriting wide preferences", async ({ page }) => {
+  await page.setViewportSize({ width: 1121, height: 800 });
+  await page.addInitScript(() => localStorage.setItem("mdbase-editor:layout", JSON.stringify({
+    collectionWidth: 200, listWidth: 352, collectionCollapsed: false
+  })));
+  await openLocalCollection(page, 12);
+  const collections = page.getByRole("separator", { name: "Resize collections sidebar" });
+  const notes = page.getByRole("separator", { name: "Resize notes sidebar" });
+  async function checkWidth(handle: Locator, pane: string, width: number) {
+    await expect(page.locator(pane)).toHaveCSS("width", `${width}px`);
+    await expect(handle).toHaveAttribute("aria-valuenow", String(width));
+  }
+
+  await checkWidth(collections, ".collection-rail", 200);
+  await checkWidth(notes, ".note-list-pane", 352);
+  await page.setViewportSize({ width: 1120, height: 800 });
+  await checkWidth(collections, ".collection-rail", 176);
+  await checkWidth(notes, ".note-list-pane", 278);
+  await expect(collections).toHaveAttribute("aria-valuemax", "176");
+  await expect(notes).toHaveAttribute("aria-valuemax", "278");
+  await collections.press("ArrowRight");
+  await notes.press("End");
+  await page.setViewportSize({ width: 761, height: 800 });
+  await checkWidth(collections, ".collection-rail", 163);
+  await checkWidth(notes, ".note-list-pane", 265);
+  await page.setViewportSize({ width: 1121, height: 800 });
+  await checkWidth(collections, ".collection-rail", 200);
+  await checkWidth(notes, ".note-list-pane", 352);
+
+  await page.setViewportSize({ width: 900, height: 800 });
+  await checkWidth(notes, ".note-list-pane", 278);
+  const handle = await notes.boundingBox();
+  if (!handle) throw new Error("The notes resize handle is not visible.");
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2 - 16, handle.y + 80);
+  await page.mouse.up();
+  await checkWidth(notes, ".note-list-pane", 262);
+  await collections.press("ArrowLeft");
+  await checkWidth(collections, ".collection-rail", 168);
+});
+
 test("contains a long collection heading when navigation makes room for a docked inspector", async ({ page }) => {
   await page.setViewportSize({ width: 1_150, height: 760 });
   await page.addInitScript(() => localStorage.setItem("mdbase-editor:layout", JSON.stringify({

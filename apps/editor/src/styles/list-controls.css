@@ -210,11 +210,11 @@
 }
 
 .collection-resizer {
-  left: var(--collection-display);
+  left: var(--collection-track);
 }
 
 .list-resizer {
-  left: calc(var(--collection-display) + var(--list-display));
+  left: calc(var(--collection-track) + var(--list-track));
 }
 
 .inspector-resizer {
