@@ -1,13 +1,18 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { ApplicationAuthorizationProof } from "@mdbase-dev/connect-protocol";
-import { CONNECT_CONTRACT_SUPPORT } from "@mdbase-dev/connect-protocol";
+import {
+  CONNECT_CONTRACT_SUPPORT,
+  authorizationContractRequirements,
+  createApplicationAuthorizationRequest
+} from "@mdbase-dev/connect-protocol";
 import { describe, expect, it } from "vitest";
 import {
   ApplicationAuthorizationError,
   ApplicationContractMismatchError,
   verifyApplicationAuthorization
 } from "./application-authorization.js";
+import { verifiedClientNoiseKey } from "./features/next/client-key.js";
 
 const fixture = JSON.parse(readFileSync(
   fileURLToPath(new URL(
@@ -54,7 +59,56 @@ const expected = {
   now: new Date("2026-08-02T07:55:00.000Z")
 } as const;
 
+async function webCryptoSigner(name: "ECDSA" | "ECDH" = "ECDSA") {
+  const pair = await crypto.subtle.generateKey(
+    { name, namedCurve: "P-256" }, false, name === "ECDSA" ? ["sign", "verify"] : ["deriveBits"]
+  ) as CryptoKeyPair;
+  return {
+    publicKey: Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64url"),
+    sign: async (message: Uint8Array) => new Uint8Array(await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" }, pair.privateKey, message as BufferSource
+    ))
+  };
+}
+
 describe("application authorization proofs", () => {
+  it("accepts a request built by the protocol's createApplicationAuthorizationRequest", async () => {
+    const noisePublicKey = crypto.getRandomValues(new Uint8Array(32));
+    const files = { actions: ["list", "read"], scope: { kind: "collection" } } as const;
+    const request = await createApplicationAuthorizationRequest({
+      applicationId: fixture.binding.application_id,
+      manifestDigest: fixture.binding.application_manifest_digest,
+      declarationId: fixture.binding.application_declaration_id,
+      redirectUri: "https://app.example/callback",
+      operations: ["collection.read"],
+      files,
+      contracts: authorizationContractRequirements(["collection.read"], files, undefined, 2),
+      collectionId: fixture.binding.collection_id,
+      installation: await webCryptoSigner(),
+      grantAgreementPublicKey: (await webCryptoSigner("ECDH")).publicKey,
+      grantSigning: await webCryptoSigner(),
+      noisePublicKey
+    });
+    const verified = await verifyApplicationAuthorization(
+      JSON.parse(request.form.get("application_authorization")!),
+      {
+        applicationId: fixture.binding.application_id,
+        applicationDeclarationId: fixture.binding.application_declaration_id,
+        applicationManifestDigest: fixture.binding.application_manifest_digest,
+        flow: "authorization_code",
+        redirectUri: "https://app.example/callback",
+        state: request.state,
+        codeChallenge: request.binding.code_challenge,
+        requestedOperations: ["collection.read"],
+        requestedFiles: files,
+        collectionId: fixture.binding.collection_id
+      }
+    );
+    expect(verified.binding).toEqual(request.binding);
+    expect(verifiedClientNoiseKey(request.form.get("client_noise_key")!, verified.binding)?.publicKey)
+      .toEqual(Buffer.from(noisePublicKey));
+  });
+
   it("verifies the shared Rust/browser fixture", async () => {
     await expect(verifyApplicationAuthorization(proof, expected))
       .resolves.toEqual(expect.objectContaining({ signature: fixture.signature }));

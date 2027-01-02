@@ -1,17 +1,16 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 import {
   applicationInstallationId,
   decryptRelayResponse,
   encryptRelayRequest,
+  authorizationSigner,
   signAuthorityRequest,
-  signApplicationAuthorization,
   type GrantKeyRecord,
   type GrantKeyStore
 } from "./grant-crypto.js";
 import {
-  APPLICATION_AUTHORIZATION_PROTOCOL_VERSION,
   APPLICATION_CAPABILITY_DEFINITIONS,
   CONNECT_PROBLEM_CATALOG,
   OPERATION_TRANSPORT_PROTOCOL_VERSION,
@@ -20,6 +19,7 @@ import {
   type ApplicationFileRequest,
   type ApplicationFileRequirement,
   authorizationContractRequirements,
+  createApplicationAuthorizationRequest,
   type CollectionOperation,
   type EncryptedRelayOperationResponse,
   type GrantEncryption,
@@ -36,7 +36,7 @@ import type { DatabasePool, DatabaseQueryable } from "./db.js";
 import { SecretBox } from "./security.js";
 import { GatewayOperationError } from "./errors.js";
 import { LEGACY, NextGateway } from "./next-gateway.js";
-import { clientNoiseKeyField, NoiseKeyStore } from "./next-keys.js";
+import { NoiseKeyStore } from "./next-keys.js";
 export { GatewayOperationError } from "./errors.js";
 
 const grantEncryptionSchema = z.object({
@@ -201,51 +201,32 @@ export class ConnectGateway {
     const requestedFiles = files
       ? ("actions" in files ? files : scopedFileRequest(files, input.operations))
       : undefined;
-    const issuedAt = new Date();
-    const authorizationId = input.authorizationId;
     // mdbase-next: register this connection's Noise key with the grant at consent.
-    const clientNoiseKey = await clientNoiseKeyField(input.grantKey, authorizationId, await this.noise.create(input.grantKey.handle));
-    const proof = await signApplicationAuthorization({
-      protocol_version: APPLICATION_AUTHORIZATION_PROTOCOL_VERSION,
-      authorization_id: authorizationId,
-      application_id: application.id,
-      application_declaration_id: this.manifest.id,
-      application_manifest_digest: application.manifestDigest,
-      application_installation_id: await applicationInstallationId(installation),
-      installation_signing_public_key: installation.signingPublicKey,
-      grant_agreement_public_key: input.grantKey.agreementPublicKey,
-      grant_signing_public_key: input.grantKey.signingPublicKey,
-      flow: "authorization_code",
-      authorization_nonce: randomBytes(32).toString("base64url"),
-      issued_at: issuedAt.toISOString(),
-      expires_at: new Date(issuedAt.getTime() + 10 * 60_000).toISOString(),
-      redirect_uri: this.callbackUrl,
-      state: input.state,
-      code_challenge: input.codeChallenge,
+    const noise = await this.noise.create(input.grantKey.handle);
+    const request = await createApplicationAuthorizationRequest({
+      applicationId: application.id,
+      manifestDigest: application.manifestDigest,
+      declarationId: this.manifest.id,
+      redirectUri: this.callbackUrl,
+      operations: input.operations,
+      ...(requestedFiles ? { files: requestedFiles } : {}),
       contracts: authorizationContractRequirements(
         input.operations,
         requestedFiles,
         [],
         this.manifest.requirements?.capabilities?.contract_version ?? 1
       ),
-      requested_operations: input.operations,
-      ...(requestedFiles ? { requested_files: requestedFiles } : {}),
-      ...(input.collectionId ? { collection_id: input.collectionId } : {})
-    }, installation);
+      ...(input.collectionId ? { collectionId: input.collectionId } : {}),
+      installation: authorizationSigner(installation),
+      grantAgreementPublicKey: input.grantKey.agreementPublicKey,
+      grantSigning: authorizationSigner(input.grantKey),
+      noisePublicKey: noise.publicKey,
+      pkce: { authorizationId: input.authorizationId, state: input.state, codeChallenge: input.codeChallenge }
+    });
     const response = await fetch(`${this.connectUrl}/oauth/authorization_request`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: application.id,
-        redirect_uri: this.callbackUrl,
-        code_challenge: input.codeChallenge,
-        code_challenge_method: "S256",
-        state: input.state,
-        operations: input.operations.join(","),
-        ...(input.collectionId ? { collection_id: input.collectionId } : {}),
-        application_authorization: JSON.stringify(proof),
-        client_noise_key: clientNoiseKey
-      })
+      body: request.form
     });
     const body = await response.json().catch(() => null);
     if (!response.ok || typeof body?.authorization_uri !== "string") {

@@ -6,10 +6,8 @@ import {
   OPERATION_TRANSPORT_PROTOCOL_VERSION,
   RELAY_ENCRYPTION_SUITE,
   applicationInstallationIdFromPublicKey,
-  authorizationSigningMessage,
   isConnectProblem,
-  type ApplicationAuthorizationBinding,
-  type ApplicationAuthorizationProof,
+  type ApplicationAuthorizationSigner,
   type ConnectProblem,
   type EncryptedRelayOperation,
   type EncryptedRelayOperationRequest,
@@ -24,8 +22,6 @@ const REQUEST_INFO = "mdbase-connect relay request key v1";
 const RESPONSE_INFO = "mdbase-connect relay response key v1";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const P256_ORDER = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
-const P256_HALF_ORDER = P256_ORDER / 2n;
 
 export interface GrantKeyRecord {
   handle: string;
@@ -118,22 +114,18 @@ export async function applicationInstallationId(
   return applicationInstallationIdFromPublicKey(identity.signingPublicKey);
 }
 
-export async function signApplicationAuthorization(
-  binding: ApplicationAuthorizationBinding,
-  identity: Pick<GrantKeyRecord, "signingPrivateKey" | "signingPublicKey">
-): Promise<ApplicationAuthorizationProof> {
-  if (
-    binding.installation_signing_public_key !== identity.signingPublicKey
-    || binding.application_installation_id !== await applicationInstallationId(identity)
-  ) {
-    throw new Error("Application authorization identity does not match its binding.");
-  }
-  const signature = canonicalSignature(new Uint8Array(await crypto.subtle.sign(
-    { name: "ECDSA", hash: "SHA-256" },
-    identity.signingPrivateKey,
-    authorizationSigningMessage(binding) as BufferSource
-  )));
-  return { binding, signature: bytesToBase64Url(signature) };
+/** The P-256 signing half of a stored key, as the protocol's authorization request builder takes it. */
+export function authorizationSigner(
+  record: Pick<GrantKeyRecord, "signingPrivateKey" | "signingPublicKey">
+): ApplicationAuthorizationSigner {
+  return {
+    publicKey: record.signingPublicKey,
+    sign: async (message) => new Uint8Array(await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      record.signingPrivateKey,
+      message as BufferSource
+    ))
+  };
 }
 
 /** Sign one remote-authority or token-refresh request with the approved grant key. */
@@ -522,13 +514,4 @@ function p256PublicKey(value: string): Uint8Array {
     throw new RelayCryptoError("invalid_public_key", "Encrypted relay public keys must be uncompressed P-256 points.");
   }
   return bytes;
-}
-
-function canonicalSignature(signature: Uint8Array): Uint8Array {
-  if (signature.byteLength !== 64) throw new Error("Application authorization signature is invalid.");
-  const s = BigInt(`0x${Buffer.from(signature.subarray(32)).toString("hex")}`);
-  if (s === 0n || s >= P256_ORDER) throw new Error("Application authorization signature is invalid.");
-  if (s <= P256_HALF_ORDER) return signature;
-  const flipped = Buffer.from((P256_ORDER - s).toString(16).padStart(64, "0"), "hex");
-  return Uint8Array.from(Buffer.concat([signature.subarray(0, 32), flipped]));
 }
