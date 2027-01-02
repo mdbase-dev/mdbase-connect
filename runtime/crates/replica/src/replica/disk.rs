@@ -2563,12 +2563,19 @@ impl<S: Store> Replica<S> {
                 continue;
             };
             // Replanning against a peer edit can drop the optimistic effects
-            // before append rejects the answer. Keep the file until that
-            // rejection and its replacement hold commit together.
+            // before append rejects the answer, or records the clash of an edit
+            // submitted as a file edit. Keep the file until that and its hold
+            // commit together.
+            let edits = |op: &rt::Op| matches!(op, rt::Op::Legacy(Op::Document(d)) if d.id == id);
+            let submitted_edit = self.store.has_files()
+                && row.submitted
+                && row.mutation.source == Source::External
+                && row.mutation.ops.iter().any(edits);
             if row.effects.is_empty()
-                && self
+                && (self
                     .resolution_document(&row)
                     .is_some_and(|(doc, _)| doc.id == id)
+                    || submitted_edit)
             {
                 return Ok(true);
             }
@@ -2788,11 +2795,7 @@ impl<S: Store> Replica<S> {
             })],
             HoldResolution::KeepBoth => {
                 let new_id = self.mint_v7();
-                let label = self
-                    .conflict_label
-                    .clone()
-                    .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
-                let path = conflict_path(&hold.path, &label, &super::utc_date(self.now()));
+                let path = self.conflict_copy_path(&hold.path).map_err(store_err)?;
                 vec![Op::Create(mdbn_wire::intent::Create {
                     id: new_id,
                     path: Some(path),
@@ -2971,13 +2974,9 @@ impl<S: Store> Replica<S> {
                                     .err("attachment inventory unavailable for hold resolution")
                             })?;
                         let (target_id, target_path, extra_touches) = if keep_both {
-                            let label = self
-                                .conflict_label
-                                .clone()
-                                .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
                             (
                                 self.mint_v7(),
-                                conflict_path(&hold.path, &label, &super::utc_date(self.now())),
+                                self.conflict_copy_path(&hold.path).map_err(store_err)?,
                                 vec![
                                     crate::plan::id_key(&id),
                                     format!("p:{}", mdbn_core::paths::path_key(&hold.path)),
@@ -3046,13 +3045,9 @@ impl<S: Store> Replica<S> {
                     }
                     TextOrBlob::Blob(blob) => {
                         let (target_id, target_path) = if keep_both {
-                            let label = self
-                                .conflict_label
-                                .clone()
-                                .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
                             (
                                 self.mint_v7(),
-                                conflict_path(&hold.path, &label, &super::utc_date(self.now())),
+                                self.conflict_copy_path(&hold.path).map_err(store_err)?,
                             )
                         } else {
                             (id, live_path)
@@ -3169,17 +3164,9 @@ impl<S: Store> Replica<S> {
                     if !matches!(&key, DiskKey::Record(_)) || shown.is_none() {
                         return Err(ErrorCode::InvalidRequest.err("keep both needs a local note"));
                     }
-                    let label = self
-                        .conflict_label
-                        .clone()
-                        .unwrap_or_else(|| self.cfg.device_id.to_hex()[..8].to_string());
                     Op::Create(mdbn_wire::intent::Create {
                         id: self.mint_v7(),
-                        path: Some(conflict_path(
-                            &hold.path,
-                            &label,
-                            &super::utc_date(self.now()),
-                        )),
+                        path: Some(self.conflict_copy_path(&hold.path).map_err(store_err)?),
                         type_name: None,
                         frontmatter: None,
                         body: None,
@@ -3290,6 +3277,28 @@ impl<S: Store> Replica<S> {
         self.push_holds();
         self.pump();
         Ok(receipt)
+    }
+
+    /// Where a `keep_both` copy of `path` goes: named for this device and today, and
+    /// numbered when an earlier copy, or anything else, has that name.
+    fn conflict_copy_path(&self, path: &str) -> Result<String, StoreError> {
+        let device = match &self.conflict_label {
+            Some(label) => label.clone(),
+            None => self.cfg.device_id.to_hex()[..8].to_string(),
+        };
+        let date = super::utc_date(self.now());
+        let view = StoreView::new(&self.store, self.catalog.clone());
+        let lv = LayerView {
+            base: &view,
+            layer: &self.layer,
+        };
+        let mut copy = conflict_path(path, &device, &date);
+        let mut n = 1u32;
+        while lv.at_path_key(&mdbn_core::paths::path_key(&copy)).is_some() {
+            n += 1;
+            copy = conflict_path(path, &device, &format!("{date} {n}"));
+        }
+        view.error().map_or(Ok(copy), Err)
     }
 
     /// The map of keys awaiting publish (for tests).

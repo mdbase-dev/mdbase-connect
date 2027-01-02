@@ -121,8 +121,15 @@ commands above.
   `to`, `update_refs`), and applies them as one mutation: all or nothing.
 - Records are named by path. Each is resolved to its ID with `get` on the same
   session, because IDs are route-scoped.
-- Every call submits a fresh mutation ID with `conflict_mode: reject` and
-  `wait: published`. A command returns once the file is written, or is known not
+- Every call submits a fresh mutation ID with `wait: published`. Through a local
+  daemon, creating, changing or deleting a record is first checked without
+  writing (validation, and `if_revision` against this copy), then submitted as
+  the file edit it amounts to: an `external` `document` operation with its base
+  and no `if_revision`. It therefore merges with a change another device made
+  meanwhile, or is held, like an edit in any other program. A daemon without
+  `submit-external-source-v1`, a remote daemon, and every other operation
+  (renames, batches that reach other records, types) use `api` with
+  `conflict_mode: reject`, which a clashing change elsewhere refuses. A command returns once the file is written, or is known not
   to be (then it says so and points to `mdbase holds`). A local-only write is
   confirmed on the replica's next tick; a synced one when the log appends, which
   the command does not wait for.

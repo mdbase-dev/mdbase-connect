@@ -462,7 +462,8 @@ async fn run(
                 },
             }
         }
-        backoff = (backoff * 2).min(Duration::from_secs(30));
+        // No longer: a tablet that wakes, or a laptop back on a network, syncs within this.
+        backoff = (backoff * 2).min(Duration::from_secs(10));
     }
 }
 

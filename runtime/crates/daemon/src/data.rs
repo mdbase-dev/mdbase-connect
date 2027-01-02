@@ -526,6 +526,7 @@ enum Transport {
         session: ClientSession<StreamCarrier<BoxStream>>,
         next_id: u64,
         paged_validate: bool,
+        file_edits: bool,
     },
     /// The folder, opened by this process.
     InProcess {
@@ -540,6 +541,8 @@ enum Transport {
 
 /// The `hello` feature that lets `validate` page through every record.
 const VALIDATE_PAGE: &str = "validate-page-v1";
+/// The one that takes a write as an edit of the collection's files.
+const FILE_EDITS: &str = "submit-external-source-v1";
 /// The one that ends a failed download and not the session.
 const STREAM_FAILURE: &str = "file-stream-failure-v1";
 
@@ -550,6 +553,16 @@ impl Transport {
         match self {
             Transport::Daemon { paged_validate, .. } => *paged_validate,
             Transport::InProcess { .. } | Transport::Remote(_) => true,
+        }
+    }
+
+    /// Whether a write here can wait for the log as a file edit does. Over the network it
+    /// is decided at once, and a daemon from an older build doesn't offer it.
+    fn file_edits(&self) -> bool {
+        match self {
+            Transport::Daemon { file_edits, .. } => *file_edits,
+            Transport::InProcess { .. } => true,
+            Transport::Remote(_) => false,
         }
     }
 
@@ -658,7 +671,11 @@ fn hello() -> ClientRequest {
             versions: vec![Version { major: 1, minor: 0 }],
             client_name: CLIENT_NAME.into(),
             client_version: crate::BINARY_VERSION.into(),
-            features: Some(vec![VALIDATE_PAGE.into(), STREAM_FAILURE.into()]),
+            features: Some(vec![
+                VALIDATE_PAGE.into(),
+                STREAM_FAILURE.into(),
+                FILE_EDITS.into(),
+            ]),
             timezone: None,
         }
         .to_cbor(),
@@ -761,14 +778,18 @@ async fn daemon(profile: &Profile, mut status: CollectionStatus) -> Result<Trans
     if let Some(p) = response.problem {
         return Err(problem(&p).into());
     }
-    let paged_validate = matches!(
-        response.result.as_ref().and_then(|r| field(r, 6)),
-        Some(Cbor::Array(features)) if features.contains(&Cbor::Text(VALIDATE_PAGE.into()))
-    );
+    let offers = |feature: &str| {
+        matches!(
+            response.result.as_ref().and_then(|r| field(r, 6)),
+            Some(Cbor::Array(features)) if features.contains(&Cbor::Text(feature.into()))
+        )
+    };
+    let (paged_validate, file_edits) = (offers(VALIDATE_PAGE), offers(FILE_EDITS));
     Ok(Transport::Daemon {
         session,
         next_id: 0,
         paged_validate,
+        file_edits,
     })
 }
 
@@ -1049,19 +1070,72 @@ fn revision(r: Option<String>) -> Result<Option<B32>, ControlError> {
     Ok(Some(B32(bytes)))
 }
 
-/// The ID this route gives the record at `path`.
-async fn record_id(t: &mut Transport, path: &str) -> Result<B16, ClientError> {
-    let view: RecordView = decode(
+/// The record at `path` with its exact text, and the ID this route gives it.
+async fn record_at(t: &mut Transport, path: &str) -> Result<RecordView, ClientError> {
+    Ok(decode(
         &t.call(
             Method::Get,
             params(vec![
                 Cbor::Text(path.into()),
-                include(false, false, false).to_cbor(),
+                include(false, true, false).to_cbor(),
             ]),
         )
         .await?,
-    )?;
-    Ok(view.id)
+    )?)
+}
+
+/// A record's version, for a whole-document change.
+fn version(view: &RecordView) -> Option<intent::DocVersion> {
+    Some(intent::DocVersion {
+        path: view.path.clone(),
+        doc: Text::Inline(view.document.clone()?),
+    })
+}
+
+/// The change as an edit of the files it makes, from `before` to what the replica just
+/// worked out (`after`). Its conditions held then. Carried along until the log has the
+/// change, they would have it refused, and lost, once another device's came first. A file
+/// edit merges with that instead, and where the two clash both are kept (a hold).
+///
+/// `None` when the change is more than edits of its own records: a rename, a type, or an
+/// edit that moves a record other notes link to.
+fn as_file_edits(
+    ops: &[intent::Op],
+    before: &[RecordView],
+    after: &[RecordView],
+) -> Option<Vec<intent::Op>> {
+    let mut edited: Vec<intent::Document> = Vec::with_capacity(ops.len());
+    for op in ops {
+        let id = match op {
+            intent::Op::Create(c) => c.id,
+            intent::Op::Update(u) => u.id,
+            intent::Op::Document(d) => d.id,
+            intent::Op::Delete(d) => d.id,
+            _ => return None,
+        };
+        let base = before.iter().find(|r| r.id == id).and_then(version);
+        let new = match op {
+            intent::Op::Delete(_) => None,
+            _ => match after.iter().find(|r| r.id == id) {
+                Some(view) => Some(version(view)?),
+                // Nothing changes: it stays as it was.
+                None => Some(base.clone()?),
+            },
+        };
+        // Two changes of one record are one edit of its file.
+        if !edited.iter().any(|d| d.id == id) {
+            edited.push(intent::Document {
+                id,
+                base,
+                new,
+                if_revision: None,
+            });
+        }
+    }
+    after
+        .iter()
+        .all(|r| edited.iter().any(|d| d.id == r.id))
+        .then(|| edited.into_iter().map(intent::Op::Document).collect())
 }
 
 /// What one op did, for the report.
@@ -1103,6 +1177,7 @@ async fn submit_on(
         mutation.unwrap_or_else(|| B16(mdbn_local_host::host::uuid_v7(now, &mut OsEntropy)));
     let mut wire_ops = Vec::with_capacity(ops.len());
     let mut planned = Vec::with_capacity(ops.len());
+    let mut before = Vec::new();
     for op in ops {
         match op {
             WriteOp::Create {
@@ -1133,16 +1208,7 @@ async fn submit_on(
                 document,
                 if_revision,
             } => {
-                let was: RecordView = decode(
-                    &t.call(
-                        Method::Get,
-                        params(vec![
-                            Cbor::Text(path.clone()),
-                            include(false, true, false).to_cbor(),
-                        ]),
-                    )
-                    .await?,
-                )?;
+                let was = record_at(t, &path).await?;
                 planned.push(Planned {
                     verb: ("updated", "update"),
                     id: was.id,
@@ -1162,6 +1228,7 @@ async fn submit_on(
                         None => Some(was.revision),
                     },
                 }));
+                before.push(was);
             }
             WriteOp::ResourcePut {
                 path,
@@ -1186,7 +1253,9 @@ async fn submit_on(
                 body,
                 if_revision,
             } => {
-                let id = record_id(t, &path).await?;
+                let was = record_at(t, &path).await?;
+                let id = was.id;
+                before.push(was);
                 let (unset, set): (Vec<_>, Vec<_>) = fields
                     .0
                     .into_iter()
@@ -1213,7 +1282,9 @@ async fn submit_on(
                 }));
             }
             WriteOp::Delete { path, if_revision } => {
-                let id = record_id(t, &path).await?;
+                let was = record_at(t, &path).await?;
+                let id = was.id;
+                before.push(was);
                 planned.push(Planned {
                     verb: ("deleted", "delete"),
                     id,
@@ -1232,7 +1303,7 @@ async fn submit_on(
                 update_refs,
                 if_revision,
             } => {
-                let id = record_id(t, &from).await?;
+                let id = record_at(t, &from).await?.id;
                 planned.push(Planned {
                     verb: ("renamed", "rename"),
                     id,
@@ -1284,8 +1355,9 @@ async fn submit_on(
             }
         }
     }
-    let params = SubmitParams {
+    let mut params = SubmitParams {
         ops: wire_ops,
+        // Also for the trial: a change that was made already is found, not tried again.
         mutation_id: Some(mutation),
         conflict_mode: Some(ConflictMode::Reject),
         validation: None,
@@ -1293,41 +1365,56 @@ async fn submit_on(
         timezone: None,
         allow_partial: None,
         mutation_ids: None,
-        dry_run: dry_run.then_some(true),
-        include: Some(show),
-        wait: Some(if dry_run || !in_files {
-            WaitFor::Pending
-        } else {
-            t.settled()
-        }),
+        dry_run: Some(true),
+        include: Some(include(false, true, true)),
+        wait: Some(WaitFor::Pending),
         room: None,
     };
+    if !dry_run && t.file_edits() {
+        let trial = submitted(t, &params).await?;
+        let after = trial.records.unwrap_or_default();
+        if let Some(ops) = as_file_edits(&params.ops, &before, &after) {
+            params.ops = ops;
+            params.source = Some(intent::Source::External);
+            params.conflict_mode = None;
+        }
+    }
+    params.include = Some(show);
+    if !dry_run {
+        params.dry_run = None;
+        if in_files {
+            params.wait = Some(t.settled());
+        }
+    }
+    let receipt = submitted(t, &params).await?;
+    // Pending or confirmed: the change is recorded. It is done for the CLI
+    // once its file is written (or known not to be); a local-only write is
+    // confirmed on the replica's next tick, a synced one when the log appends.
+    if !dry_run && in_files && receipt.published == Some(PublishState::Publishing) {
+        return Err(ClientError::Timeout);
+    }
+    Ok((receipt, planned))
+}
+
+/// Submit one mutation. A refusal is an error.
+async fn submitted(t: &mut Transport, params: &SubmitParams) -> Result<Receipt, ClientError> {
     let receipts: Vec<Receipt> = decode(&t.call(Method::Submit, params.to_cbor()).await?)?;
     let receipt = receipts
         .into_iter()
         .next()
         .ok_or_else(|| ControlError::internal("submit returned no receipt"))?;
     match (receipt.state, &receipt.problem) {
-        (ReceiptState::Rejected, Some(p)) => return Err(refused_write(p).into()),
+        (ReceiptState::Rejected, Some(p)) => Err(refused_write(p).into()),
         (ReceiptState::Rejected, None) => {
-            return Err(ControlError::internal("the write was rejected without a reason").into());
+            Err(ControlError::internal("the write was rejected without a reason").into())
         }
-        (ReceiptState::Unknown, _) => {
-            return Err(ControlError::unavailable(
-                "outcome_unknown",
-                "the write's outcome cannot be determined; check the record before retrying",
-            )
-            .into());
-        }
-        // Pending or confirmed: the change is recorded. It is done for the CLI
-        // once its file is written (or known not to be); a local-only write is
-        // confirmed on the replica's next tick, a synced one when the log appends.
-        _ if !dry_run && in_files && receipt.published == Some(PublishState::Publishing) => {
-            return Err(ClientError::Timeout);
-        }
-        _ => {}
+        (ReceiptState::Unknown, _) => Err(ControlError::unavailable(
+            "outcome_unknown",
+            "the write's outcome cannot be determined; check the record before retrying",
+        )
+        .into()),
+        _ => Ok(receipt),
     }
-    Ok((receipt, planned))
 }
 
 /// Why a write was refused. An error has room for a message only, so for a record that
@@ -1750,3 +1837,88 @@ mod serve;
 #[cfg(test)]
 #[path = "cli/record_json_tests.rs"]
 mod record_json_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdbn_wire::client::{Confirmation, RecordState};
+
+    fn view(n: u8, path: &str, doc: &str) -> RecordView {
+        RecordView {
+            id: B16([n; 16]),
+            path: path.into(),
+            revision: B32([n; 32]),
+            frontmatter: DataMap(Vec::new()),
+            effective: None,
+            body: None,
+            document: Some(doc.into()),
+            types: Vec::new(),
+            state: RecordState {
+                state: Confirmation::Confirmed,
+                confirmed_seq: 1,
+                hold: None,
+                unresolved: None,
+            },
+            diagnostics: None,
+            values: None,
+            mtime: None,
+        }
+    }
+
+    fn delete(n: u8) -> intent::Op {
+        intent::Op::Delete(intent::Delete {
+            id: B16([n; 16]),
+            base_revision: None,
+            if_revision: Some(B32([9; 32])),
+        })
+    }
+
+    fn update(n: u8) -> intent::Op {
+        intent::Op::Update(intent::Update {
+            id: B16([n; 16]),
+            patch: None,
+            unset: None,
+            add: None,
+            remove: None,
+            body: Some(Text::Inline("new".into())),
+            body_edits: None,
+            body_base: None,
+            body_base_text: None,
+            update_refs: None,
+            base: None,
+            if_revision: Some(B32([9; 32])),
+        })
+    }
+
+    #[test]
+    fn a_change_of_its_own_records_goes_as_file_edits_without_its_conditions() {
+        let before = [view(1, "a.md", "old"), view(2, "b.md", "gone")];
+        let after = [view(1, "a.md", "new")];
+        let ops = as_file_edits(&[delete(2), update(1)], &before, &after).unwrap();
+        let [intent::Op::Document(gone), intent::Op::Document(new)] = ops.as_slice() else {
+            panic!("{ops:?}");
+        };
+        assert_eq!((gone.if_revision, new.if_revision), (None, None));
+        assert_eq!(
+            (gone.base.clone(), gone.new.clone()),
+            (version(&before[1]), None)
+        );
+        assert_eq!(new.base, version(&before[0]));
+        assert_eq!(new.new, version(&after[0]));
+    }
+
+    #[test]
+    fn a_change_that_reaches_other_records_stays_as_it_is() {
+        let before = [view(1, "a.md", "old")];
+        let after = [view(1, "b.md", "new"), view(3, "links.md", "[[b]]")];
+        assert_eq!(as_file_edits(&[update(1)], &before, &after), None);
+        let rename = intent::Op::Rename(intent::Rename {
+            id: B16([1; 16]),
+            from: "a.md".into(),
+            to: "b.md".into(),
+            update_refs: true,
+            if_revision: None,
+        });
+        assert_eq!(as_file_edits(&[rename], &[], &after[..1]), None);
+    }
+}

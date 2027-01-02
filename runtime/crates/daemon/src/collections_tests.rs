@@ -934,15 +934,18 @@ fn a_refused_cache_is_refused_before_the_folder_is_opened() {
 }
 
 /// Readiness is maintained, not latched: a reconnect (not caught up) or a new key
-/// wait returns a Ready runtime to opening; a terminal verdict wins over Ready.
+/// wait returns a Ready runtime to opening; a terminal verdict wins over Ready. A
+/// lost connection alone doesn't: what was being served can still be read and changed.
 #[test]
 fn readiness_follows_every_observation() {
     use crate::runtime::synced_ready;
     use mdbn_wire::client::{Connection::*, IncidentKind as K};
     let seq = [
+        (status(9, 9, Connecting, &[]), false, Readiness::Pending), // never served
         (status(9, 9, Online, &[]), true, Readiness::Ready),
-        (status(9, 9, Connecting, &[]), false, Readiness::Pending), // reconnecting
-        (status(9, 12, Online, &[]), false, Readiness::Pending),    // behind the new head
+        (status(9, 9, Offline, &[]), false, Readiness::Ready), // connection lost
+        (status(9, 9, Connecting, &[]), false, Readiness::Ready), // reconnecting
+        (status(9, 12, Online, &[]), false, Readiness::Pending), // behind the new head
         (status(12, 12, Online, &[]), true, Readiness::Ready),
         (
             status(12, 12, Online, &[K::WaitingForKey]),
@@ -956,11 +959,11 @@ fn readiness_follows_every_observation() {
             Readiness::Failed("sync_revoked"),
         ),
     ];
+    let mut member = false;
     for (s, caught_up, want) in seq {
-        assert_eq!(
-            readiness_of(synced_ready(&s, None, caught_up, false), &s),
-            want
-        );
+        let now = readiness_of(synced_ready(&s, None, caught_up, member), &s);
+        assert_eq!(now, want);
+        member |= now == Readiness::Ready;
     }
 }
 

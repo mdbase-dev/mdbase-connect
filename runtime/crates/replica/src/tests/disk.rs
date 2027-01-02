@@ -2366,7 +2366,47 @@ fn a_crash_before_the_resolution_commits_keeps_the_held_bytes() {
     assert!(loser.r.list_holds(loser.s).unwrap().is_empty());
 }
 
-/// A refused resolution (keep both onto a taken name) commits nothing: the hold
+/// Two copies kept of one note on one day, and a note that already has the name, are
+/// three files: the copy takes the next number.
+#[test]
+fn keep_both_takes_a_free_name() {
+    let svc = FakeLogService::new();
+    let (mut loser, mut winner, _, mine) = held_conflict(&svc);
+    loser.r.set_conflict_label("lab");
+    let id = loser.r.list_holds(loser.s).unwrap().remove(0).id;
+    let date = crate::replica::utc_date(loser.clock.get() as i64);
+    let (first, second, third) = (
+        format!("a (conflict lab {date}).md"),
+        format!("a (conflict lab {date} 2).md"),
+        format!("a (conflict lab {date} 3).md"),
+    );
+    create(&mut winner, 9, &first, "taken");
+    settle(&mut [&mut loser, &mut winner]);
+    loser
+        .r
+        .resolve_hold(loser.s, id, HoldResolution::KeepBoth)
+        .unwrap();
+    settle(&mut [&mut loser, &mut winner]);
+    loser.disk.borrow_mut().user_write("a.md", Some("again"));
+    winner.disk.borrow_mut().user_write("a.md", Some("theirs"));
+    winner.step();
+    loser.step();
+    settle(&mut [&mut winner, &mut loser]);
+    loser
+        .r
+        .resolve_hold(loser.s, id, HoldResolution::KeepBoth)
+        .unwrap();
+    settle(&mut [&mut loser, &mut winner]);
+    for n in [&loser, &winner] {
+        assert_eq!(n.file("a.md").as_deref(), Some("theirs"));
+        assert_eq!(n.file(&first).as_deref(), Some("taken"));
+        assert_eq!(n.file(&second).as_deref(), Some(mine));
+        assert_eq!(n.file(&third).as_deref(), Some("again"));
+    }
+    assert!(loser.r.list_holds(loser.s).unwrap().is_empty());
+}
+
+/// A refused resolution (a text too large to sync) commits nothing: the hold
 /// and the user's bytes stay, the caller gets the refusal, and a restart does
 /// not overwrite the file.
 #[test]
@@ -2374,20 +2414,16 @@ fn a_refused_resolution_keeps_the_hold_and_the_bytes() {
     use mdbn_wire::client::ReceiptState;
     let svc = FakeLogService::new();
     let (mut loser, mut winner, n, mine) = held_conflict(&svc);
-    loser.r.set_conflict_label("lab");
     let held = loser.r.list_holds(loser.s).unwrap().remove(0);
-    // The winner already has a note where keep both would put the copy.
-    let date = crate::replica::utc_date(loser.clock.get() as i64);
-    create(
-        &mut winner,
-        9,
-        &format!("a (conflict lab {date}).md"),
-        "taken",
-    );
-    settle(&mut [&mut loser, &mut winner]);
     let receipt = loser
         .r
-        .resolve_hold(loser.s, held.id, HoldResolution::KeepBoth)
+        .resolve_hold(
+            loser.s,
+            held.id,
+            HoldResolution::Use(
+                "x".repeat(mdbn_core::plan::admission::SYNCED_RECORD_MAX_BYTES + 1),
+            ),
+        )
         .unwrap();
     assert_eq!(receipt.state, ReceiptState::Rejected);
     assert!(receipt.problem.is_some(), "the refusal reaches the caller");
@@ -4976,6 +5012,76 @@ fn an_app_write_refused_for_its_size_keeps_its_bytes_until_edited() {
     let row = a.r.store().record(&B16([2; 16])).unwrap().unwrap();
     assert_eq!((row.path.as_str(), row.doc.as_str()), ("app.md", "typed"));
     assert!(refused(&a).is_empty());
+}
+
+/// A change made here as a file edit (`submit` with `source: external`, as the
+/// `mdbase` commands do), while another device changed the same note: apart they
+/// merge, and where they clash both are kept. Neither is dropped.
+#[test]
+fn a_submitted_file_edit_survives_another_devices_change() {
+    use mdbn_wire::snapshot::TextOrBlob;
+    let edit = |a: &mut Node, base: &str, new: &str| {
+        let at = |doc: &str| mdbn_wire::intent::DocVersion {
+            path: "a.md".into(),
+            doc: Text::Inline(doc.into()),
+        };
+        a.r.submit(
+            a.s,
+            SubmitParams {
+                ops: vec![Op::Document(mdbn_wire::intent::Document {
+                    id: B16([1; 16]),
+                    base: Some(at(base)),
+                    new: Some(at(new)),
+                    if_revision: None,
+                })],
+                source: Some(mdbn_wire::intent::Source::External),
+                mutation_id: None,
+                conflict_mode: None,
+                timezone: None,
+                allow_partial: None,
+                mutation_ids: None,
+                dry_run: None,
+                include: None,
+                wait: None,
+                validation: None,
+                room: None,
+            },
+        )
+        .unwrap()
+    };
+    let svc = FakeLogService::new();
+    let mut a = node(&svc, 1);
+    let mut b = node(&svc, 2);
+    for n in [&mut a, &mut b] {
+        n.r.planner = Box::new(crate::plan::CorePlanner);
+    }
+    create(&mut a, 1, "a.md", "one\n\ntwo\n");
+    settle(&mut [&mut a, &mut b]);
+
+    save(&mut b, "a.md", Some("ONE\n\ntwo\n"));
+    settle(&mut [&mut b]);
+    edit(&mut a, "one\n\ntwo\n", "one\n\nTWO\n");
+    settle(&mut [&mut a, &mut b]);
+    for n in [&a, &b] {
+        assert_eq!(n.file("a.md").as_deref(), Some("ONE\n\nTWO\n"));
+    }
+    assert!(a.r.list_holds(a.s).unwrap().is_empty());
+
+    save(&mut b, "a.md", Some("ONE\n\ntheirs\n"));
+    settle(&mut [&mut b]);
+    edit(&mut a, "ONE\n\nTWO\n", "ONE\n\nmine\n");
+    settle(&mut [&mut a, &mut b]);
+    let holds = a.r.list_holds(a.s).unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(holds[0].reason, mdbn_wire::client::HoldReason::Conflict);
+    assert_eq!(holds[0].mine, TextOrBlob::Text("ONE\n\nmine\n".into()));
+    assert_eq!(
+        holds[0].theirs,
+        Some(TextOrBlob::Text("ONE\n\ntheirs\n".into()))
+    );
+    assert_eq!(a.file("a.md").as_deref(), Some("ONE\n\nmine\n"));
+    assert_eq!(b.file("a.md").as_deref(), Some("ONE\n\ntheirs\n"));
+    assert!(!integrity(&a));
 }
 
 /// An app's write rejected for anything but the change itself (here a
